@@ -627,6 +627,70 @@ def queue_review_timeout():
             assert not f.prepared and not f.launched
 
 
+def refused_discovery_port():
+    with fixture(allow_venus=True) as f, socket.socket() as port, patch.dict(
+            os.environ, ROBOTCONTROL_PYHSL_DATA_DIR=str(f.root / 'data')):
+        port.bind(('127.0.0.1', 0))  # Reserved but never listening.
+        (f.app_dir / 'instance.json').write_text(json.dumps(dict(
+            url=f'http://127.0.0.1:{port.getsockname()[1]}', instance_id='closed')))
+        (f.app_dir / 'requires_review.json').write_text('{"open": {}}')
+        f.returncode, f.stderr, f.sql_state = 0, '', 'Complete'
+        eid = dispatch(f, f.schedule(mode='real'))
+        until(lambda: bool(f.launched), timeout=15)
+        assert finished(f, eid).status == 'completed' and len(f.launched) == 1
+
+
+def deny_read(denied_path):
+    read = Path.read_text
+    def read_text(path, *args, **kwargs):
+        if path == denied_path:
+            raise PermissionError
+        return read(path, *args, **kwargs)
+    return patch.object(Path, 'read_text', read_text)
+
+
+def discovery_access_denied():
+    with fixture(allow_venus=True) as f, patch.dict(
+            os.environ, ROBOTCONTROL_PYHSL_DATA_DIR=str(f.root / 'data')):
+        (f.app_dir / 'requires_review.json').write_text('{"open": {}}')
+        with deny_read(f.app_dir / 'instance.json'):
+            venus = f.schedule(mode='real')
+            eid = dispatch(f, venus)
+            until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == 'PyHSL discovery could not be read')
+            assert f.engine.run_log_monitor.store.execution(eid).status == 'pending'
+            assert not f.launched and not f.prepared
+
+
+def change_during_queue_read(stop):
+    with fixture(allow_venus=True) as f:
+        venus = f.schedule(mode='real')
+        entered, release = Event(), Event()
+        get = f.client.get
+        def hold_reviews(path, **kwargs):
+            if path == '/reviews':
+                entered.set()
+                assert release.wait(10)
+            return get(path, **kwargs)
+        with patch.object(f.client, 'get', side_effect=hold_reviews):
+            eid = dispatch(f, venus)
+            try:
+                assert entered.wait(5)
+                if stop:
+                    with patch.object(f.engine.process_monitor, 'stop_monitoring', create=True):
+                        f.engine.stop()
+                else:
+                    edited = f.storage.get_schedule_by_id(venus.schedule_id)
+                    edited.start_time = datetime.now() + timedelta(hours=2)
+                    assert f.engine.update_schedule(edited)
+            finally:
+                release.set()
+            until(lambda: f.engine._job_queue.unfinished_tasks == 0)
+        assert not f.launched and not f.prepared
+        if not stop:
+            assert f.engine.run_log_monitor.store.execution(eid).status == 'cancelled'
+            assert f.storage.get_schedule_by_id(venus.schedule_id).is_active
+
+
 def venus_review_gate():
     with fixture(allow_venus=True) as f:
         venus = f.schedule(mode='real')
@@ -725,10 +789,10 @@ def closed_review_files():
         for raw in ('', '{bad', '[]', '{}', '{"open":[]}', '{"open":{"a":[]}}', '{"open":{"a":{}}}'):
             review_file.write_text(raw)
             assert reason() == unreadable, raw
-        # Simulate the OS denying a locked list. The manifest is valid and the list is clear.
+        # Deny only the saved list. Missing discovery still establishes closure.
         review_file.write_text('{"open": {}}')
         with patch.dict(os.environ, ROBOTCONTROL_PYHSL_DATA_DIR=str(f.root / 'data')):
-            with patch.object(Path, 'read_text', side_effect=PermissionError('locked')):
+            with deny_read(review_file):
                 assert reason() == unreadable
         for raw in ('{bad', '[]', '{}', '{"data":""}'):
             manifest.write_text(raw)
@@ -1054,7 +1118,9 @@ def run():
     handler = logging.StreamHandler(logs)
     logging.getLogger().addHandler(handler)
     try:
-        for check in (truncated_reviews, queue_review_timeout, venus_review_gate, closed_review_files, interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
+        change_during_queue_read(stop=False)
+        change_during_queue_read(stop=True)
+        for check in (refused_discovery_port, discovery_access_denied, truncated_reviews, queue_review_timeout, venus_review_gate, closed_review_files, interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
             check()
             print(f'PASS {check.__name__}', flush=True)
         assert TOKEN not in logs.getvalue()

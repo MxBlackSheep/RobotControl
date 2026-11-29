@@ -771,7 +771,8 @@ class SchedulerEngine:
                 self._set_queue_waiting_reason(schedule_id, "Schedule deactivated before dispatch")
                 return None
 
-            if schedule.start_time and self._ensure_naive_datetime(schedule.start_time) > datetime.now():
+            start_time = schedule.start_time
+            if start_time and self._ensure_naive_datetime(start_time) > datetime.now():
                 reason = "Schedule next start is in the future; dropping stale queued occurrence"
                 logger.info("%s: %s", schedule.experiment_name, reason)
                 self._set_queue_waiting_reason(schedule_id, reason)
@@ -794,6 +795,11 @@ class SchedulerEngine:
                 else:
                     self._pyhsl_unavailable_since.pop(schedule_id, None)
             if reason is None:
+                with self._schedules_lock:
+                    current = self._active_schedules.get(schedule_id)
+                    if (not self._running or current is None or not current.is_active
+                            or current.start_time != start_time):
+                        continue
                 if last_reason:
                     logger.info(
                         "Dispatch gate cleared for %s; worker starting execution",

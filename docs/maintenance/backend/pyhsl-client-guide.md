@@ -11,7 +11,8 @@ Set `ROBOTCONTROL_PYHSL_DATA_DIR` to the PyHSL data folder. Otherwise discovery
 uses the `data` field in the install base's `current.json`, falling back to its
 `data` folder. The default install base is `C:\PyHSL`.
 
-For scheduled VENUS methods, a closed service triggers a read of
+For scheduled VENUS methods, a missing discovery file or a refused loopback
+connection triggers a read of
 `sessions/app/requires_review.json` under the configured data folder. Only the
 environment override or `current.json` establishes an install. A missing manifest
 with no override permits launch. An unreadable manifest or missing data field keeps
@@ -22,12 +23,15 @@ object permits launch. RobotControl only reads this file.
 Each request rereads discovery, verifies the health response's instance ID, then
 reads the machine token. Use only that token; never access or use the bootstrap
 value. HTTP is restricted to `127.0.0.1` or `localhost`, with connections pinned
-to IPv4 loopback and no proxy or redirect handling. Reads time out after two
+to IPv4 loopback and no proxy or redirect handling. Connecting has a five-second
+timeout so Windows can report a closed port. Reads time out after two
 seconds, except for the review list, which has a 30-second timeout. The monitor
 reads that list on the first poll, when run IDs or statuses change, or when more than
 two minutes have passed since the last read. It also reads the list on every poll
 while the previous review response says `active` is true. VENUS requests fresh run
 and review lists when the queue checks are clear and again immediately before HxRun.
+After the queue read, a scheduler stop prevents dispatch. A removed, deactivated
+or rescheduled occurrence goes back through the queue's eligibility checks.
 A single lock serializes these reads
 with the poller. Only the poller dispatches monitor alerts. This client requires
 PyHSL commit `d168577b` or later for run and review lists. See the
@@ -42,6 +46,7 @@ or discovery file is unavailable, the client cannot open or read the machine-tok
 file, the health response fails to match the instance ID in the discovery file, or
 a connection drops during a request. For an unreadable token, mismatched identity
 or interrupted reply, VENUS waits with the client's reason even if the saved list is clear.
+Discovery access errors and transport errors other than connection refusal also keep VENUS queued.
 Timeouts, rejected credentials and other invalid responses produce `unknown`.
 Unreachable or older-than-60-second readings never report running or known reviews.
 While the review list is active, its cached run IDs and blocked flag remain visible,
