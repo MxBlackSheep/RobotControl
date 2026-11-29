@@ -49,6 +49,9 @@ Failure cases (Run Control reply shapes recorded in Simulation, 9 November 2026)
     and alert; the occurrence is consumed and maintenance stays on.
 26. A failed receipt save keeps running ownership; resume finishes the same interval
     occurrence with one Start and preparation, without queuing another occurrence.
+27. VENUS stays queued during a Run review, active run, unreadable or stale reading,
+    or unknown review state. Clearing review or closing Run Control permits launch.
+28. A review appearing immediately before HxRun prevents regular and late-start cleanup launches.
 
 Only the Run Control service, database package, process and email boundaries are
 fixtures. No installed PyHSL, Hamilton, SQL Server or instrument is accessed.
@@ -72,7 +75,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from backend.e2e.failed_occurrence_check import Fixture
-from backend.models import JobExecution
+from backend.models import JobExecution, TimeoutConfig
 from backend.services.pyhsl_client import PyHslClient, PyHslTimeout, PyHslUnavailable
 from backend.services.pyhsl_monitor import PyHslMonitor
 from backend.services.scheduling import scheduler_engine as se
@@ -586,13 +589,73 @@ def revision_and_acknowledge():
         assert not acknowledge().recovery_required
 
 
+def venus_review_gate():
+    with fixture(allow_venus=True) as f:
+        venus = f.schedule(mode='real')
+        f.returncode, f.stderr, f.sql_state = 0, '', 'Complete'
+        f.server.runs['external'] = dict(created_at=datetime.now().isoformat(), status='completed', error=None)
+        f.server.reviews['blocked'] = True
+        f.monitor.poll()
+        eid = dispatch(f, venus)
+        def waiting(reason):
+            until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == reason)
+            assert f.engine.run_log_monitor.store.execution(eid).status == 'pending'
+            assert not f.prepared and not f.launched
+        waiting('Waiting for a PyHSL Run review')
+        f.server.runs['external']['status'] = 'running'
+        f.monitor.poll()
+        waiting('A PyHSL run is active')
+        f.server.runs.clear()
+        f.server.reviews['active'] = True
+        f.monitor.poll()
+        waiting('PyHSL Run review state is unknown')
+        f.server.reviews = b'unreadable'
+        f.monitor.poll()
+        waiting('PyHSL returned an invalid response')
+        f.server.reviews = dict(cases=[], blocked=False, active=False)
+        f.monitor.poll()
+        f.monitor._checked -= 61
+        waiting('PyHSL reading is stale')
+        f.monitor.poll()
+        assert finished(f, eid).status == 'completed' and len(f.launched) == 1
+        f.app_dir.joinpath('instance.json').unlink()
+        f.monitor.poll()
+        with patch('backend.services.scheduling.pyhsl_runner.review_pending_while_closed', return_value=True):
+            reason = f.engine._resolve_dispatch_block_reason(venus)
+            assert reason == 'PyHSL is closed with a run to review. Open Run Control.', reason
+        assert finished(f, dispatch(f, f.schedule(mode='real'))).status == 'completed'
+        assert len(f.launched) == 2
+
+    for cleanup in (False, True):
+        with fixture(allow_venus=True) as f:
+            method, timeout = f.method, None
+            if cleanup:
+                method = f.root / 'cleanup.med'
+                method.touch()
+                timeout = TimeoutConfig(timeout_minutes=1, action='run_cleanup_and_terminate',
+                    cleanup_experiment_name='Cleanup', cleanup_experiment_path=str(method))
+            venus = f.schedule(mode='real', timeout_config=timeout)
+            prepare = f.engine.run_log_monitor.prepare
+            def review_before_launch(schedule, execution, method_path, terminate_schedule):
+                prepare(schedule, execution, method_path, terminate_schedule)
+                assert method_path == method
+                f.server.runs['external'] = dict(created_at=datetime.now().isoformat(), status='completed', error=None)
+                f.server.reviews['blocked'] = True
+                f.monitor.poll()
+            with patch.object(f.engine.run_log_monitor, 'prepare', side_effect=review_before_launch):
+                eid = dispatch(f, venus)
+                result = finished(f, eid)
+            assert f.prepared == ([] if cleanup else [eid]) and not f.launched
+            assert result.status == 'failed' and 'Waiting for a PyHSL Run review' in result.error_message
+
+
 def gates_and_following():
     with fixture(allow_venus=True) as f:
         s = schedule(f)
         for reading, expected in (
             (dict(state='not_running', run=None, reviews={}), 'PyHSL is not running'),
             (dict(state='running', run={'run_id': 'other'}, reviews={}), 'A PyHSL run is active'),
-            (dict(state='running', run=None, reviews={'known': True, 'blocked': True}), 'PyHSL runs wait for a Run review'),
+            (dict(state='running', run=None, reviews={'known': True, 'blocked': True}), 'Waiting for a PyHSL Run review'),
             (dict(state='unknown', reason='Unreadable', run=None, reviews={}), 'Unreadable')):
             with patch.object(f.monitor, 'status', return_value=reading):
                 assert expected in f.engine._resolve_dispatch_block_reason(s)
@@ -886,7 +949,7 @@ def run():
     handler = logging.StreamHandler(logs)
     logging.getLogger().addHandler(handler)
     try:
-        for check in (interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
+        for check in (venus_review_gate, interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
             check()
             print(f'PASS {check.__name__}', flush=True)
         assert TOKEN not in logs.getvalue()

@@ -69,11 +69,15 @@ its unattended filter is unchanged. The local admin/user Validate route and its 
 [the client guide](pyhsl-client-guide.md).
 
 The single worker keeps the existing storage, recovery, maintenance and HxRun
-gates. PyHSL uses the monitor's cached reading outside scheduler locks to wait
-for the PyHSL service, an active run, a Run review or an unknown reading. Absence sends
-one `pyhsl_unavailable` execution alert after 180 seconds of unavailability. Both runners
+gates. Both runners wait for an active PyHSL run, a pending Run review, or an unknown
+or stale monitor reading to clear. When the monitor reports Run Control is not running,
+VENUS can proceed. PyHSL stays queued and sends one `pyhsl_unavailable` execution alert
+after 180 seconds of unavailability. Both runners
 wait in place; jobs behind a blocked job wait too. A storage read failure is logged and retried without ending the worker.
-The VENUS Simulation Mode gate is bypassed because PyHSL manages that setting itself. An unfinished
+VENUS checks the cached reading again before preparation and immediately before HxRun starts,
+including when late-start cleanup replaces the scheduled method. A last-moment refusal follows
+the existing failed-occurrence handling. The guard reads only the cache while holding scheduler locks.
+PyHSL manages its own Simulation Mode setting. An unfinished
 PyHSL execution blocks every new dispatch. Enabling HxRun maintenance or entering
 `database_change_guard` also refuses an active PyHSL run or unknown PyHSL state.
 

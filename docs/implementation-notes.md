@@ -1,3 +1,7 @@
+## 2026-11-29 Scheduled VENUS methods wait for PyHSL
+
+- Scheduled VENUS methods, including late-start cleanup, wait for an active PyHSL run, a pending Run review or an unknown reading. They still start when Run Control is not running.
+
 ## 2026-11-26 Fewer repeated checks and a map from changed files to checks
 
 - Three browser cases that repeated assertions were folded into the retained cases. The rack case now requires every tip of the far column to be reachable with the wheel alone, and the packaged database smoke requires the shipped Python examples.

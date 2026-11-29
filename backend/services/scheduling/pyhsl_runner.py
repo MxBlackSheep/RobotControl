@@ -20,6 +20,7 @@ from backend.utils.datetime import parse_iso_datetime_to_local
 
 logger = logging.getLogger(__name__)
 UNAVAILABLE_REASON = 'PyHSL is not running'
+CLOSED_REVIEW_REASON = 'PyHSL is closed with a run to review. Open Run Control.'
 
 
 def validate_protocol(protocol_id, parameters, mode):
@@ -34,11 +35,21 @@ def validate_protocol(protocol_id, parameters, mode):
     return result
 
 
-def dispatch_reason():
+def review_pending_while_closed():
+    """Whether a Run review is known to be open while Run Control does not answer.
+
+    Nothing records this yet, so a VENUS schedule starts as before.
+    """
+    return False
+
+
+def dispatch_reason(runner):
     from backend.services.pyhsl_monitor import get_pyhsl_monitor
     reading = get_pyhsl_monitor().status()
     if reading['state'] == 'not_running':
-        return UNAVAILABLE_REASON
+        if runner != 'venus':
+            return UNAVAILABLE_REASON
+        return CLOSED_REVIEW_REASON if review_pending_while_closed() else None
     if reading['state'] != 'running':
         return reading.get('reason') or 'PyHSL state is unknown'
     if reading['run']:
@@ -46,7 +57,7 @@ def dispatch_reason():
     if not reading['reviews'].get('known'):
         return 'PyHSL Run review state is unknown'
     if reading['reviews']['blocked']:
-        return 'PyHSL runs wait for a Run review'
+        return 'Waiting for a PyHSL Run review'
     return None
 
 

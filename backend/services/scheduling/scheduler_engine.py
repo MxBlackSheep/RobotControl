@@ -35,6 +35,7 @@ from backend.models import (
 )
 from backend.services.scheduling.database_manager import get_scheduling_database_manager
 from backend.services.scheduling.process_monitor import get_hamilton_process_monitor
+from backend.services.scheduling.pyhsl_runner import dispatch_reason
 from backend.services.notifications import get_notification_service
 from backend.services.scheduling.run_log_monitor import NOT_REPORTED_COMPLETE, RunLogMonitor
 from backend.services.hxrun_maintenance import get_hxrun_maintenance_service
@@ -639,6 +640,8 @@ class SchedulerEngine:
                 if not current or isinstance(current, ScheduleReview) or not current.is_active or current.archived or current.recovery_required:
                     raise SafetyConflict('The schedule is no longer eligible to run')
                 reason = self._simulation_block_reason(current)
+                if not reason and experiment.runner == 'venus':
+                    reason = dispatch_reason(experiment.runner)
                 if reason:
                     raise SafetyConflict(reason)
                 execution.status = 'running'
@@ -735,10 +738,7 @@ class SchedulerEngine:
         if self.process_monitor.is_hamilton_running():
             return "Hamilton HxRun.exe is currently busy"
 
-        if schedule.runner == 'pyhsl':
-            from backend.services.scheduling.pyhsl_runner import dispatch_reason
-            return dispatch_reason()
-        return self._simulation_block_reason(schedule)
+        return dispatch_reason(schedule.runner) or self._simulation_block_reason(schedule)
 
     def _simulation_block_reason(self, schedule: ScheduledExperiment) -> Optional[str]:
         if schedule.runner == 'pyhsl':

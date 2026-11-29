@@ -53,6 +53,16 @@ def cfg_bytes(section, key, value, *, version=3, encoding=1):
             b''.join(string(k) + string(v) for k, v in entries) + b'$$valid=1$$')
 
 
+def absent_run_control(root):
+    """Give scheduler checks a cached reading from their empty discovery directory."""
+    from backend.services.pyhsl_client import PyHslClient
+    from backend.services.pyhsl_monitor import PyHslMonitor
+    monitor = PyHslMonitor(PyHslClient(root))
+    monitor.poll()
+    assert monitor.status()['state'] == 'not_running'
+    return patch('backend.services.pyhsl_monitor.get_pyhsl_monitor', return_value=monitor)
+
+
 def sample_config(root, global_value=0, instrument_value=0):
     """Build only disposable cfg files; shared by executor checks using fake HxRun."""
     folder = Path(root) / 'Config'
@@ -109,6 +119,7 @@ def run():
     try:
         with tempfile.TemporaryDirectory(prefix='rc-simulation-') as temporary, ExitStack() as stack:
             root = Path(temporary)
+            stack.enter_context(absent_run_control(root))
             executable = sample_config(root)
             config = ex.ExecutionConfig(hxrun_path=str(executable), method_base_path=str(root))
             storage = SQLiteSchedulingDatabase(str(root / 'scheduler.db'))
