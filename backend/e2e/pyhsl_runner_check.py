@@ -106,6 +106,8 @@ class RunControl(BaseHTTPRequestHandler):
     def do_GET(self):
         s = self.server
         if self.path == '/api/v1/health':
+            if s.health_delay:
+                time.sleep(s.health_delay)
             return self.reply(200, {'instance_id': s.instance_id})
         if s.unreachable:
             self.connection.shutdown(socket.SHUT_RDWR)
@@ -122,16 +124,18 @@ class RunControl(BaseHTTPRequestHandler):
             return self.reply(200, {'runs': [dict(run_id=k, session_id=v.get('session_id'), protocol='fixture',
                 created_at=v['created_at'], status=v['status'], origin='machine', mode='simulation',
                 error=v['error'], completed_count=0) for k, v in s.runs.items()]})
-        if self.path == '/api/v1/reviews':
-            s.review_reads += 1
-            if s.review_delay:
-                time.sleep(s.review_delay)
-            if s.truncate_reviews:
+        if self.path == '/api/v1/reviews/flags':
+            s.flags_reads += 1
+            time.sleep(s.flags_delay)
+            if s.truncate_flags:
                 self.send_response(200)
                 self.send_header('Content-Length', '100')
                 self.end_headers()
-                self.wfile.write(b'{"cases":')
+                self.wfile.write(b'{"active":')
                 return
+            return self.reply(s.flags_code, s.flags)
+        if self.path == '/api/v1/reviews':
+            s.review_reads += 1
             return self.reply(200, s.reviews)
         if self.path.endswith('/report'):
             return self.reply(200, s.report)
@@ -196,8 +200,11 @@ def fixture(*, allow_venus=False):
         server.runs, server.posts = {}, []
         server.catalog = []
         server.reviews = dict(cases=[], blocked=False, active=False)
-        server.review_reads = server.review_delay = 0
-        server.truncate_reviews = False
+        server.review_reads = 0
+        server.flags = dict(blocked=False, active=False)
+        server.flags_code, server.flags_reads = 200, 0
+        server.health_delay = server.flags_delay = 0
+        server.truncate_flags = False
         server.delay, server.lose_reply, server.unreachable = 0, False, False
         server.timeout_reply = server.run_refused = False
         server.report = b'<html><script>alert(1)</script>FIXTURE-MACHINE-TOKEN</html>'
@@ -611,13 +618,12 @@ def revision_and_acknowledge():
 def queue_review_timeout():
     with fixture(allow_venus=True) as f:
         venus = f.schedule(mode='real')
-        f.server.review_delay = .25
-        with patch('backend.services.scheduling.pyhsl_runner.REVIEW_READ_TIMEOUT', .05):
-            eid = dispatch(f, venus)
-            until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == 'PyHSL did not answer in time')
-            assert f.engine.run_log_monitor.store.execution(eid).status == 'pending'
-            assert f.storage.get_schedule_by_id(venus.schedule_id).is_active
-            assert not f.prepared and not f.launched
+        f.server.health_delay = 2
+        eid = dispatch(f, venus)
+        until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == 'PyHSL did not answer in time')
+        assert f.engine.run_log_monitor.store.execution(eid).status == 'pending'
+        assert f.storage.get_schedule_by_id(venus.schedule_id).is_active
+        assert not f.server.flags_reads and not f.prepared and not f.launched
 
 
 def deny_read(denied_path):
@@ -633,7 +639,10 @@ def live_errors_and_refused_port():
     with fixture(allow_venus=True) as f, socket.socket() as port:
         discovery = f.app_dir / 'instance.json'
         (f.app_dir / 'requires_review.json').write_text('{"open": {}}')
-        f.server.truncate_reviews = True
+        f.server.flags_code = 409
+        assert venus_dispatch_reason() == 'PyHSL refused the review request'
+        f.server.flags_code = 200
+        f.server.truncate_flags = True
         assert venus_dispatch_reason() == 'PyHSL is unreachable'
         port.bind(('127.0.0.1', 0))  # Reserved but never listening.
         discovery.write_text(json.dumps(dict(url=f'http://127.0.0.1:{port.getsockname()[1]}', instance_id='closed')))
@@ -653,13 +662,13 @@ def change_during_queue_read(stop):
         venus = f.schedule(mode='real')
         entered, release, expired = Event(), Event(), Event()
         get = PyHslClient.get
-        def hold_reviews(client, path, **kwargs):
-            if path == '/reviews':
+        def hold_flags(client, path, **kwargs):
+            if path == '/reviews/flags':
                 entered.set()
                 if not release.wait(10):
                     expired.set()
             return get(client, path, **kwargs)
-        with patch.object(PyHslClient, 'get', hold_reviews):
+        with patch.object(PyHslClient, 'get', hold_flags):
             eid = dispatch(f, venus)
             try:
                 assert entered.wait(5)
@@ -687,33 +696,29 @@ def venus_review_gate():
                                 cleanup_experiment_name='Cleanup', cleanup_experiment_path=str(f.method))
         venus = f.schedule(mode='real', timeout_config=cleanup)
         f.returncode, f.stderr, f.sql_state = 0, '', 'Complete'
-        f.server.reviews['active'] = True
+        f.server.flags['active'] = True
         f.busy = True
-        reads = f.server.review_reads
         eid = dispatch(f, venus)
         until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == 'Hamilton HxRun.exe is currently busy')
-        assert f.server.review_reads == reads
+        assert f.server.flags_reads == 0
         f.busy = False
         def waiting(reason):
             until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == reason)
             assert f.engine.run_log_monitor.store.execution(eid).status == 'pending'
             assert not f.prepared and not f.launched
         waiting('A PyHSL run is active')
-        f.server.reviews = dict(active=False, blocked=True, cases=[])
+        f.server.flags = dict(active=False, blocked=True)
         waiting('Waiting for a PyHSL Run review')
-        f.server.reviews = dict(active=False, blocked=False, cases=[dict(requires_review=True)])
-        assert venus_dispatch_reason() == 'Waiting for a PyHSL Run review'
-        for field in ('active', 'blocked', 'requires_review'):
-            reviews = dict(cases=[dict(requires_review=False)], blocked=False, active=False)
-            (reviews['cases'][0] if field == 'requires_review' else reviews)[field] = 1
-            f.server.reviews = reviews
+        for flags in ({'active': False}, {'blocked': False}, {'active': 0, 'blocked': False},
+                      {'active': False, 'blocked': 1}):
+            f.server.flags = flags
             assert venus_dispatch_reason() == 'PyHSL returned an invalid reading'
-        f.server.reviews = b'unreadable'
+        f.server.flags = b'unreadable'
         waiting('PyHSL returned an invalid response')
-        reads = f.server.review_reads
-        f.server.reviews = dict(cases=[], blocked=False, active=False)
+        reads = f.server.flags_reads
+        f.server.flags = dict(blocked=False, active=False)
         assert finished(f, eid).status == 'completed' and len(f.launched) == 1
-        assert f.server.review_reads == reads + 1 and not f.prepared
+        assert f.server.flags_reads == reads + 1 and not f.prepared
         f.app_dir.joinpath('instance.json').unlink()
         f.monitor.poll()
         review_file = f.app_dir / 'requires_review.json'

@@ -25,10 +25,38 @@ from uuid import uuid4
 from unittest.mock import patch
 
 from backend.e2e.failed_occurrence_check import Fixture
+from backend.e2e.pyhsl_runner_check import dispatch, finished, fixture as run_control, until
 from backend.e2e.simulation_mode_check import eventually
 from backend.services.scheduling import experiment_executor as ex, scheduler_engine as se
 from backend.services.scheduling.process_monitor import HamiltonProcessMonitor
 from backend.services.scheduling import venus_start_lock
+from backend.services.pyhsl_client import PyHslClient
+
+
+def slow_flags():
+    name = 'Local\\RobotControl-test-' + uuid4().hex
+    with patch.object(venus_start_lock, 'MUTEX_NAME', name), run_control(allow_venus=True) as f:
+        f.server.health_delay = f.server.flags_delay = .8
+        f.returncode, f.stderr, f.sql_state = 0, '', 'Complete'
+        schedule = f.schedule(mode='real')
+        detail_reads = f.server.review_reads
+        handle = _winapi.CreateMutexW(0, False, name)
+        try:
+            started = time.monotonic()
+            eid = dispatch(f, schedule)
+            until(lambda: f.server.flags_reads == 1)
+            assert _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT
+            until(lambda: f.engine._get_queue_waiting_reason(schedule.schedule_id) == 'PyHSL did not answer in time')
+            assert time.monotonic() - started < 1.5, 'discovery and flags exceeded their shared deadline'
+            assert not f.prepared and not f.launched
+            assert f.engine.run_log_monitor.store.execution(eid).status == 'pending'
+            assert _winapi.WaitForSingleObject(handle, 0) == 0
+            _winapi.ReleaseMutex(handle)
+            f.server.health_delay = f.server.flags_delay = 0
+            assert finished(f, eid).status == 'completed'
+            assert f.server.flags_reads == 2 and f.server.review_reads == detail_reads
+        finally:
+            _winapi.CloseHandle(handle)
 
 
 def fixture_processes(executable):
@@ -136,7 +164,12 @@ def check(root, case, first=None):
                 ready.set()
                 return acquire(lock)
             stack.enter_context(patch.object(se.VenusStartLock, 'acquire', acquiring))
-            stack.enter_context(patch.object(se, 'venus_dispatch_reason', lambda: reason if release.is_set() else None))
+            stack.enter_context(patch.dict(os.environ, ROBOTCONTROL_PYHSL_DATA_DIR=str(root)))
+            reads = []
+            def get_flags(client, path, **kwargs):
+                reads.append(path)
+                return dict(active=case == 'active' and release.is_set(), blocked=case == 'review' and release.is_set())
+            stack.enter_context(patch.object(PyHslClient, 'get', get_flags))
         elif case == 'race':
             process = mp.Process(target=peer, args=(name, executable, ready, release, peer_launched))
             def synchronize(lock):
@@ -162,12 +195,14 @@ def check(root, case, first=None):
             if case in ('active', 'review'):
                 try:
                     assert ready.wait(5), 'worker did not reach mutex acquisition'
+                    assert not reads, 'read PyHSL before acquiring the mutex'
                     release.set()
                 finally:
                     _winapi.ReleaseMutex(handle)
                 eventually(lambda: engine._get_queue_waiting_reason(schedule.schedule_id) == reason or started.is_set(),
                            'worker did not act on PyHSL readiness')
                 assert not fixture.prepared and not started.is_set(), 'stale readiness allowed preparation'
+                assert reads == ['/reviews/flags']
                 assert [(r['execution_id'], r['status']) for r in history()] == [(execution_id, 'pending')]
                 assert _winapi.WaitForSingleObject(handle, 0) == 0, 'PyHSL wait still holds mutex'
                 _winapi.ReleaseMutex(handle)
@@ -222,6 +257,7 @@ def check(root, case, first=None):
 
 
 if __name__ == '__main__':
+    slow_flags()
     for case in ('access_denied', 'visibility', 'active', 'review', 'held', 'abandoned', 'failed'):
         with tempfile.TemporaryDirectory() as folder:
             check(Path(folder), case)

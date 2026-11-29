@@ -14,7 +14,7 @@ from urllib.parse import quote
 from backend.models import JobExecution
 from backend.services.pyhsl_client import (PyHslError, PyHslUnavailable, PyHslTimeout,
                                            PyHslClosed, PyHslRefusal, configured_pyhsl_data_directory)
-from backend.services.pyhsl_monitor import REVIEW_READ_TIMEOUT, TERMINAL_STATUSES
+from backend.services.pyhsl_monitor import TERMINAL_STATUSES
 from backend.services.scheduling.pre_execution import PreExecutionPipeline
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
 from backend.utils.datetime import parse_iso_datetime_to_local
@@ -52,8 +52,9 @@ def dispatch_reason():
 
 
 def venus_dispatch_reason():
-    """Read the configured install once for this queued occurrence."""
+    """Read current flags once while the queued occurrence owns the VENUS start mutex."""
     from backend.services.pyhsl_client import PyHslClient
+    deadline = time.monotonic() + 1
     try:
         directory = configured_pyhsl_data_directory()
     except FileNotFoundError:
@@ -61,17 +62,13 @@ def venus_dispatch_reason():
     except (OSError, ValueError, AttributeError, RecursionError):
         return 'PyHSL install record cannot be read'
     try:
-        # Windows may take over two seconds to refuse a closed local port.
-        reviews = PyHslClient(directory, timeout=5).get('/reviews', timeout=REVIEW_READ_TIMEOUT)
-        active, blocked, cases = reviews['active'], reviews['blocked'], reviews['cases']
-        if not isinstance(cases, list):
-            raise ValueError
-        flags = [case['requires_review'] for case in cases]
-        if not all(isinstance(flag, bool) for flag in (active, blocked, *flags)):
+        flags = PyHslClient(directory, deadline=deadline).get('/reviews/flags')
+        active, blocked = flags['active'], flags['blocked']
+        if type(active) is not bool or type(blocked) is not bool:
             raise ValueError
         if active:
             return 'A PyHSL run is active'
-        if blocked or any(flags):
+        if blocked:
             return 'Waiting for a PyHSL Run review'
     except PyHslClosed:
         return _closed_review_reason(directory)

@@ -2,7 +2,7 @@
 
 A scheduled method or late-start cleanup stays queued when PyHSL reports activity, an open review or an unreadable state. When Run Control is closed, the worker reads the configured install's saved review list. An empty list or no configured install permits dispatch.
 
-The worker reads PyHSL before picking up the current occurrence. A timeout leaves a one-off active and pending before preparation. PyHSL activity starting after the queue read can go unseen until the next occurrence.
+While the occurrence is pending, the worker takes the shared VENUS start mutex and requests `GET /api/v1/reviews/flags` once. Instance verification, connection and the flags response share a one-second deadline. An active or blocked flag, a timeout, or an invalid response releases the mutex before the worker retries. When the checks pass, the worker holds the mutex through preparation and launch until the new HxRun process is visible or exits.
 
 ## 2026-11-26 Fewer repeated checks and a map from changed files to checks
 
