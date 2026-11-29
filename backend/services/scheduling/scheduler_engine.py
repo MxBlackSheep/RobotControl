@@ -15,7 +15,7 @@ Features:
 
 import logging
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from copy import copy
 from backend.utils.logging_setup import run_log_context
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
@@ -36,6 +36,7 @@ from backend.models import (
 from backend.services.scheduling.database_manager import get_scheduling_database_manager
 from backend.services.scheduling.process_monitor import get_hamilton_process_monitor
 from backend.services.scheduling.pyhsl_runner import venus_dispatch_reason
+from backend.services.scheduling.venus_start_lock import VenusStartLock
 from backend.services.notifications import get_notification_service
 from backend.services.scheduling.run_log_monitor import NOT_REPORTED_COMPLETE, RunLogMonitor
 from backend.services.hxrun_maintenance import get_hxrun_maintenance_service
@@ -48,6 +49,7 @@ from backend.services.scheduling.schedule_check import check_schedule, INTERVAL_
 from backend.utils.datetime import ensure_local_naive
 
 logger = logging.getLogger(__name__)
+HXRUN_BUSY = "Hamilton HxRun.exe is currently busy"
 
 @dataclass
 class SchedulerConfig:
@@ -734,7 +736,7 @@ class SchedulerEngine:
             return "Waiting for the previous scheduled execution to finish or be reconciled"
 
         if self.process_monitor.is_hamilton_running():
-            return "Hamilton HxRun.exe is currently busy"
+            return HXRUN_BUSY
 
         if schedule.runner == 'pyhsl':
             from backend.services.scheduling.pyhsl_runner import dispatch_reason
@@ -747,7 +749,8 @@ class SchedulerEngine:
         from backend.services.scheduling.experiment_executor import ExecutionConfig
         return simulation_block_reason(schedule.mode, ExecutionConfig().hxrun_path)
 
-    def _wait_until_dispatch_ready(self, schedule_id: str, execution: Optional[JobExecution] = None) -> Optional[ScheduledExperiment]:
+    def _wait_until_dispatch_ready(self, schedule_id: str, execution: Optional[JobExecution] = None,
+                                   start_lock: Optional[VenusStartLock] = None) -> Optional[ScheduledExperiment]:
         """Block worker dispatch until all runtime gates are clear."""
         last_reason: Optional[str] = None
         wait_seconds = max(1.0, min(self.config.check_interval_seconds, 5.0))
@@ -769,7 +772,16 @@ class SchedulerEngine:
                 reason = block_reason(schedule, read_venus=True)
                 if not self._running:
                     break
+                if reason is None and start_lock and not start_lock.acquire():
+                    self.process_monitor.is_hamilton_running()
+                    reason = HXRUN_BUSY
+                if not self._running:
+                    break
                 schedule = self.get_schedule(schedule_id)
+                if schedule and schedule.runner != 'venus':
+                    if start_lock:
+                        start_lock.close()
+                    continue
 
             if schedule is None:
                 self._set_queue_waiting_reason(schedule_id, "Schedule removed before dispatch")
@@ -808,6 +820,8 @@ class SchedulerEngine:
                 # The interval tick may advance the cached schedule as soon as this job is running.
                 return copy(schedule)
 
+            if start_lock:
+                start_lock.close()
             if reason != last_reason:
                 logger.info("Queue wait for %s: %s", schedule.experiment_name, reason)
                 last_reason = reason
@@ -853,7 +867,7 @@ class SchedulerEngine:
                 if item is None:
                     continue
                 experiment, execution = item
-                with run_log_context(execution.execution_id):
+                with run_log_context(execution.execution_id), closing(VenusStartLock()) as start_lock:
                     schedule_id = experiment.schedule_id
                     with self._jobs_lock:
                         self._ensure_queue_runtime_entry(schedule_id)
@@ -865,7 +879,7 @@ class SchedulerEngine:
                             self._queued_backlog.discard(schedule_id)
                             continue
 
-                    ready_schedule = self._wait_until_dispatch_ready(schedule_id, execution)
+                    ready_schedule = self._wait_until_dispatch_ready(schedule_id, execution, start_lock)
                     if ready_schedule is None:
                         wait_reason = self._get_queue_waiting_reason(schedule_id)
                         if wait_reason and wait_reason != "Scheduler stopping":
@@ -885,7 +899,7 @@ class SchedulerEngine:
                         state = self._queue_runtime.get(schedule_id)
                         if state:
                             state.waiting_reason = None
-                    self._execute_job(ready_schedule, execution)
+                    self._execute_job(ready_schedule, execution, start_lock)
             finally:
                 self._job_queue.task_done()
         logger.info("Scheduler job worker loop stopped")
@@ -993,7 +1007,7 @@ class SchedulerEngine:
                 self._queued_backlog.discard(experiment.schedule_id)
                 self._queue_runtime.pop(experiment.schedule_id, None)
 
-    def _execute_job(self, experiment: ScheduledExperiment, execution: JobExecution):
+    def _execute_job(self, experiment: ScheduledExperiment, execution: JobExecution, start_lock=None):
         """Run one method and share completion handling with restart reconciliation."""
         pyhsl = execution.pyhsl is not None or experiment.runner == 'pyhsl'
         timeout_context = {}
@@ -1008,7 +1022,7 @@ class SchedulerEngine:
                 timeout_context = resolve_timeout_context(experiment, datetime.now())
                 execution.status = 'running'
                 execution.start_time = datetime.now()
-                executor = ExperimentExecutor(self.run_log_monitor, self.launch_guard)
+                executor = ExperimentExecutor(self.run_log_monitor, self.launch_guard, start_lock=start_lock)
                 with self.launch_guard(experiment, execution):
                     pass
                 success = executor.execute_experiment(experiment, execution, timeout_context=timeout_context)
@@ -1020,6 +1034,8 @@ class SchedulerEngine:
                 execution.error_message = str(exc)
             # PyHSL keeps its running row and receipt for the next resume pass.
         finally:
+            if start_lock:
+                start_lock.close()
             if not pyhsl:
                 execution.end_time = datetime.now()
                 try:

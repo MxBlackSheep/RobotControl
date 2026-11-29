@@ -134,7 +134,7 @@ class Fixture:
             def communicate():
                 self.during_run()
                 return '', self.stderr
-            return SimpleNamespace(pid=123, returncode=self.returncode, communicate=communicate)
+            return SimpleNamespace(pid=123, returncode=self.returncode, poll=lambda: self.returncode, communicate=communicate)
         stack.enter_context(patch.object(ex.subprocess, 'Popen', side_effect=popen))
         self.engine = self.new_engine()
         from backend.api import scheduling as api

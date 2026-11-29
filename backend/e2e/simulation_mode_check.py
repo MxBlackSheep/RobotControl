@@ -177,7 +177,7 @@ def run():
             contact = storage.create_notification_contact(NotificationContact('', 'Fixture', 'fixture@example.invalid'))
             engine._notification_contacts[contact.contact_id] = contact
             launched, prepared = [], []
-            process = SimpleNamespace(pid=123, returncode=0, communicate=lambda: ('', ''))
+            process = SimpleNamespace(pid=123, returncode=0, poll=lambda: 0, communicate=lambda: ('', ''))
             def popen(*args, **kwargs):
                 launched.append(args[0])
                 return process

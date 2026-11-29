@@ -216,6 +216,17 @@ Dispatch reads these settings last, outside scheduler locks. Notification is att
 its reason changes; the execution/event log deduplicates delivery. Failed delivery does not
 stop the wait. Correcting the setting releases the queued run on the next poll.
 
+On Windows, after the PyHSL readiness check clears, the worker waits up to three seconds for
+`Global\PyHSL.VenusStart` outside the scheduler and database locks. A timeout or access error
+keeps the same pending occurrence on the busy retry path. An abandoned mutex grants ownership
+and the worker rechecks local readiness. The worker holds the mutex through both launch guards,
+preparation and process creation. A fresh HxRun process listing showing the child PID, child
+exit, or a failed launch ends the hold before the worker waits for output or run-log completion.
+
+A retry through Edit schedule uses this same path. A late start can select the cleanup method
+under the same acquisition. For a scheduled PyHSL protocol the service owns the launch mutex.
+Starting a method by hand in VENUS is outside this agreement.
+
 The scheduler checks again before preparation and at the final `launch_guard`, including
 for timeout cleanup, which inherits the schedule's mode and skips preparation. A refusal
 at either launch guard fails the run and uses up the occurrence. The first guard prevents
