@@ -63,7 +63,6 @@ from backend.api.database import router as legacy_router
 from backend.services.auth import get_current_user
 from backend.services.database_tools import DatabaseTools, get_database_tools
 from backend.e2e.database_fixture import DatabaseFixture, package_zip, configure_fixture_report_sources
-from backend.e2e.simulation_mode_check import absent_run_control
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = '/api/database/tools'
@@ -533,9 +532,9 @@ def run(evidence=ROOT/'test-output/database-verification'):
                     return original_execute(cursor,sql,params)
                 results=[]
                 def launch():
-                    with engine.launch_guard(SimpleNamespace(runner='venus'), SimpleNamespace(schedule_id='fixture', status='pending', start_time=None)):
+                    with engine.launch_guard(None, SimpleNamespace(schedule_id='fixture', status='pending', start_time=None)):
                         launched.set()
-                with absent_run_control(temp), patch.object(Cursor,'execute',hold_delete):
+                with patch.object(Cursor,'execute',hold_delete):
                     delete_thread=threading.Thread(target=lambda: results.append(execute(token)))
                     delete_thread.start()
                     try:

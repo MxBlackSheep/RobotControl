@@ -35,6 +35,7 @@ from backend.api import pyhsl
 from backend.services.auth import get_current_user
 from backend.services.pyhsl_client import PyHslClient, PyHslError, PyHslRefusal
 from backend.services.pyhsl_monitor import PyHslMonitor
+from backend.services.scheduling.pyhsl_runner import venus_dispatch_reading
 from backend.services.scheduling.sqlite_database import SQLiteSchedulingDatabase
 
 
@@ -111,7 +112,8 @@ def run():
                 return dict(run_id=run_id, protocol='Fixture', status=status, mode='simulation',
                             completed_count=0, error=None, origin='manual',
                             created_at=(datetime.now() - timedelta(days=days)).isoformat())
-            with (patch('backend.services.scheduling.get_scheduling_database_manager', return_value=db),
+            with (patch.dict('os.environ', ROBOTCONTROL_PYHSL_DATA_DIR=str(root / 'data')),
+                  patch('backend.services.scheduling.get_scheduling_database_manager', return_value=db),
                   patch('backend.services.pyhsl_monitor.REVIEW_READ_SECONDS', -1)):
                 monitor.poll()
                 assert monitor.status()['state'] == 'not_running'
@@ -150,8 +152,8 @@ def run():
                 assert len(email.messages) == 3
                 server.runs = [row('failed')]
                 server.reviews = {'cases': [{'run_id': 'run', 'requires_review': True}], 'blocked': True, 'active': False}
-                monitor.refresh()
-                assert monitor.status()['reviews']['blocked'] and len(email.messages) == 3
+                assert venus_dispatch_reading() == ('wait', 'Waiting for a PyHSL Run review')
+                assert len(email.messages) == 3
                 monitor.poll(); monitor.poll()
                 assert len(email.messages) == 4 and monitor.status()['reviews']['blocked']
                 assert 'record the Run review in Run Control' in email.messages[-1][1]
@@ -174,7 +176,9 @@ def run():
                 server.code = 401
                 monitor.poll()
                 assert monitor.status()['state'] == 'unknown' and '401' in monitor.status()['reason']
+                assert venus_dispatch_reading() == ('unknown', 'PyHSL returned HTTP 401')
                 server.code = 409
+                assert venus_dispatch_reading() == ('unknown', 'PyHSL refused the review request')
                 try:
                     client.get('/runs')
                     raise AssertionError('expected refusal')

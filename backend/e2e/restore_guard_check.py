@@ -126,7 +126,7 @@ def run():
             edit.start()
             assert edited.wait(1), 'schedule edit waited for the restore'
             try:
-                with engine.launch_guard(SimpleNamespace(runner='pyhsl'), None):
+                with engine.launch_guard(None, None):
                     raise AssertionError('launch was admitted')
             except SafetyConflict as exc:
                 assert 'restore' in str(exc).lower()

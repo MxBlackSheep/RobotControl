@@ -6,19 +6,12 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
-PYHSL_INSTALL = Path(r'C:\PyHSL')
-
-
 class PyHslError(Exception):
     """Invalid discovery, authentication, response or other request failure."""
 
 
 class PyHslUnavailable(PyHslError):
     """Run Control is absent or its instance could not be verified."""
-
-
-class PyHslClosed(PyHslUnavailable):
-    """Discovery is missing or the loopback connection was refused."""
 
 
 class PyHslTimeout(PyHslError):
@@ -29,21 +22,23 @@ class PyHslRefusal(PyHslError):
     """Run Control refused the request (HTTP 409)."""
 
 
+PYHSL_INSTALL = Path(r'C:\PyHSL')
+
+
 def pyhsl_data_directory(*, configured_only=False):
-    """Discovery falls back to the default folder. Saved reviews require a configured install."""
     override = os.environ.get('ROBOTCONTROL_PYHSL_DATA_DIR', '').strip()
     if override:
         return Path(override)
     try:
-        manifest = json.loads((PYHSL_INSTALL / 'current.json').read_text(encoding='utf-8'))
-        data = manifest.get('data') if isinstance(manifest, dict) else None
-        if not isinstance(data, str) or not data.strip():
+        data = json.loads((PYHSL_INSTALL / 'current.json').read_text(encoding='utf-8')).get('data')
+        if isinstance(data, str) and data.strip():
+            return Path(data)
+        if configured_only:
             raise ValueError('Missing PyHSL data folder')
-        return Path(data)
     except FileNotFoundError:
         if configured_only:
             return None
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError, AttributeError):
         if configured_only:
             raise
     return PYHSL_INSTALL / 'data'
@@ -56,26 +51,19 @@ class PyHslClient:
 
     def _request(self, url, path, *, token='', method='GET', data=None, timeout=None,
                  max_bytes=None):
-        # Windows loopback can take longer than the default read timeout to refuse.
-        connection = http.client.HTTPConnection('127.0.0.1', url.port or 80, timeout=5)
+        connection = http.client.HTTPConnection('127.0.0.1', url.port or 80,
+                                                timeout=timeout or self.timeout)
         try:
             headers = {'Authorization': f'Bearer {token}'} if token else {}
             body = json.dumps(data) if data is not None else None
             if body is not None:
                 headers['Content-Type'] = 'application/json'
-            try:
-                connection.connect()
-            except ConnectionRefusedError:
-                raise PyHslClosed('PyHSL is unreachable') from None
-            connection.sock.settimeout(timeout or self.timeout)
             connection.request(method, path, body, headers)
             response = connection.getresponse()
             # Replace the token before decoding or exposing any server text.
             raw = response.read(max_bytes + 1) if max_bytes is not None else response.read()
             if max_bytes is not None and len(raw) > max_bytes:
                 raise PyHslError('PyHSL response is too large')
-            if response.length:
-                raise PyHslUnavailable('PyHSL response was interrupted')
             raw = raw.decode('utf-8')
             if token:
                 raw = raw.replace(token, '[redacted]')
@@ -91,8 +79,10 @@ class PyHslClient:
         except TimeoutError:
             # It may be running and busy, so this is not the same as closed.
             raise PyHslTimeout('PyHSL did not answer in time') from None
+        except ConnectionRefusedError as exc:
+            raise PyHslUnavailable('PyHSL is unreachable') from exc
         except (OSError, http.client.HTTPException):
-            raise PyHslUnavailable('PyHSL response was interrupted') from None
+            raise PyHslUnavailable('PyHSL is unreachable') from None
         except (ValueError, UnicodeError):
             raise PyHslError('PyHSL returned an invalid response') from None
         finally:
@@ -110,12 +100,10 @@ class PyHslClient:
                     or url.path not in {'', '/'} or url.query or url.fragment
                     or not isinstance(instance_id, str) or not instance_id or not (0 < (url.port or 80) <= 65535)):
                 raise PyHslError('PyHSL discovery URL or identity is invalid')
-        except FileNotFoundError:
-            raise PyHslClosed('PyHSL discovery is unavailable') from None
-        except TimeoutError:
-            raise PyHslTimeout('PyHSL did not answer in time') from None
+        except FileNotFoundError as exc:
+            raise PyHslUnavailable('PyHSL discovery is unavailable') from exc
         except OSError:
-            raise PyHslUnavailable('PyHSL discovery could not be read') from None
+            raise PyHslUnavailable('PyHSL discovery is unavailable') from None
         except (ValueError, KeyError, TypeError):
             raise PyHslError('PyHSL discovery is invalid') from None
         health = self._request(url, '/api/v1/health')
@@ -123,8 +111,6 @@ class PyHslClient:
             raise PyHslUnavailable('PyHSL instance does not match discovery')
         try:
             token = (folder / 'machine-token').read_text(encoding='utf-8').strip()
-        except TimeoutError:
-            raise PyHslTimeout('PyHSL did not answer in time') from None
         except OSError:
             raise PyHslUnavailable('PyHSL machine token is unavailable') from None
         except UnicodeError:

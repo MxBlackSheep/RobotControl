@@ -55,14 +55,8 @@ def cfg_bytes(section, key, value, *, version=3, encoding=1):
 
 @contextmanager
 def absent_run_control(root):
-    """Give scheduler checks a cached reading from their empty discovery directory."""
-    from backend.services.pyhsl_client import PyHslClient
-    from backend.services.pyhsl_monitor import PyHslMonitor
-    monitor = PyHslMonitor(PyHslClient(root))
-    monitor.poll()
-    assert monitor.status()['state'] == 'not_running'
-    with (patch('backend.services.pyhsl_monitor.get_pyhsl_monitor', return_value=monitor),
-          patch('backend.services.pyhsl_client.PYHSL_INSTALL', Path(root) / 'install'),
+    """Isolate install discovery from the workstation."""
+    with (patch('backend.services.pyhsl_client.PYHSL_INSTALL', Path(root) / 'install'),
           patch.dict('os.environ', ROBOTCONTROL_PYHSL_DATA_DIR='')):
         yield
 

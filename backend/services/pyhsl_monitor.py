@@ -1,4 +1,4 @@
-"""Serialize Run Control readings and dispatch run alerts from the poller."""
+"""One independent poller owns Run Control reads and run alert dispatch."""
 import copy
 import logging
 import re
@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 from backend.services.alert_email import pyhsl_alert_email
 from backend.services.notification_delivery import send_recorded
-from backend.services.pyhsl_client import PyHslClient, PyHslError, PyHslUnavailable, PyHslClosed
+from backend.services.pyhsl_client import PyHslClient, PyHslError, PyHslUnavailable
 from backend.utils.datetime import parse_iso_datetime_to_local
 
 logger = logging.getLogger(__name__)
@@ -28,7 +28,6 @@ class PyHslMonitor:
         self._protocols = {}
         self._review_rows = None
         self._review_read = None
-        self._refresh_lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
 
@@ -37,41 +36,35 @@ class PyHslMonitor:
         return dict(state=state, reason=reason, checked_at=None, run=None,
                     reviews=dict(known=False, blocked=False, run_ids=[]))
 
-    def status(self, *, distinguish_closed=False):
+    def status(self):
         reading, checked = self._reading, self._checked
         result = copy.deepcopy(reading)
         if checked is not None and time.monotonic() - checked > 60:
             result.update(state='unknown', reason='PyHSL reading is stale', run=None)
             result['reviews']['known'] = False
-        if result['state'] == 'closed' and not distinguish_closed:
-            result['state'] = 'not_running'
         return result
 
     def protocol_for_session(self, session_id):
         return self._protocols.get(session_id.lower())
 
-    def _reviews(self, runs, force):
-        """Reuse expensive journal reads between polls unless the launch guard needs a fresh list."""
+    def _reviews(self, runs):
+        """Run Control parses every journal for this list, so read it when a run changes or every two minutes."""
         rows = sorted((str(row.get('run_id')), str(row.get('status'))) for row in runs) if isinstance(runs, list) else None
         now = time.monotonic()
-        if (force or self._review_rows != rows or self._review_read is None or now - self._review_read[0] > REVIEW_READ_SECONDS
+        if (self._review_rows != rows or self._review_read is None or now - self._review_read[0] > REVIEW_READ_SECONDS
                 or self._review_read[1].get('active')):
             self._review_rows = None
             self._review_read = (now, self.client.get('/reviews', timeout=REVIEW_READ_TIMEOUT))
             self._review_rows = rows
         return self._review_read[1]
 
-    def refresh(self, *, force_reviews=True):
-        with self._refresh_lock:
-            return self._read(force_reviews)
-
-    def _read(self, force_reviews):
+    def poll(self):
         try:
             runs = self.client.get('/runs')['runs']
             if isinstance(runs, list):
                 self._protocols = {row['session_id'].lower(): row['protocol'] for row in runs
                                    if row.get('session_id') and row.get('protocol')}
-            reviews = self._reviews(runs, force_reviews)
+            reviews = self._reviews(runs)
             if not isinstance(runs, list) or not isinstance(reviews['cases'], list):
                 raise ValueError
             # Parse dates once; invalid rows must not produce a healthy reading or alerts.
@@ -88,21 +81,14 @@ class PyHslMonitor:
             reason = 'Run review summary is cached while PyHSL is active' if cached else ''
             reading = dict(state='running', reason=reason, run=run,
                            reviews=dict(known=not cached, blocked=reviews['blocked'] or bool(review_ids), run_ids=review_ids))
-        except PyHslUnavailable as exc:
-            reading = self._unavailable('closed' if isinstance(exc, PyHslClosed) else 'not_running', str(exc))
-            dated = []
         except PyHslError as exc:
-            reading = self._unavailable('unknown', str(exc))
+            reading = self._unavailable('not_running' if isinstance(exc, PyHslUnavailable) else 'unknown', str(exc))
             dated = []
         except (KeyError, TypeError, ValueError, AttributeError):
             reading = self._unavailable('unknown', 'PyHSL returned an invalid reading')
             dated = []
         reading['checked_at'] = datetime.now().astimezone().isoformat()
         self._reading, self._checked = reading, time.monotonic()
-        return dated, reading['reviews']['run_ids']
-
-    def poll(self):
-        dated, review_ids = self.refresh(force_reviews=False)
         for created, row in dated:
             if row.get('origin') == 'machine':
                 continue
@@ -110,7 +96,7 @@ class PyHslMonitor:
                 continue
             if row['status'] in FAILED_STATUSES:
                 self._alert(row, 'pyhsl_run_failed')
-            if row['run_id'] in review_ids:
+            if row['run_id'] in reading['reviews']['run_ids']:
                 self._alert(row, 'pyhsl_review_required')
 
     def _alert(self, run, trigger):

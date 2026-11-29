@@ -68,26 +68,24 @@ The local admin/user protocol list passes through catalog parameter definitions 
 its unattended filter is unchanged. The local admin/user Validate route and its definitions are described in
 [the client guide](pyhsl-client-guide.md).
 
+For scheduled VENUS methods, including late-start cleanup, the worker asks PyHSL
+for `/reviews` once the existing dispatch gates allow it. HxRun activity, maintenance
+and recovery skip the read. The worker holds no scheduler lock while reading. It
+then fetches the current schedule and checks eligibility. Stop, removal, deactivation
+or an edit moving the occurrence into the future prevents the old occurrence from starting.
+
+A blocked or unknown reading leaves the occurrence pending before preparation, with
+the reason visible in the queue. The worker waits one dispatch interval before trying
+again (five seconds by default, bounded to one to five seconds). The background
+monitor polls independently. The launch guard checks HxRun and scheduler safety as usual.
+PyHSL activity starting after the queue read can go unseen during preparation and launch.
+
 The single worker keeps the existing storage, recovery, maintenance and HxRun
-gates. The queue and final VENUS launch guard both use `dispatch_reading`.
-For VENUS, a clear result permits dispatch. A wait result identifies an active run or
-pending review. An unknown result holds the job with the reason the check failed.
-VENUS checks the configured install's saved review list
-only when the discovery file is missing or the loopback connection is refused. Discovery
-access errors, interrupted connections and identity or token failures keep VENUS queued.
-An open review or an unreadable
-list keeps the job queued. A clear list or no configured install permits launch. PyHSL stays queued and sends one `pyhsl_unavailable` execution alert
-after 180 seconds of unavailability. Both runners
+gates. PyHSL uses the monitor's cached reading outside scheduler locks to wait
+for the PyHSL service, an active run, a Run review or an unknown reading. Absence sends
+one `pyhsl_unavailable` execution alert after 180 seconds of unavailability. Both runners
 wait in place; jobs behind a blocked job wait too. A storage read failure is logged and retried without ending the worker.
-Once the cached reading and Simulation Mode check allow dispatch, VENUS refreshes the PyHSL
-reading while the occurrence is still queued. A timeout leaves it pending for retry before
-preparation. After a clear read, the worker checks that the scheduler is running
-and the schedule still exists, is active and has the same start time.
-VENUS refreshes again immediately before HxRun starts, including when
-late-start cleanup replaces the scheduled method. A last-moment refusal follows
-the existing failed-occurrence handling. The guard finishes its HTTP reads before taking
-scheduler locks, then applies the queue rules, including the local file check for a closed service.
-PyHSL manages its own Simulation Mode setting. An unfinished
+The VENUS Simulation Mode gate is bypassed because PyHSL manages that setting itself. An unfinished
 PyHSL execution blocks every new dispatch. Enabling HxRun maintenance or entering
 `database_change_guard` also refuses an active PyHSL run or unknown PyHSL state.
 

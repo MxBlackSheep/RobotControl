@@ -35,7 +35,7 @@ from backend.models import (
 )
 from backend.services.scheduling.database_manager import get_scheduling_database_manager
 from backend.services.scheduling.process_monitor import get_hamilton_process_monitor
-from backend.services.scheduling.pyhsl_runner import dispatch_reading
+from backend.services.scheduling.pyhsl_runner import venus_dispatch_reading
 from backend.services.notifications import get_notification_service
 from backend.services.scheduling.run_log_monitor import NOT_REPORTED_COMPLETE, RunLogMonitor
 from backend.services.hxrun_maintenance import get_hxrun_maintenance_service
@@ -619,10 +619,7 @@ class SchedulerEngine:
                 self._database_restore_active = False
 
     @contextmanager
-    def launch_guard(self, experiment, execution, *, refresh_pyhsl=True):
-        if refresh_pyhsl and experiment.runner == 'venus':
-            from backend.services.pyhsl_monitor import get_pyhsl_monitor
-            get_pyhsl_monitor().refresh()
+    def launch_guard(self, experiment, execution):
         # Hold these only for the final state check, durable write and Popen, never the run.
         with self._schedules_lock, self._jobs_lock:
             if self._database_restore_active:
@@ -643,8 +640,6 @@ class SchedulerEngine:
                 if not current or isinstance(current, ScheduleReview) or not current.is_active or current.archived or current.recovery_required:
                     raise SafetyConflict('The schedule is no longer eligible to run')
                 reason = self._simulation_block_reason(current)
-                if not reason and experiment.runner == 'venus':
-                    _, reason = dispatch_reading(experiment.runner)
                 if reason:
                     raise SafetyConflict(reason)
                 execution.status = 'running'
@@ -741,15 +736,10 @@ class SchedulerEngine:
         if self.process_monitor.is_hamilton_running():
             return "Hamilton HxRun.exe is currently busy"
 
-        outcome, reason = dispatch_reading(schedule.runner)
-        if outcome != 'clear':
-            return reason
-        reason = self._simulation_block_reason(schedule)
-        if not reason and schedule.runner == 'venus':
-            from backend.services.pyhsl_monitor import get_pyhsl_monitor
-            get_pyhsl_monitor().refresh()
-            _, reason = dispatch_reading(schedule.runner)
-        return reason
+        if schedule.runner == 'pyhsl':
+            from backend.services.scheduling.pyhsl_runner import dispatch_reason
+            return dispatch_reason()
+        return self._simulation_block_reason(schedule)
 
     def _simulation_block_reason(self, schedule: ScheduledExperiment) -> Optional[str]:
         if schedule.runner == 'pyhsl':
@@ -764,6 +754,21 @@ class SchedulerEngine:
 
         while self._running:
             with self._schedules_lock:
+                candidate = self._active_schedules.get(schedule_id)
+            check_venus = candidate and candidate.is_active and candidate.runner == 'venus'
+            reason = None
+            try:
+                if check_venus:
+                    reason = self._resolve_dispatch_block_reason(candidate)
+                    if not reason:
+                        _, reason = venus_dispatch_reading()
+            except Exception:
+                logger.exception('Could not check dispatch readiness')
+                reason = 'Scheduler safety state unavailable'
+
+            if not self._running:
+                break
+            with self._schedules_lock:
                 schedule = self._active_schedules.get(schedule_id)
 
             if schedule is None:
@@ -774,15 +779,17 @@ class SchedulerEngine:
                 self._set_queue_waiting_reason(schedule_id, "Schedule deactivated before dispatch")
                 return None
 
-            start_time = schedule.start_time
-            if start_time and self._ensure_naive_datetime(start_time) > datetime.now():
+            if schedule.start_time and self._ensure_naive_datetime(schedule.start_time) > datetime.now():
                 reason = "Schedule next start is in the future; dropping stale queued occurrence"
                 logger.info("%s: %s", schedule.experiment_name, reason)
                 self._set_queue_waiting_reason(schedule_id, reason)
                 return None
 
+            if schedule.runner == 'venus' and not check_venus:
+                continue
             try:
-                reason = self._resolve_dispatch_block_reason(schedule)
+                if schedule.runner == 'pyhsl' or reason is None:
+                    reason = self._resolve_dispatch_block_reason(schedule)
             except Exception:
                 logger.exception('Could not check dispatch readiness')
                 reason = 'Scheduler safety state unavailable'
@@ -798,11 +805,6 @@ class SchedulerEngine:
                 else:
                     self._pyhsl_unavailable_since.pop(schedule_id, None)
             if reason is None:
-                with self._schedules_lock:
-                    current = self._active_schedules.get(schedule_id)
-                    if (not self._running or current is None or not current.is_active
-                            or current.start_time != start_time):
-                        continue
                 if last_reason:
                     logger.info(
                         "Dispatch gate cleared for %s; worker starting execution",
@@ -1013,7 +1015,7 @@ class SchedulerEngine:
                 execution.status = 'running'
                 execution.start_time = datetime.now()
                 executor = ExperimentExecutor(self.run_log_monitor, self.launch_guard)
-                with self.launch_guard(experiment, execution, refresh_pyhsl=False):
+                with self.launch_guard(experiment, execution):
                     pass
                 success = executor.execute_experiment(experiment, execution, timeout_context=timeout_context)
                 execution.status = 'completed' if success else 'failed'

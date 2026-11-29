@@ -1,10 +1,8 @@
 ## 2026-11-29 Scheduled VENUS methods wait for PyHSL
 
-- Scheduled VENUS methods, including late-start cleanup, wait for an active PyHSL run, a pending Run review or an unknown reading. When Run Control is closed, VENUS starts if no install is configured or PyHSL's saved review list is clear. An open or unreadable list keeps the job queued. If a connection drops or identity or token verification fails, VENUS waits with the client's reason even when the saved list is clear.
+A scheduled method or late-start cleanup stays queued when PyHSL reports activity, an open review or an unreadable state. When Run Control is closed, the worker reads the configured install's saved review list. An empty list or no configured install permits dispatch.
 
-- Only a missing discovery file or a refused loopback connection counts as closed for VENUS. A discovery access error keeps the job queued.
-
-- The queue requests a fresh reading before dispatch. A timeout leaves a one-off active and pending without starting preparation. If the scheduler stops or the one-off moves into the future during that read, preparation never starts for the old occurrence. If a review opens after preparation, the final check reads it directly from PyHSL and records the occurrence as failed before HxRun starts.
+The worker reads PyHSL before picking up the current occurrence. A timeout leaves a one-off active and pending before preparation. PyHSL activity starting after the queue read can go unseen until the next occurrence.
 
 ## 2026-11-26 Fewer repeated checks and a map from changed files to checks
 

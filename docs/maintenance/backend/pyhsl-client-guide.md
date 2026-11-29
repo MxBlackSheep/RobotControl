@@ -11,29 +11,27 @@ Set `ROBOTCONTROL_PYHSL_DATA_DIR` to the PyHSL data folder. Otherwise discovery
 uses the `data` field in the install base's `current.json`, falling back to its
 `data` folder. The default install base is `C:\PyHSL`.
 
-For scheduled VENUS methods, a missing discovery file or a refused loopback
-connection triggers a read of
-`sessions/app/requires_review.json` under the configured data folder. Only the
-environment override or `current.json` establishes an install. A missing manifest
-with no override permits launch. An unreadable manifest or missing data field keeps
-the job queued. The reader uses only the keys of `open` and each entry's `reasons`;
-a file without that shape keeps the job queued. Any entry blocks launch. An empty
-object permits launch. RobotControl only reads this file.
+Scheduled VENUS methods use the environment override or the manifest's `data` folder for
+both discovery and the saved review list. With neither an override nor a manifest, the
+queue can proceed. A damaged or unreadable manifest holds the occurrence.
+
+The VENUS queue reads `/reviews` once per eligible check. Its discovery health request
+has a five-second timeout so Windows has time to report a refused connection. The review
+request has a 30-second timeout. The queue requires Boolean `active`, `blocked` and
+per-case `requires_review` fields. Activity or a review holds the job.
+Only a missing discovery record or a refused connection leads to the saved file,
+`sessions/app/requires_review.json`. Its `open` object must contain entries with a
+`reasons` list. An empty object permits dispatch. Any entry or an unreadable list holds
+the job. Other live read errors also hold the job. RobotControl only reads these records.
 
 Each request rereads discovery, verifies the health response's instance ID, then
 reads the machine token. Use only that token; never access or use the bootstrap
 value. HTTP is restricted to `127.0.0.1` or `localhost`, with connections pinned
-to IPv4 loopback and no proxy or redirect handling. Connecting has a five-second
-timeout so Windows can report a closed port. Reads time out after two
+to IPv4 loopback and no proxy or redirect handling. Monitor reads time out after two
 seconds, except for the review list, which has a 30-second timeout. The monitor
 reads that list on the first poll, when run IDs or statuses change, or when more than
 two minutes have passed since the last read. It also reads the list on every poll
-while the previous review response says `active` is true. VENUS requests fresh run
-and review lists when the queue checks are clear and again immediately before HxRun.
-After the queue read, a scheduler stop prevents dispatch. A removed, deactivated
-or rescheduled occurrence goes back through the queue's eligibility checks.
-A single lock serializes these reads
-with the poller. Only the poller dispatches monitor alerts. This client requires
+while the previous review response says `active` is true. This client requires
 PyHSL commit `d168577b` or later for run and review lists. See the
 [PyHSL API reference](https://github.com/MxBlackSheep/pyhsl/blob/main/docs/API_REFERENCE.md)
 and [machine-token permissions](https://github.com/MxBlackSheep/pyhsl/blob/main/docs/OPERATOR_GUIDE.md#what-the-schedulers-machine-token-can-do).
@@ -43,10 +41,7 @@ It can answer with the Run Control operator window closed. `run` is the
 newest row without a terminal status, shown with its raw status, so an unfamiliar
 status never reads as finished. The monitor reports `not_running` if the connection
 or discovery file is unavailable, the client cannot open or read the machine-token
-file, the health response fails to match the instance ID in the discovery file, or
-a connection drops during a request. For an unreadable token, mismatched identity
-or interrupted reply, VENUS waits with the client's reason even if the saved list is clear.
-Discovery access errors and transport errors other than connection refusal also keep VENUS queued.
+file, or the health response fails to match the instance ID in the discovery file.
 Timeouts, rejected credentials and other invalid responses produce `unknown`.
 Unreachable or older-than-60-second readings never report running or known reviews.
 While the review list is active, its cached run IDs and blocked flag remain visible,
