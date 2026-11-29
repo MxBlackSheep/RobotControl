@@ -156,7 +156,10 @@ without sufficient metadata visibility reports that the cause is unknown.
 Creation returns the generated reader password once. For a password change or login
 deletion, send the saved profile's `revision` from `GET /api/database/tools/sources`
 alongside `username`, `password` and `windows_auth`. A stale revision returns HTTP 409
-before a SQL connection opens. Posting these fields to `/{id}/password` changes
+before a SQL connection opens. Before either change, RobotControl signs in with the
+saved profile and checks its effective read permissions. A refused sign-in allows
+recovery with the administrator credentials. Any other check failure stops the
+change and returns the reason. Posting these fields to `/{id}/password` changes
 the SQL password with policy enabled, reconnects as the reader, checks effective
 permissions and saves the encrypted credential. If the reply
 has `saved=false`, copy the returned password before closing the screen. Verify it

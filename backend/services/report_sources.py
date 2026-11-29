@@ -20,6 +20,9 @@ class SignInRefused(PackageError):
     pass
 
 
+_KEEP_WRITER = object()
+
+
 def odbc_connection_string(settings):
     # Brace every value so credentials and names cannot add connection settings.
     def quoted(value):
@@ -33,13 +36,13 @@ def sql_error_codes(exc):
     return state, {int(n) for arg in args[1:] for n in re.findall(r'\((-?\d+)\)', str(arg))}
 
 
-def connection_failure(source, exc):
+def connection_failure(source, exc, *, signing_in):
     """A plain reason for a failed ODBC connection or query, from the driver's codes only."""
     state, native = sql_error_codes(exc)
     account, server, database = source['username'], source['server'], source['database']
     if 4060 in native:
         return PackageError(f"'{account}' cannot open database '{database}'. Check the database name and that the account has access to it.")
-    if state == '28000' and 18456 in native:
+    if signing_in and state == '28000' and 18456 in native:
         # SQL Server gives one answer for an unknown account, a wrong password and a disabled account, on purpose.
         return SignInRefused(f"SQL Server refused the sign-in as '{account}'. The account name, its upper and lower case, "
                 "or the password is wrong, or the account is disabled.")
@@ -175,12 +178,7 @@ class ReportSources:
             return self.get(self.state['operation_bindings'].get(package_id), 'operation')
 
     def bind_operation(self, package_id, source_id):
-        with self.lock:
-            if source_id:
-                self.get(source_id, 'operation')
-            state = copy.deepcopy(self.state)
-            state['operation_bindings'][package_id] = source_id
-            self._save(state)
+        self.bind(package_id, operation_source=source_id)
 
     def _save(self, state):
         if self._removing is not None and self._removal_blocker(state, self._removing):
@@ -259,12 +257,18 @@ class ReportSources:
         with self.lock:
             return dict(self.state['bindings'].get(package_id, {}))
 
-    def bind(self, package_id, aliases, mapping):
+    def bind(self, package_id, aliases=(), mapping=None, *, operation_source=_KEEP_WRITER):
+        """Save the supplied assignments together. An explicit None clears the writer."""
         with self.lock:
-            if set(mapping) != set(aliases) or any(x not in self.state['sources'] or self.state['sources'][x].get('access', 'read') != 'read' for x in mapping.values()):
-                raise PackageError('Choose a report connection for every source alias.')
             state = copy.deepcopy(self.state)
-            state['bindings'][package_id] = mapping
+            if mapping is not None:
+                if set(mapping) != set(aliases) or any(x not in state['sources'] or state['sources'][x].get('access', 'read') != 'read' for x in mapping.values()):
+                    raise PackageError('Choose a report connection for every source alias.')
+                state['bindings'][package_id] = dict(mapping)
+            if operation_source is not _KEEP_WRITER:
+                if operation_source:
+                    self.get(operation_source, 'operation')
+                state['operation_bindings'][package_id] = operation_source
             self._save(state)
 
     def unbind(self, package_id):
@@ -297,7 +301,7 @@ class ReportSources:
             yield conn
         except pyodbc.Error as exc:
             # Driver errors can disclose addresses/usernames; never expose passwords.
-            raise connection_failure(source, exc) from None
+            raise connection_failure(source, exc, signing_in=conn is None) from None
         finally:
             if conn is not None:
                 conn.close()

@@ -222,12 +222,11 @@ def bind_sources(package_id: str, payload: Mappings, user=Depends(local_admin), 
             if payload.operation_source:
                 if not any(t['kind'] in WRITING_KINDS for t in entry['manifest']['tools']):
                     raise HTTPException(400, 'Package has no operation or preparation step')
-                service.sources.get(payload.operation_source, 'operation')
             if payload.operation_source != service.sources.state['operation_bindings'].get(package_id):
                 # A pinned preparation step must keep writing to the connection it was saved with.
                 service.catalogue.refuse_if_scheduled(package_id)
-            service.sources.bind(package_id, service.sources.aliases(entry['manifest']), payload.mappings)
-            service.sources.bind_operation(package_id, payload.operation_source)
+            service.sources.bind(package_id, service.sources.aliases(entry['manifest']), payload.mappings,
+                                 operation_source=payload.operation_source)
     return {'message': 'Connections assigned.'}
 
 

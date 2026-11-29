@@ -150,7 +150,8 @@ test('a SQL administrator task acts on the named account only, and Remove keeps 
   const sent: { method: string; path: string; body: any }[] = [];
   await page.route('**/api/database/tools/sources**', route => {
     const request = route.request(), path = new URL(request.url()).pathname.split('/tools/')[1];
-    if (request.method() === 'GET') return route.fulfill({ json: [reader] });
+    // A password change saves a new revision, which the next task must send.
+    if (request.method() === 'GET') return route.fulfill({ json: [{ ...reader, revision: sent.some(r => r.path.endsWith('/password')) ? 'saved-2' : 'saved-1' }] });
     sent.push({ method: request.method(), path, body: request.postDataJSON() });
     if (path === 'sources') return route.fulfill({ status: 400, json: { detail: "SQL Server refused the sign-in as 'lab_reader'.", cause: 'sign_in_refused' } });
     if (path === 'sources/access/diagnose') return route.fulfill({ json: { found: true, message: 'This account is disabled.' } });
@@ -197,7 +198,7 @@ test('a SQL administrator task acts on the named account only, and Remove keeps 
   await signInAsAdministrator();
   await remove.getByRole('button', { name: 'Remove and delete account', exact: true }).click();
   await expect(remove).toBeHidden();
-  expect(sent.at(-1)).toMatchObject({ method: 'DELETE', body: { drop_login: true, username: 'fixture-admin' } });
+  expect(sent.at(-1)).toMatchObject({ method: 'DELETE', body: { drop_login: true, username: 'fixture-admin', revision: 'saved-2' } });
 });
 
 test('account setup explains a name conflict and retains settings without credentials', async ({ page }) => {

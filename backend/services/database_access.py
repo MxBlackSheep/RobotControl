@@ -8,7 +8,7 @@ import pyodbc
 from pydantic import BaseModel, ConfigDict, Field
 from backend.services.database_packages import PackageError
 from backend.services.database import get_database_service
-from backend.services.report_sources import ConnectionSettings, ReportSource, odbc_connection_string, sql_error_codes
+from backend.services.report_sources import ConnectionSettings, ReportSource, SignInRefused, odbc_connection_string, sql_error_codes
 
 logger = logging.getLogger(__name__)
 
@@ -212,7 +212,7 @@ class DatabaseAccess:
                         SELECT CASE WHEN HAS_PERMS_BY_NAME(NULL,NULL,'ALTER ANY LOGIN')=1
                             OR HAS_PERMS_BY_NAME(NULL,NULL,'VIEW ANY DEFINITION')=1 THEN 1 ELSE 0 END
                     """).fetchone()[0]
-                    message = ('An account with that name does not exist.' if visible else
+                    message = ('No account with that name was found.' if visible else
                                'This administrator cannot see other logins to find the cause.')
                     return dict(found=False, message=message)
                 name, disabled, locked, name_matches = row
@@ -239,6 +239,15 @@ class DatabaseAccess:
         source = ReportSource(**{k: saved[k] for k in ReportSource.model_fields if k in saved})
         if source.username.strip().casefold() == 'sa':
             raise PackageError('The sa login is protected.')
+        try:
+            with self.sources.open(saved):
+                pass
+        except SignInRefused:
+            pass  # The saved password may be the credential being replaced.
+        except PackageError:
+            raise
+        except Exception:
+            raise PackageError('RobotControl could not check the saved account permissions.') from None
         with administrator_connection(source, authority) as conn:
             try:
                 conn.execute('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE')

@@ -1,13 +1,13 @@
 """Route checks with fake ODBC only.
 Failure cases: unsafe driver text, ambiguous sign-in, hidden or case-mismatched
 logins, disabled/locked readers, uncertain commit, failed verification/storage,
-protected/shared logins, assigned sources and partial removal.
+protected/shared logins, changed reader permissions, partial assignments and removal.
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, RLock
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 
 from backend.api.database_tools import router, get_current_user, get_database_tools
 from backend.services.database_access import DatabaseAccess
+from backend.services.database_packages import PackageError
 from backend.services.report_sources import ReportSources
 from backend.services.database import get_database_service
 
@@ -42,6 +43,55 @@ def check_snapshot_during_save(call, sources, profile, verify):
             save.result()
     finally:
         verify.side_effect = None
+
+
+def check_package_assignment(call, client, service, profile):
+    sources = service.sources
+    for name, access in [('alternate', 'read'), ('old-writer', 'operation'), ('new-writer', 'operation')]:
+        call('POST', body=dict(profile, id=name, username=name, access=access))
+    package = '/api/database/tools/packages/package/sources'
+    manifest = {'tools': [{'kind': 'operation', 'sources': ['primary']}]}
+    service.catalogue = SimpleNamespace(lock=RLock(), index={'package': {'manifest': manifest}},
+                                        running={}, refuse_if_scheduled=lambda _: None)
+    original = dict(mappings={'primary': 'reader'}, operation_source='old-writer')
+    proposed = dict(mappings={'primary': 'alternate'}, operation_source='new-writer')
+    assert client.put(package, json=original).status_code == 200
+    before = sources.path.read_bytes()
+    entered, release = Event(), Event()
+
+    def pause_removal():
+        entered.set()
+        assert release.wait(10)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        removal = pool.submit(sources.remove, 'new-writer', before_remove=pause_removal)
+        try:
+            assert entered.wait(5)
+            assert client.put(package, json=proposed).status_code == 409
+            assert sources.path.read_bytes() == before, 'Refused assignment changed saved mappings'
+            current = client.get(package).json()
+            assert all(current[key] == value for key, value in original.items())
+        finally:
+            release.set()
+        removal.result()
+    sources.unbind('package')
+    for name in ('old-writer', 'alternate'):
+        call('DELETE', '/' + name)
+
+
+def check_reader_refusals(call, routes, sources, mutations):
+    before = sources.path.read_bytes()
+    permission = 'Report account has EXECUTE on [dbo].[run]. Use SELECT-only access.'
+    for method, path, body in routes:
+        for error, reason in [(PackageError(permission), permission),
+                              (pyodbc.Error('28000', 'driver-private (18456)'), 'Cannot use connection')]:
+            with patch('backend.services.report_sources.assert_read_only', side_effect=error):
+                detail = call(method, path, body, 400)['detail']
+                assert reason in detail, detail
+            assert not mutations and sources.path.read_bytes() == before
+        with patch('pyodbc.connect', side_effect=pyodbc.Error('08001', 'driver-private (53)')):
+            assert 'Cannot reach' in call(method, path, body, 400)['detail']
+            assert not mutations and sources.path.read_bytes() == before
 
 
 def run():
@@ -114,7 +164,7 @@ def run():
 
         conn.execute.side_effect = execute
         for principal, visible, case_sensitive, found, words in [
-                (None, False, False, False, 'cannot see'), (None, True, False, False, 'does not exist'),
+                (None, False, False, False, 'cannot see'), (None, True, False, False, 'No account with that name was found.'),
                 (('Reader', False, 0), True, True, True, 'Match its upper and lower case'),
                 (('Reader', True, 0), True, False, True, 'disabled'),
                 (('Reader', False, 1), True, False, True, 'locked'), (('reader', False, 0), True, False, True, 'password')]:
@@ -129,6 +179,7 @@ def run():
         invalid = call('POST', '/access/diagnose', dict(target, authority=[authority]), 422)
         assert isinstance(invalid['detail'], str)
         check_snapshot_during_save(call, sources, profile, verify)
+        check_package_assignment(call, client, service, profile)
         account = dict(authority, revision=call('GET')[0]['revision'])
         call('POST', body=profile)
         connect.reset_mock()
@@ -149,6 +200,7 @@ def run():
         remote = TestClient(app, client=('10.1.2.3', 1234))
         for method, path, body in protected_routes:
             assert remote.request(method, base + path, json=body).status_code == 403
+        check_reader_refusals(call, protected_routes[1:], sources, mutations)
         for method, path, body in protected_routes[1:]:
             for protected, words in [(('U', 0, 0, 0), 'SQL login'), (('S', 1, 0, 0), 'sa'),
                                      (('S', 0, 1, 0), 'own login'), (('S', 0, 0, 1), 'server role')]:
@@ -168,15 +220,25 @@ def run():
         call('DELETE', '/operation', drop, 409)
         call('DELETE', '/operation')
         verify.reset_mock()
-        result = call('POST', '/reader/password', account)
-        assert f"PWD={{{result['password']}}}" in connect.call_args.args[0]
+        saved_password = profile['password']
+
+        def refuse_old_password(settings, **kwargs):
+            if 'UID={reader}' in settings and f'PWD={{{saved_password}}}' in settings:
+                raise pyodbc.Error('28000', 'driver-private (18456)')
+            return conn
+
+        with patch('pyodbc.connect', side_effect=refuse_old_password) as recovery:
+            result = call('POST', '/reader/password', account)
+        assert 'PWD={previous}' in recovery.call_args_list[0].args[0]
+        saved_password = result['password']
+        assert f'PWD={{{saved_password}}}' in recovery.call_args.args[0]
         assert result['password'] not in str(call('GET')) and 'one-off-secret' not in sources.path.read_text()
         assert result['saved'] and result['password'] in mutations[-1] and verify.called
         account['revision'] = call('GET')[0]['revision']
         drop['revision'] = account['revision']
         old = sources.path.read_bytes()
         for failure in [patch.object(conn, 'commit', side_effect=pyodbc.Error('08S01', 'driver-private')),
-                        patch('backend.services.report_sources.assert_read_only', side_effect=RuntimeError()),
+                        patch('backend.services.report_sources.assert_read_only', side_effect=[None, RuntimeError()]),
                         patch.object(sources, '_save', side_effect=OSError())]:
             with failure:
                 result = call('POST', '/reader/password', account)
@@ -213,7 +275,8 @@ def run():
                 assert release.wait(10)
             return execute(sql, *args)
 
-        with patch.object(conn, 'execute', side_effect=pause_drop), ThreadPoolExecutor(max_workers=2) as pool:
+        with patch('pyodbc.connect', side_effect=refuse_old_password) as recovery, \
+                patch.object(conn, 'execute', side_effect=pause_drop), ThreadPoolExecutor(max_workers=2) as pool:
             removal = pool.submit(call, 'DELETE', '/reader', drop)
             try:
                 assert entered.wait(5)
@@ -223,6 +286,7 @@ def run():
             finally:
                 release.set()
             removal.result()
+        assert f'PWD={{{saved_password}}}' in recovery.call_args_list[0].args[0]
         assert mutations[-2:] == ['DROP USER [reader]', 'DROP LOGIN [reader]']
         assert 'reader' not in sources.state['sources']
         assert sources.bindings('package') == {'primary': 'viewer'}

@@ -90,7 +90,7 @@ export default function ReportConnections({ open, onClose }: { open: boolean; on
       <DialogActions><Button variant="contained" onClick={() => setCreated(undefined)}>Done</Button></DialogActions>
     </Dialog>
     {why && <FindOutWhy source={why} onClose={() => setWhy(undefined)} />}
-    {passwordFor && <ChangePassword source={passwordFor} onClose={() => setPasswordFor(undefined)} />}
+    {passwordFor && <ChangePassword source={passwordFor} onClose={() => { setPasswordFor(undefined); void load().catch(e => setError(requestMessage(e))); }} />}
     {removing && <RemoveConnection source={removing} onClose={() => setRemoving(undefined)}
       onRemoved={message => { setRemoving(undefined); void work(async () => { setNotice(message); if (source.id === removing.id) reset(); await load(); }); }} />}
   </Dialog>;
