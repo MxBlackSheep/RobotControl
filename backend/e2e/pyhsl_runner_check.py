@@ -651,12 +651,13 @@ def live_errors_and_refused_port():
 def change_during_queue_read(stop):
     with fixture(allow_venus=True) as f:
         venus = f.schedule(mode='real')
-        entered, release = Event(), Event()
+        entered, release, expired = Event(), Event(), Event()
         get = PyHslClient.get
         def hold_reviews(client, path, **kwargs):
             if path == '/reviews':
                 entered.set()
-                assert release.wait(10)
+                if not release.wait(10):
+                    expired.set()
             return get(client, path, **kwargs)
         with patch.object(PyHslClient, 'get', hold_reviews):
             eid = dispatch(f, venus)
@@ -669,6 +670,8 @@ def change_during_queue_read(stop):
                     edited = f.storage.get_schedule_by_id(venus.schedule_id)
                     edited.start_time = datetime.now() + timedelta(hours=2)
                     assert f.engine.update_schedule(edited)
+                action = 'Stop' if stop else 'Edit'
+                assert not expired.is_set(), f'{action} did not finish while the PyHSL read was held'
             finally:
                 release.set()
             until(lambda: f.engine._job_queue.unfinished_tasks == 0)
