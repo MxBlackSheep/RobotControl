@@ -645,7 +645,7 @@ def saved_review_gate():
     with fixture(allow_venus=True) as f, patch.object(PyHslClient, '_request') as request:
         f.returncode, f.stderr, f.sql_state = 0, '', 'Complete'
         review_file = f.app_dir / 'requires_review.json'
-        open_review = json.dumps({'open': {'a' * 32: {'reasons': ['Run started']}}})
+        open_review = json.dumps({'open': {'a' * 32: None}, 'cleared': []})
         review_file.write_text(open_review)
         venus = f.schedule(mode='real')
         eid = dispatch(f, venus)
@@ -659,7 +659,7 @@ def saved_review_gate():
         waiting('PyHSL review list cannot be read')
         review_file.write_text(open_review)
         waiting('Waiting for a PyHSL run or review')
-        review_file.write_text('{"open": {}}')
+        review_file.write_text('{"open": {}, "cleared": []}')
         assert finished(f, eid).status == 'completed'
         assert f.prepared == [eid] and len(f.launched) == 1
         cleanup = TimeoutConfig(timeout_minutes=1, action='run_cleanup_and_terminate',
@@ -669,7 +669,7 @@ def saved_review_gate():
         eid = dispatch(f, venus)
         until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == 'Waiting for a PyHSL run or review')
         assert f.engine.run_log_monitor.store.execution(eid).status == 'pending' and len(f.launched) == 1
-        review_file.write_text('{"open": {}}')
+        review_file.write_text('{"open": {}, "cleared": []}')
         assert finished(f, eid).status == 'completed' and len(f.launched) == 2
         assert len(f.prepared) == 1
         request.assert_not_called()
@@ -689,10 +689,11 @@ def saved_review_files():
             assert venus_dispatch_reason() == unreadable
         review_file.unlink()
         assert venus_dispatch_reason() == unreadable
-        for raw in ('', '{bad', '[]', '{}', '{"open":[]}', '{"open":{"a":[]}}', '{"open":{"a":{}}}'):
+        for raw in ('{"open":{},"cleared":null}', '', '{bad', '[]', '{}', '{"open":{},"cleared":{}}',
+                    '{"open":[],"cleared":[]}', '{"open":{}}', '{"cleared":[]}'):
             review_file.write_text(raw)
             assert venus_dispatch_reason() == unreadable, raw
-        review_file.write_text('{"open": {}}')
+        review_file.write_text('{"open": {}, "cleared": []}')
         with deny_read(review_file):
             assert venus_dispatch_reason() == unreadable
         for raw in ('{bad', '[]', '{}', '{"data":""}'):

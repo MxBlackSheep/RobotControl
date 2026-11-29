@@ -61,11 +61,10 @@ def venus_dispatch_reason():
         return 'PyHSL install record cannot be read'
     try:
         path = directory / 'sessions' / 'app' / 'requires_review.json'
-        entries = json.loads(path.read_text(encoding='utf-8'))['open']
-        if not isinstance(entries, dict) or not all(
-                isinstance(entry, dict) and isinstance(entry.get('reasons'), list) for entry in entries.values()):
+        document = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(document['open'], dict) or not isinstance(document['cleared'], list):
             raise ValueError
-        if entries:
+        if document['open']:
             return 'Waiting for a PyHSL run or review'
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return 'PyHSL review list cannot be read'

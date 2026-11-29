@@ -133,7 +133,7 @@ def check(root, case, first=None):
         elif case in ('review', 'unreadable'):
             review_file = root / 'sessions' / 'app' / 'requires_review.json'
             review_file.parent.mkdir(parents=True)
-            review_file.write_text('{"open": {}}')
+            review_file.write_text('{"open": {}, "cleared": []}')
             reason = 'Waiting for a PyHSL run or review' if case == 'review' else 'PyHSL review list cannot be read'
             def acquiring(lock):
                 ready.set()
@@ -165,7 +165,7 @@ def check(root, case, first=None):
             if case in ('review', 'unreadable'):
                 try:
                     assert ready.wait(5), 'worker did not reach mutex acquisition'
-                    review_file.write_text('{"open": {"run": {"reasons": ["Run started"]}}}' if case == 'review' else '{bad')
+                    review_file.write_text('{"open": {"run": {}}, "cleared": []}' if case == 'review' else '{bad')
                 finally:
                     _winapi.ReleaseMutex(handle)
                 eventually(lambda: engine._get_queue_waiting_reason(schedule.schedule_id) == reason or started.is_set(),
@@ -174,7 +174,7 @@ def check(root, case, first=None):
                 assert [(r['execution_id'], r['status']) for r in history()] == [(execution_id, 'pending')]
                 assert _winapi.WaitForSingleObject(handle, 0) == 0, 'PyHSL wait still holds mutex'
                 _winapi.ReleaseMutex(handle)
-                review_file.write_text('{"open": {}}')
+                review_file.write_text('{"open": {}, "cleared": []}')
             if case in ('held', 'abandoned'):
                 eventually(lambda: started.is_set() or engine._get_queue_waiting_reason(schedule.schedule_id),
                            'worker did not check contention')
