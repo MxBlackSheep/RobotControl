@@ -268,11 +268,19 @@ def run():
         account['revision'] = call('GET')[0]['revision']
         drop['revision'] = account['revision']
         old = sources.path.read_bytes()
-        for failure in [patch.object(conn, 'commit', side_effect=pyodbc.Error('08S01', 'driver-private')),
-                        patch('backend.services.report_sources.assert_read_only', side_effect=[None, RuntimeError()]),
-                        patch.object(sources, '_save', side_effect=OSError())]:
+        unsaved = 'The password changed. RobotControl did not save it.'
+        reason = 'Report account has database permission INSERT. Use a dedicated SELECT-only account.'
+        permission_check = 'backend.services.report_sources.assert_read_only'
+        for failure, message in [
+            (patch.object(conn, 'commit', side_effect=pyodbc.Error('08S01', 'driver-private')),
+             'The password may have changed. RobotControl did not save it.'),
+            (patch(permission_check, side_effect=[None, PackageError(reason)]), f'{unsaved} {reason}'),
+            (patch(permission_check, side_effect=[None, RuntimeError()]), unsaved),
+            (patch.object(sources, '_save', side_effect=OSError()), unsaved),
+        ]:
             with failure:
                 result = call('POST', '/reader/password', account)
+                assert result['message'] == message
                 assert not result['saved'] and result['password'] in mutations[-1]
                 assert sources.path.read_bytes() == old
         blocked = ('ALTER LOGIN', 15247)

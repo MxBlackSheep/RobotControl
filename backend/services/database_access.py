@@ -324,8 +324,11 @@ class DatabaseAccess:
                 return uncertain
             try:
                 self.sources.save(source.model_copy(update={'password': password}))
-            except Exception:
-                return dict(saved=False, password=password, message='The password changed. RobotControl did not save it.')
+            except Exception as exc:
+                message = 'The password changed. RobotControl did not save it.'
+                if isinstance(exc, PackageError):
+                    message += f' {exc}'
+                return dict(saved=False, password=password, message=message)
             return dict(saved=True, password=password, message='Password changed, checked and saved.')
 
     def drop_login(self, source_id, authority):
