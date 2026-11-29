@@ -36,12 +36,14 @@ const protocols = [listed('water_transfer', 'Water Transfer', ['simulation', 're
 const checked = { name: 'Automation Test', revision: '048271bb',
   parameters: { round: { label: 'Round', type: 'choice', default: 'first', choices: ['first', 'second'] } } };
 // Same global and call as PyHSL's /monitor.js; it writes what it was given so the page's part can be checked.
-const stub = `window.PyHSLMonitor = (() => { const log = []; let first, deck, run, resynced; return { mount(element, input) {
-  first = first || input; deck = input.deck || deck; run = input.state || input.reading || run;
+const stub = `window.PyHSLMonitor = (() => { const log = []; let first, whole, deck, run, resynced; const ids = []; return { mount(element, input) {
+  first = first || input; deck = input.deck || deck; run = input.state || input.reading || run; whole = input.state || whole;
+  if (input.reading) ids.push(input.reading.reply);
   log.push(Object.keys(input).sort().join(' ') + (input.connected === false ? ' gone' : ''));
   element.innerHTML = '<p>Stub view · ' + run.status + ' · ' + input.theme + ' · deck ' + deck.layout + '</p>'
     + '<p id="origin">origin ' + String(window.origin) + '</p><p id="first">' + JSON.stringify(first) + '</p>'
-    + '<p id="log">' + JSON.stringify(log) + '</p>';
+    + '<p id="log">' + JSON.stringify(log) + '</p><p id="ids">' + JSON.stringify(ids) + '</p>'
+    + '<p id="whole">' + JSON.stringify(whole || null) + '</p>';
   if (input.reading && input.reading.resync && !resynced) { resynced = true; return 'whole'; }
 } }; })();`;
 
@@ -219,6 +221,9 @@ async function runControl(page: Page) {
     // Steps in the run, or null for a PyHSL without short readings.
     operations: 2 as number | null,
     asked: [] as number[],
+    // Each short reading served is numbered, so a lost or doubled one shows.
+    replies: 0,
+    short: [] as number[],
     deckReads: 0,
     scriptReads: 0,
     report: '<h1>Fixture report</h1><script>parent.document.title = "escaped"</script>' as string | null,
@@ -243,7 +248,10 @@ async function runControl(page: Page) {
     const after = Number(url.searchParams.get('after'));
     fake.asked.push(after);
     if (!state) return route.fulfill({ status: 503, json: { detail: 'PyHSL is unreachable' } });
-    return route.fulfill({ json: fake.operations === null ? state : { ...state, after, operation_count: fake.operations } });
+    if (fake.operations === null) return route.fulfill({ json: state });
+    const reply = ++fake.replies;
+    if (after) fake.short.push(reply);
+    return route.fulfill({ json: { ...state, after, operation_count: fake.operations, reply } });
   });
   await page.route('**/api/pyhsl/runs/*/report', route => fake.report
     ? route.fulfill({ contentType: 'text/html', body: fake.report })
@@ -265,7 +273,7 @@ test('the Run page shows PyHSL\'s view in a sealed frame with the bodies unchang
   await expect(view(page).locator('#origin')).toHaveText('origin null');
   expect(JSON.parse(await view(page).locator('#first').innerText())).toEqual({
     deck: { layout: 'lab-deck', model: { labware: {} }, geometry: { labware: {} } },
-    state: { run_id: runId, status: 'waiting_for_next', revision: 1, after: 0, operation_count: 2 },
+    state: { run_id: runId, status: 'waiting_for_next', revision: 1, after: 0, operation_count: 2, reply: 1 },
     theme: 'light', connected: true });
   for (const name of ['Stop', 'Pause', 'Next', 'Show report']) await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0);
 
@@ -319,15 +327,17 @@ test('after one whole run the page sends short readings, and a whole run again o
   expect((await messages(page)).slice(before).every(m => m === 'connected theme gone')).toBe(true);
   fake.states[runId] = { run_id: runId, status: 'running', revision: 2 };
   await expect.poll(async () => (await messages(page)).at(-1), { timeout: 6000 }).toBe(READING);
-  // Each short reading goes to the view once.
-  const posted = (await messages(page)).filter(m => m === READING).length;
-  expect(posted).toBeLessThanOrEqual(fake.asked.filter(after => after > 0).length);
+  // Every short reading served reaches the view once, in order.
+  const delivered: number[] = JSON.parse(await view(page).locator('#ids').innerText());
+  expect(delivered).toEqual(fake.short.slice(0, delivered.length));
+  expect(delivered.length).toBeGreaterThanOrEqual(fake.short.length - 1);
 
   // The view cannot add a reading to what it holds: it gets a whole run, without the deck again.
   fake.states[runId] = { run_id: runId, status: 'running', revision: 3, resync: true };
   await expect.poll(async () => (await messages(page)).filter(m => m === WHOLE).length, { timeout: 8000 }).toBe(1);
   await expect.poll(async () => (await messages(page)).at(-1), { timeout: 6000 }).toBe(READING);
   expect(fake.asked.filter(after => after === 0)).toHaveLength(2);
+  expect(JSON.parse(await view(page).locator('#whole').innerText())).toMatchObject({ revision: 3, after: 0 });
   fake.states[runId] = { run_id: runId, status: 'running', revision: 4 };
 
   await page.locator('iframe[title="Run view"]').evaluate((frame: HTMLIFrameElement) => { frame.srcdoc += ' '; });

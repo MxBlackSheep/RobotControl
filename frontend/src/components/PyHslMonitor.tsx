@@ -28,17 +28,17 @@ export default function PyHslMonitor({ view, connected, error, onPosted, onNeedW
   current.current = { script, view, theme, connected, onPosted, onNeedWhole };
 
   const send = useCallback(() => {
-    const { view, theme, onPosted, onNeedWhole } = current.current;
+    const { view, theme, connected, onPosted, onNeedWhole } = current.current;
     const target = frame.current?.contentWindow;
     if (!ready.current || !view || !target) return;
     const { deck, reply } = view;
     // A PyHSL without short readings takes the deck and the whole run every time.
     if (reply.operation_count === undefined) target.postMessage({ deck, state: reply, theme }, '*');
     else if (reply.after === 0) {
-      target.postMessage({ ...(!hasDeck.current && { deck }), state: reply, theme, connected: true }, '*');
+      target.postMessage({ ...(!hasDeck.current && { deck }), state: reply, theme, connected }, '*');
       hasDeck.current = true;
       hasWhole.current = true;
-    } else if (hasWhole.current) target.postMessage({ reading: reply, theme, connected: true }, '*');
+    } else if (hasWhole.current) target.postMessage({ reading: reply, theme, connected }, '*');
     else return onNeedWhole();
     sent.current = view;
     // The next reading starts after what the frame has, not after what was merely read.
