@@ -13,8 +13,8 @@ export type MonitorView = { deck: unknown; reply: MonitorReply };
  * only: no same origin, so PyHSL's code cannot reach RobotControl's sign-in tokens. The script and bodies go
  * in unchanged by postMessage; PyHSL owns the drawing and merges short readings into the whole run it holds.
  */
-export default function PyHslMonitor({ view, connected, error, onNeedWhole }:
-  { view: MonitorView | null; connected: boolean; error: string | null; onNeedWhole: () => void }) {
+export default function PyHslMonitor({ view, connected, error, onPosted, onNeedWhole }: { view: MonitorView | null;
+  connected: boolean; error: string | null; onPosted: (steps: number) => void; onNeedWhole: () => void }) {
   const theme = useTheme().palette.mode;
   const frame = useRef<HTMLIFrameElement | null>(null);
   const ready = useRef(false);
@@ -24,11 +24,11 @@ export default function PyHslMonitor({ view, connected, error, onNeedWhole }:
   const sent = useRef<MonitorView | null>(null);
   const [script, setScript] = useState<string | null>(null);
   const [scriptError, setScriptError] = useState<string | null>(null);
-  const current = useRef({ script, view, theme, connected, onNeedWhole });
-  current.current = { script, view, theme, connected, onNeedWhole };
+  const current = useRef({ script, view, theme, connected, onPosted, onNeedWhole });
+  current.current = { script, view, theme, connected, onPosted, onNeedWhole };
 
   const send = useCallback(() => {
-    const { view, theme, onNeedWhole } = current.current;
+    const { view, theme, onPosted, onNeedWhole } = current.current;
     const target = frame.current?.contentWindow;
     if (!ready.current || !view || !target) return;
     const { deck, reply } = view;
@@ -41,6 +41,8 @@ export default function PyHslMonitor({ view, connected, error, onNeedWhole }:
     } else if (hasWhole.current) target.postMessage({ reading: reply, theme, connected: true }, '*');
     else return onNeedWhole();
     sent.current = view;
+    // The next reading starts after what the frame has, not after what was merely read.
+    if (reply.operation_count !== undefined) onPosted(reply.operation_count);
   }, []);
 
   /** Theme or reachability changed: say so without posting a reading again. */
@@ -49,7 +51,7 @@ export default function PyHslMonitor({ view, connected, error, onNeedWhole }:
     const target = frame.current?.contentWindow;
     if (!ready.current || !view || !target) return;
     if (view.reply.operation_count === undefined) target.postMessage({ deck: view.deck, state: view.reply, theme }, '*');
-    else if (hasWhole.current) target.postMessage({ theme, connected }, '*');
+    else if (hasDeck.current) target.postMessage({ theme, connected }, '*');
   }, []);
 
   const loading = useRef(false);

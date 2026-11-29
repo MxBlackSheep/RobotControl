@@ -36,13 +36,13 @@ const protocols = [listed('water_transfer', 'Water Transfer', ['simulation', 're
 const checked = { name: 'Automation Test', revision: '048271bb',
   parameters: { round: { label: 'Round', type: 'choice', default: 'first', choices: ['first', 'second'] } } };
 // Same global and call as PyHSL's /monitor.js; it writes what it was given so the page's part can be checked.
-const stub = `window.PyHSLMonitor = (() => { const log = []; let first, deck, run; return { mount(element, input) {
+const stub = `window.PyHSLMonitor = (() => { const log = []; let first, deck, run, resynced; return { mount(element, input) {
   first = first || input; deck = input.deck || deck; run = input.state || input.reading || run;
   log.push(Object.keys(input).sort().join(' ') + (input.connected === false ? ' gone' : ''));
   element.innerHTML = '<p>Stub view · ' + run.status + ' · ' + input.theme + ' · deck ' + deck.layout + '</p>'
     + '<p id="origin">origin ' + String(window.origin) + '</p><p id="first">' + JSON.stringify(first) + '</p>'
     + '<p id="log">' + JSON.stringify(log) + '</p>';
-  if (input.reading && input.reading.resync) return 'whole';
+  if (input.reading && input.reading.resync && !resynced) { resynced = true; return 'whole'; }
 } }; })();`;
 
 async function signIn(page: Page) {
@@ -300,6 +300,7 @@ const READING = 'connected reading theme';
 test('after one whole run the page sends short readings, and a whole run again only when one is needed', async ({ page }) => {
   await signIn(page);
   const fake = await runControl(page);
+  await page.clock.install();
   fake.states[runId] = { run_id: runId, status: 'running', revision: 1 };
   await page.goto(`/pyhsl?run=${runId}`);
   await expect.poll(async () => (await messages(page)).filter(m => m === READING).length, { timeout: 6000 }).toBeGreaterThanOrEqual(2);
@@ -318,15 +319,21 @@ test('after one whole run the page sends short readings, and a whole run again o
   expect((await messages(page)).slice(before).every(m => m === 'connected theme gone')).toBe(true);
   fake.states[runId] = { run_id: runId, status: 'running', revision: 2 };
   await expect.poll(async () => (await messages(page)).at(-1), { timeout: 6000 }).toBe(READING);
+  // Each short reading goes to the view once.
+  const posted = (await messages(page)).filter(m => m === READING).length;
+  expect(posted).toBeLessThanOrEqual(fake.asked.filter(after => after > 0).length);
 
   // The view cannot add a reading to what it holds: it gets a whole run, without the deck again.
   fake.states[runId] = { run_id: runId, status: 'running', revision: 3, resync: true };
-  await expect.poll(async () => (await messages(page)).filter(m => m === WHOLE).length, { timeout: 8000 }).toBeGreaterThanOrEqual(1);
-  fake.states[runId] = { run_id: runId, status: 'running', revision: 4 };
+  await expect.poll(async () => (await messages(page)).filter(m => m === WHOLE).length, { timeout: 8000 }).toBe(1);
   await expect.poll(async () => (await messages(page)).at(-1), { timeout: 6000 }).toBe(READING);
+  expect(fake.asked.filter(after => after === 0)).toHaveLength(2);
+  fake.states[runId] = { run_id: runId, status: 'running', revision: 4 };
 
   await page.locator('iframe[title="Run view"]').evaluate((frame: HTMLIFrameElement) => { frame.srcdoc += ' '; });
   await expect.poll(async () => (await messages(page))[0], { timeout: 8000 }).toBe('connected deck state theme');
+  expect(JSON.parse(await view(page).locator('#first').innerText()).state).toMatchObject({ revision: 4, after: 0 });
+  expect(fake.asked.filter(after => after === 0)).toHaveLength(3);
   expect(fake.deckReads).toBe(1);
 
   fake.states[runId] = { run_id: runId, status: 'completed', revision: 5 };
@@ -334,6 +341,8 @@ test('after one whole run the page sends short readings, and a whole run again o
   const reads = fake.asked.length;
   await page.waitForTimeout(5000);
   expect(fake.asked.length).toBe(reads);
+  await page.clock.fastForward(30000);
+  await expect.poll(() => fake.asked.length).toBe(reads + 1);
 });
 
 test('a PyHSL without short readings gets the whole run and the deck every 5 s', async ({ page }) => {
@@ -370,6 +379,8 @@ test('a failed script or deck read says "Run view not shown" in the view\'s plac
   fake.deckUp = true;
   await expect(view(page).getByText(/Stub view ·/)).toBeVisible({ timeout: 15000 });
   expect(fake.deckReads - reads).toBe(2);
+  // Nothing reached the view while the deck failed, so the run was still asked for as a whole.
+  expect((await messages(page))[0]).toBe('connected deck state theme');
 });
 
 test('an ended run offers Show report, and the report runs no script', async ({ page }) => {
