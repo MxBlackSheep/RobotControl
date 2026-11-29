@@ -8,7 +8,7 @@ import pyodbc
 from pydantic import BaseModel, ConfigDict, Field
 from backend.services.database_packages import PackageError
 from backend.services.database import get_database_service
-from backend.services.report_sources import ConnectionSettings, ReportSource, sql_error_codes
+from backend.services.report_sources import ConnectionSettings, ReportSource, odbc_connection_string, sql_error_codes
 
 logger = logging.getLogger(__name__)
 
@@ -67,9 +67,16 @@ def identifier(value):
     return '[' + value.replace(']', ']]') + ']'
 
 
+def rollback_confirmed(conn):
+    try:
+        conn.rollback()
+    except pyodbc.Error:
+        return False
+    return True
+
+
 @contextmanager
 def administrator_connection(source, authority):
-    quote = lambda v: '{' + str(v).replace('}', '}}') + '}'
     config = dict(DRIVER=source.driver, SERVER=source.server, DATABASE='master', Encrypt='yes',
                   TrustServerCertificate='yes' if source.trust_certificate else 'no')
     if authority.windows_auth:
@@ -81,7 +88,7 @@ def administrator_connection(source, authority):
     conn = None
     try:
         try:
-            conn = pyodbc.connect(';'.join(f'{k}={quote(v)}' for k, v in config.items()), timeout=8)
+            conn = pyodbc.connect(odbc_connection_string(config), timeout=8)
             conn.timeout = 30
         except pyodbc.Error as exc:
             raise PackageError(setup_error(exc, 'connect', source, authority)) from None
@@ -255,46 +262,45 @@ class DatabaseAccess:
             yield source, conn
 
     def check_shared_login(self, source, conn):
-        native = get_database_service()
-        primary = native._primary_config
-        candidates = [(primary, primary.get('user'), None)]
-        candidates.extend((other, other['username'], other['name']) for other in
-                          self.sources.state['sources'].values() if other['id'] != source.id)
-        for profile, username, name in candidates:
-            # Use SQL collation for account identity. Windows principals cannot be SQL logins.
+        def uses_login(profile, username, connection):
             if not username:
-                continue
+                return False
             try:
+                # SQL Server's collation decides whether the account names match.
                 matches = conn.execute('SELECT CASE WHEN CAST(? AS nvarchar(128))=CAST(? AS nvarchar(128)) THEN 1 ELSE 0 END',
                                        source.username, username).fetchone()[0]
                 if not matches:
-                    continue
-                if profile['server'].strip().casefold() != source.server.strip().casefold():
-                    # Different connection strings may be aliases for the same SQL instance.
-                    with (self.sources.open(profile) if name else native.get_connection()) as other:
-                        if other.getinfo(pyodbc.SQL_SERVER_NAME).casefold() != conn.getinfo(pyodbc.SQL_SERVER_NAME).casefold():
-                            continue
+                    return False
+                if profile['server'].strip().casefold() == source.server.strip().casefold():
+                    return True
+                # Different server names may be aliases for the same instance.
+                with connection as other:
+                    return other.getinfo(pyodbc.SQL_SERVER_NAME).casefold() == conn.getinfo(pyodbc.SQL_SERVER_NAME).casefold()
             except Exception:
                 raise PackageError('RobotControl could not verify whether another connection uses this login.') from None
-            if name is None:
-                raise PackageError('RobotControl is using this login.')
-            raise PackageError(f"Changing this login would stop connection '{name}' from working.")
+
+        native = get_database_service()
+        primary = native._primary_config
+        if uses_login(primary, primary.get('user'), native.get_connection()):
+            raise PackageError('RobotControl is using this login.')
+        for profile in self.sources.state['sources'].values():
+            if profile['id'] != source.id and uses_login(profile, profile['username'], self.sources.open(profile)):
+                raise PackageError(f"Changing this login would stop connection '{profile['name']}' from working.")
 
     def change_password(self, source_id, authority):
         with self.sources.lock, self.reader_account(source_id, authority) as (source, conn):
             password = new_password()
+            uncertain = dict(saved=False, password=password, message='The password may have changed. RobotControl did not save it.')
             try:
                 conn.execute(f"ALTER LOGIN {identifier(source.username)} WITH PASSWORD=N'{password}', CHECK_POLICY=ON")
             except pyodbc.Error:
-                try:
-                    conn.rollback()
-                except pyodbc.Error:
-                    return dict(saved=False, password=password, message='The password may have changed. RobotControl did not save it.')
-                raise PackageError('SQL Server did not change the password. The saved connection was kept.') from None
+                if rollback_confirmed(conn):
+                    raise PackageError('SQL Server did not change the password. The saved connection was kept.') from None
+                return uncertain
             try:
                 conn.commit()
             except pyodbc.Error:
-                return dict(saved=False, password=password, message='The password may have changed. RobotControl did not save it.')
+                return uncertain
             try:
                 self.sources.save(source.model_copy(update={'password': password}))
             except Exception:
@@ -327,11 +333,7 @@ class DatabaseAccess:
                 stage = 'commit removal'
                 conn.commit()
             except pyodbc.Error as exc:
-                try:
-                    conn.rollback()
-                except pyodbc.Error:
-                    stage = 'commit removal'
-                if stage == 'commit removal':
+                if not rollback_confirmed(conn) or stage == 'commit removal':
                     raise PackageError('SQL removal could not be confirmed. The saved connection was kept.') from None
                 _, codes = sql_error_codes(exc)
                 if 15434 in codes:

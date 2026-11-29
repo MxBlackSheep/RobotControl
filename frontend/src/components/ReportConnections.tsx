@@ -92,7 +92,7 @@ export default function ReportConnections({ open, onClose }: { open: boolean; on
     {why && <FindOutWhy source={why} onClose={() => setWhy(undefined)} />}
     {passwordFor && <ChangePassword source={passwordFor} onClose={() => setPasswordFor(undefined)} />}
     {removing && <RemoveConnection source={removing} onClose={() => setRemoving(undefined)}
-      onRemoved={message => { setRemoving(undefined); setError(''); setRefused(undefined); setNotice(message); void load(); if (source.id === removing.id) reset(); }} />}
+      onRemoved={message => { setRemoving(undefined); void work(async () => { setNotice(message); if (source.id === removing.id) reset(); await load(); }); }} />}
   </Dialog>;
 }
 

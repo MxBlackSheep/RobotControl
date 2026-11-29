@@ -20,6 +20,13 @@ class SignInRefused(PackageError):
     pass
 
 
+def odbc_connection_string(settings):
+    # Brace every value so credentials and names cannot add connection settings.
+    def quoted(value):
+        return '{' + str(value).replace('}', '}}') + '}'
+    return ';'.join(f'{key}={quoted(value)}' for key, value in settings.items())
+
+
 def sql_error_codes(exc):
     args = getattr(exc, 'args', ())
     state = str(args[0]) if args and re.fullmatch(r'[A-Z0-9]{5}', str(args[0])) else None
@@ -183,6 +190,7 @@ class ReportSources:
 
     def save(self, source):
         value = source.model_dump(exclude={'password'})
+        # A verified login must not be rotated or removed before its profile is saved.
         with self.lock:
             old = self.state['sources'].get(source.id, {})
             if old and old.get('access', 'read') != source.access:
@@ -251,15 +259,12 @@ class ReportSources:
 
     @contextmanager
     def open(self, source):
-        # Braced ODBC values prevent connection-string injection through passwords.
-        def quoted(value):
-            return '{' + str(value).replace('}', '}}') + '}'
         config = {'DRIVER': source['driver'], 'SERVER': source['server'], 'DATABASE': source['database'],
                   'UID': source['username'], 'PWD': decrypt_secret(source['password_encrypted']),
                   'Encrypt': 'yes', 'TrustServerCertificate': 'yes' if source['trust_certificate'] else 'no'}
         conn = None
         try:
-            conn = pyodbc.connect(';'.join(f'{k}={quoted(v)}' for k, v in config.items()), timeout=8)
+            conn = pyodbc.connect(odbc_connection_string(config), timeout=8)
             conn.timeout = 30
             if source['access'] == 'read':
                 assert_read_only(conn)
