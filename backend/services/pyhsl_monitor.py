@@ -1,4 +1,4 @@
-"""One independent poller owns Run Control reads and run alert dispatch."""
+"""Serialize Run Control readings and dispatch run alerts from the poller."""
 import copy
 import logging
 import re
@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 from backend.services.alert_email import pyhsl_alert_email
 from backend.services.notification_delivery import send_recorded
-from backend.services.pyhsl_client import PyHslClient, PyHslError, PyHslUnavailable
+from backend.services.pyhsl_client import PyHslClient, PyHslError, PyHslUnavailable, PyHslUnverified
 from backend.utils.datetime import parse_iso_datetime_to_local
 
 logger = logging.getLogger(__name__)
@@ -28,6 +28,7 @@ class PyHslMonitor:
         self._protocols = {}
         self._review_rows = None
         self._review_read = None
+        self._refresh_lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
 
@@ -47,24 +48,28 @@ class PyHslMonitor:
     def protocol_for_session(self, session_id):
         return self._protocols.get(session_id.lower())
 
-    def _reviews(self, runs):
-        """Run Control parses every journal for this list, so read it when a run changes or every two minutes."""
+    def _reviews(self, runs, force):
+        """Reuse expensive journal reads between polls unless the launch guard needs a fresh list."""
         rows = sorted((str(row.get('run_id')), str(row.get('status'))) for row in runs) if isinstance(runs, list) else None
         now = time.monotonic()
-        if (self._review_rows != rows or self._review_read is None or now - self._review_read[0] > REVIEW_READ_SECONDS
+        if (force or self._review_rows != rows or self._review_read is None or now - self._review_read[0] > REVIEW_READ_SECONDS
                 or self._review_read[1].get('active')):
             self._review_rows = None
             self._review_read = (now, self.client.get('/reviews', timeout=REVIEW_READ_TIMEOUT))
             self._review_rows = rows
         return self._review_read[1]
 
-    def poll(self):
+    def refresh(self, *, force_reviews=True):
+        with self._refresh_lock:
+            return self._read(force_reviews)
+
+    def _read(self, force_reviews):
         try:
             runs = self.client.get('/runs')['runs']
             if isinstance(runs, list):
                 self._protocols = {row['session_id'].lower(): row['protocol'] for row in runs
                                    if row.get('session_id') and row.get('protocol')}
-            reviews = self._reviews(runs)
+            reviews = self._reviews(runs, force_reviews)
             if not isinstance(runs, list) or not isinstance(reviews['cases'], list):
                 raise ValueError
             # Parse dates once; invalid rows must not produce a healthy reading or alerts.
@@ -83,12 +88,18 @@ class PyHslMonitor:
                            reviews=dict(known=not cached, blocked=reviews['blocked'] or bool(review_ids), run_ids=review_ids))
         except PyHslError as exc:
             reading = self._unavailable('not_running' if isinstance(exc, PyHslUnavailable) else 'unknown', str(exc))
+            if isinstance(exc, PyHslUnverified):
+                reading['instance_unverified'] = True
             dated = []
         except (KeyError, TypeError, ValueError, AttributeError):
             reading = self._unavailable('unknown', 'PyHSL returned an invalid reading')
             dated = []
         reading['checked_at'] = datetime.now().astimezone().isoformat()
         self._reading, self._checked = reading, time.monotonic()
+        return dated, reading['reviews']['run_ids']
+
+    def poll(self):
+        dated, review_ids = self.refresh(force_reviews=False)
         for created, row in dated:
             if row.get('origin') == 'machine':
                 continue
@@ -96,7 +107,7 @@ class PyHslMonitor:
                 continue
             if row['status'] in FAILED_STATUSES:
                 self._alert(row, 'pyhsl_run_failed')
-            if row['run_id'] in reading['reviews']['run_ids']:
+            if row['run_id'] in review_ids:
                 self._alert(row, 'pyhsl_review_required')
 
     def _alert(self, run, trigger):

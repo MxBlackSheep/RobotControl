@@ -11,6 +11,14 @@ Set `ROBOTCONTROL_PYHSL_DATA_DIR` to the PyHSL data folder. Otherwise discovery
 uses the `data` field in the install base's `current.json`, falling back to its
 `data` folder. The default install base is `C:\PyHSL`.
 
+For scheduled VENUS methods, a closed service triggers a read of
+`sessions/app/requires_review.json` under the configured data folder. Only the
+environment override or `current.json` establishes an install. A missing manifest
+with no override permits launch. An unreadable manifest or missing data field keeps
+the job queued. The reader uses only the keys of `open` and each entry's `reasons`;
+a file without that shape keeps the job queued. Any entry blocks launch. An empty
+object permits launch. RobotControl only reads this file.
+
 Each request rereads discovery, verifies the health response's instance ID, then
 reads the machine token. Use only that token; never access or use the bootstrap
 value. HTTP is restricted to `127.0.0.1` or `localhost`, with connections pinned
@@ -18,7 +26,9 @@ to IPv4 loopback and no proxy or redirect handling. Reads time out after two
 seconds, except for the review list, which has a 30-second timeout. The monitor
 reads that list on the first poll, when run IDs or statuses change, or when more than
 two minutes have passed since the last read. It also reads the list on every poll
-while the previous review response says `active` is true. This client requires
+while the previous review response says `active` is true. The VENUS launch guard
+always requests fresh run and review lists. A single lock serializes these reads
+with the poller. Only the poller dispatches monitor alerts. This client requires
 PyHSL commit `d168577b` or later for run and review lists. See the
 [PyHSL API reference](https://github.com/MxBlackSheep/pyhsl/blob/main/docs/API_REFERENCE.md)
 and [machine-token permissions](https://github.com/MxBlackSheep/pyhsl/blob/main/docs/OPERATOR_GUIDE.md#what-the-schedulers-machine-token-can-do).
@@ -29,6 +39,7 @@ newest row without a terminal status, shown with its raw status, so an unfamilia
 status never reads as finished. The monitor reports `not_running` if the connection
 or discovery file is unavailable, the client cannot open or read the machine-token
 file, or the health response fails to match the instance ID in the discovery file.
+For the latter two verification failures, VENUS waits with the client's reason even if the local list is clear.
 Timeouts, rejected credentials and other invalid responses produce `unknown`.
 Unreachable or older-than-60-second readings never report running or known reviews.
 While the review list is active, its cached run IDs and blocked flag remain visible,

@@ -50,8 +50,13 @@ Failure cases (Run Control reply shapes recorded in Simulation, 9 November 2026)
 26. A failed receipt save keeps running ownership; resume finishes the same interval
     occurrence with one Start and preparation, without queuing another occurrence.
 27. VENUS stays queued during a Run review, active run, unreadable or stale reading,
-    or unknown review state. Clearing review or closing Run Control permits launch.
+    or unknown review state. A clear live reading permits launch.
 28. A review appearing immediately before HxRun prevents regular and late-start cleanup launches.
+
+29. Closed with an open review waits, then starts once after clearance. Missing, empty,
+    locked, malformed or wrong-shaped lists wait, including an entry without a reasons list.
+30. Unknown install permits launch. Invalid install metadata or a missing data folder waits.
+31. Answering with a mismatched identity or unreadable token waits even with a clear file.
 
 Only the Run Control service, database package, process and email boundaries are
 fixtures. No installed PyHSL, Hamilton, SQL Server or instrument is accessed.
@@ -63,6 +68,7 @@ import asyncio
 import io
 import json
 import logging
+import os
 from pathlib import Path
 import socket
 import tempfile
@@ -620,11 +626,19 @@ def venus_review_gate():
         assert finished(f, eid).status == 'completed' and len(f.launched) == 1
         f.app_dir.joinpath('instance.json').unlink()
         f.monitor.poll()
-        with patch('backend.services.scheduling.pyhsl_runner.review_pending_while_closed', return_value=True):
-            reason = f.engine._resolve_dispatch_block_reason(venus)
-            assert reason == 'PyHSL is closed with a run to review. Open Run Control.', reason
-        assert finished(f, dispatch(f, f.schedule(mode='real'))).status == 'completed'
-        assert len(f.launched) == 2
+        review_file = f.app_dir / 'requires_review.json'
+        open_review = {'open': {'a' * 32: {'reasons': ['Check run']}}}
+        with patch.dict(os.environ, ROBOTCONTROL_PYHSL_DATA_DIR=str(f.root / 'data')):
+            review_file.write_text(json.dumps(open_review))
+            venus = f.schedule(mode='real')
+            eid = dispatch(f, venus)
+            reason = 'PyHSL is closed with a run to review. Open Run Control.'
+            until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == reason)
+            assert f.engine.run_log_monitor.store.execution(eid).status == 'pending'
+            assert len(f.launched) == len(f.prepared) == 1
+            review_file.write_text('{"open": {}}')
+            assert finished(f, eid).status == 'completed'
+            assert len(f.launched) == len(f.prepared) == 2
 
     for cleanup in (False, True):
         with fixture(allow_venus=True) as f:
@@ -639,14 +653,73 @@ def venus_review_gate():
             def review_before_launch(schedule, execution, method_path, terminate_schedule):
                 prepare(schedule, execution, method_path, terminate_schedule)
                 assert method_path == method
-                f.server.runs['external'] = dict(created_at=datetime.now().isoformat(), status='completed', error=None)
                 f.server.reviews['blocked'] = True
-                f.monitor.poll()
             with patch.object(f.engine.run_log_monitor, 'prepare', side_effect=review_before_launch):
                 eid = dispatch(f, venus)
                 result = finished(f, eid)
             assert f.prepared == ([] if cleanup else [eid]) and not f.launched
             assert result.status == 'failed' and 'Waiting for a PyHSL Run review' in result.error_message
+
+
+def closed_review_files():
+    unreadable = 'PyHSL is closed and its review list cannot be read. Open Run Control.'
+    with fixture(allow_venus=True) as f:
+        venus = f.schedule(mode='real')
+        def reason():
+            return f.engine._resolve_dispatch_block_reason(venus)
+
+        install = f.root / 'install'
+        install.mkdir()
+        manifest = install / 'current.json'
+        review_file = f.app_dir / 'requires_review.json'
+        review_file.write_text('{"open": {}, "cleared": []}')
+        manifest.write_text(json.dumps({'data': str(f.root / 'data')}))
+        f.server.instance_id = 'another'
+        f.monitor.poll()
+        assert f.monitor.status()['state'] == 'not_running'
+        assert reason() == 'PyHSL instance does not match discovery'
+        f.discover()
+        (f.app_dir / 'machine-token').unlink()
+        f.monitor.poll()
+        assert f.monitor.status()['state'] == 'not_running'
+        assert reason() == 'PyHSL machine token is unavailable'
+        (f.app_dir / 'instance.json').unlink()
+        f.monitor.poll()
+        assert reason() is None
+        with patch.dict(os.environ, ROBOTCONTROL_PYHSL_DATA_DIR=str(f.root / 'absent')):
+            assert reason() == unreadable
+        review_file.unlink()
+        assert reason() == unreadable
+        for raw in ('', '{bad', '[]', '{}', '{"open":[]}', '{"open":{"a":[]}}', '{"open":{"a":{}}}'):
+            review_file.write_text(raw)
+            assert reason() == unreadable, raw
+        # Simulate the OS denying a locked list. The manifest is valid and the list is clear.
+        review_file.write_text('{"open": {}}')
+        with patch.dict(os.environ, ROBOTCONTROL_PYHSL_DATA_DIR=str(f.root / 'data')):
+            with patch.object(Path, 'read_text', side_effect=PermissionError('locked')):
+                assert reason() == unreadable
+        for raw in ('{bad', '[]', '{}', '{"data":""}'):
+            manifest.write_text(raw)
+            assert reason() == unreadable
+        manifest.unlink()
+        manifest.mkdir()
+        assert reason() == unreadable
+        manifest.rmdir()
+        # A bare fallback folder does not establish an install.
+        (install / 'data').mkdir()
+        assert reason() is None
+        f.returncode, f.stderr, f.sql_state = 0, '', 'Complete'
+        assert finished(f, dispatch(f, venus)).status == 'completed' and len(f.launched) == 1
+
+        manifest.write_text(json.dumps({'data': str(f.root / 'data')}))
+        prepare = f.engine.run_log_monitor.prepare
+        def flag_after_prepare(*args):
+            prepare(*args)
+            review_file.write_text('{"open": {"run": {"reasons": ["Check run"]}}}')
+        with patch.object(f.engine.run_log_monitor, 'prepare', side_effect=flag_after_prepare):
+            result = finished(f, dispatch(f, f.schedule(mode='real')))
+        assert result.status == 'failed' and len(f.launched) == 1
+        assert 'PyHSL is closed with a run to review. Open Run Control.' in result.error_message
 
 
 def gates_and_following():
@@ -949,7 +1022,7 @@ def run():
     handler = logging.StreamHandler(logs)
     logging.getLogger().addHandler(handler)
     try:
-        for check in (venus_review_gate, interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
+        for check in (venus_review_gate, closed_review_files, interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
             check()
             print(f'PASS {check.__name__}', flush=True)
         assert TOKEN not in logs.getvalue()

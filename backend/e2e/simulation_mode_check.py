@@ -20,7 +20,7 @@ Failure cases:
 Also: cleanup inherits mode, missing HxRun fails normally through the engine gate,
 and simulation preparation still runs with its existing inputs.
 """
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
 import hashlib
 import io
@@ -53,6 +53,7 @@ def cfg_bytes(section, key, value, *, version=3, encoding=1):
             b''.join(string(k) + string(v) for k, v in entries) + b'$$valid=1$$')
 
 
+@contextmanager
 def absent_run_control(root):
     """Give scheduler checks a cached reading from their empty discovery directory."""
     from backend.services.pyhsl_client import PyHslClient
@@ -60,7 +61,10 @@ def absent_run_control(root):
     monitor = PyHslMonitor(PyHslClient(root))
     monitor.poll()
     assert monitor.status()['state'] == 'not_running'
-    return patch('backend.services.pyhsl_monitor.get_pyhsl_monitor', return_value=monitor)
+    with (patch('backend.services.pyhsl_monitor.get_pyhsl_monitor', return_value=monitor),
+          patch('backend.services.pyhsl_client.PYHSL_INSTALL', Path(root) / 'install'),
+          patch.dict('os.environ', ROBOTCONTROL_PYHSL_DATA_DIR='')):
+        yield
 
 
 def sample_config(root, global_value=0, instrument_value=0):

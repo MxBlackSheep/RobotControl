@@ -12,7 +12,8 @@ import time
 from urllib.parse import quote
 
 from backend.models import JobExecution
-from backend.services.pyhsl_client import PyHslError, PyHslUnavailable, PyHslTimeout, PyHslRefusal
+from backend.services.pyhsl_client import (PyHslError, PyHslUnavailable, PyHslTimeout, PyHslRefusal,
+                                           configured_pyhsl_data_directory)
 from backend.services.pyhsl_monitor import TERMINAL_STATUSES
 from backend.services.scheduling.pre_execution import PreExecutionPipeline
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
@@ -21,6 +22,7 @@ from backend.utils.datetime import parse_iso_datetime_to_local
 logger = logging.getLogger(__name__)
 UNAVAILABLE_REASON = 'PyHSL is not running'
 CLOSED_REVIEW_REASON = 'PyHSL is closed with a run to review. Open Run Control.'
+UNREADABLE_REVIEW_REASON = 'PyHSL is closed and its review list cannot be read. Open Run Control.'
 
 
 def validate_protocol(protocol_id, parameters, mode):
@@ -35,12 +37,22 @@ def validate_protocol(protocol_id, parameters, mode):
     return result
 
 
-def review_pending_while_closed():
-    """Whether a Run review is known to be open while Run Control does not answer.
-
-    Nothing records this yet, so a VENUS schedule starts as before.
-    """
-    return False
+def closed_review_reason():
+    """Read PyHSL's own open entries each time a closed service gates VENUS."""
+    try:
+        directory = configured_pyhsl_data_directory()
+        if directory is None:
+            return None
+        path = directory / 'sessions' / 'app' / 'requires_review.json'
+        document = json.loads(path.read_text(encoding='utf-8'))
+        entries = document.get('open')
+        if not isinstance(entries, dict) or not all(
+                isinstance(entry, dict) and isinstance(entry.get('reasons'), list) for entry in entries.values()):
+            return UNREADABLE_REVIEW_REASON
+        return CLOSED_REVIEW_REASON if entries else None
+    except Exception:
+        # A failed local read must keep the occurrence queued for another attempt.
+        return UNREADABLE_REVIEW_REASON
 
 
 def dispatch_reason(runner):
@@ -49,7 +61,9 @@ def dispatch_reason(runner):
     if reading['state'] == 'not_running':
         if runner != 'venus':
             return UNAVAILABLE_REASON
-        return CLOSED_REVIEW_REASON if review_pending_while_closed() else None
+        if reading.get('instance_unverified'):
+            return reading['reason']
+        return closed_review_reason()
     if reading['state'] != 'running':
         return reading.get('reason') or 'PyHSL state is unknown'
     if reading['run']:

@@ -620,6 +620,9 @@ class SchedulerEngine:
 
     @contextmanager
     def launch_guard(self, experiment, execution):
+        if experiment.runner == 'venus':
+            from backend.services.pyhsl_monitor import get_pyhsl_monitor
+            get_pyhsl_monitor().refresh()
         # Hold these only for the final state check, durable write and Popen, never the run.
         with self._schedules_lock, self._jobs_lock:
             if self._database_restore_active:

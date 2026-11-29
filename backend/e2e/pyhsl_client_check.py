@@ -150,6 +150,8 @@ def run():
                 assert len(email.messages) == 3
                 server.runs = [row('failed')]
                 server.reviews = {'cases': [{'run_id': 'run', 'requires_review': True}], 'blocked': True, 'active': False}
+                monitor.refresh()
+                assert monitor.status()['reviews']['blocked'] and len(email.messages) == 3
                 monitor.poll(); monitor.poll()
                 assert len(email.messages) == 4 and monitor.status()['reviews']['blocked']
                 assert 'record the Run review in Run Control' in email.messages[-1][1]

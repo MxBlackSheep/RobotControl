@@ -6,12 +6,19 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
+PYHSL_INSTALL = Path(r'C:\PyHSL')
+
+
 class PyHslError(Exception):
     """Invalid discovery, authentication, response or other request failure."""
 
 
 class PyHslUnavailable(PyHslError):
     """Run Control is absent or its instance could not be verified."""
+
+
+class PyHslUnverified(PyHslUnavailable):
+    """Run Control answered health, but discovery or authentication could not be verified."""
 
 
 class PyHslTimeout(PyHslError):
@@ -22,18 +29,28 @@ class PyHslRefusal(PyHslError):
     """Run Control refused the request (HTTP 409)."""
 
 
-def pyhsl_data_directory():
+def configured_pyhsl_data_directory():
+    """Return None for an absent install. Invalid install metadata raises."""
     override = os.environ.get('ROBOTCONTROL_PYHSL_DATA_DIR', '').strip()
     if override:
         return Path(override)
-    base = Path(r'C:\PyHSL')
     try:
-        data = json.loads((base / 'current.json').read_text(encoding='utf-8')).get('data')
-        if isinstance(data, str) and data.strip():
-            return Path(data)
-    except (OSError, ValueError, AttributeError):
-        pass
-    return base / 'data'
+        raw = (PYHSL_INSTALL / 'current.json').read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return None
+    document = json.loads(raw)
+    data = document.get('data') if isinstance(document, dict) else None
+    if not isinstance(data, str) or not data.strip():
+        raise ValueError('Missing PyHSL data folder')
+    return Path(data)
+
+
+def pyhsl_data_directory():
+    try:
+        directory = configured_pyhsl_data_directory()
+    except (OSError, ValueError, RecursionError):
+        directory = None
+    return directory or PYHSL_INSTALL / 'data'
 
 
 class PyHslClient:
@@ -96,11 +113,11 @@ class PyHslClient:
             raise PyHslError('PyHSL discovery is invalid') from None
         health = self._request(url, '/api/v1/health')
         if not isinstance(health, dict) or health.get('instance_id') != instance_id:
-            raise PyHslUnavailable('PyHSL instance does not match discovery')
+            raise PyHslUnverified('PyHSL instance does not match discovery')
         try:
             token = (folder / 'machine-token').read_text(encoding='utf-8').strip()
         except OSError:
-            raise PyHslUnavailable('PyHSL machine token is unavailable') from None
+            raise PyHslUnverified('PyHSL machine token is unavailable') from None
         except UnicodeError:
             raise PyHslError('PyHSL machine token is invalid') from None
         if not token or not token.isascii() or any(c.isspace() for c in token):
