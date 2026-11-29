@@ -1,15 +1,14 @@
 """Explicit, reviewed creation of a new SQL read-only identity."""
 from contextlib import contextmanager
-import os
 import secrets
 import logging
 import time
 import uuid
-import pyodbc
 from pydantic import BaseModel, ConfigDict, Field
 from backend.services.database_packages import PackageError
 from backend.services.database import get_database_service
 from backend.services.report_sources import ConnectionSettings, ReportSource, SignInRefused, odbc_connection_string, sql_error_codes
+from backend.utils.odbc_driver import pyodbc
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +80,7 @@ def rollback_confirmed(conn):
 
 
 @contextmanager
-def administrator_connection(source, authority, *, autocommit=False):
+def administrator_connection(source, authority):
     config = dict(DRIVER=source.driver, SERVER=source.server, DATABASE='master', Encrypt='yes',
                   TrustServerCertificate='yes' if source.trust_certificate else 'no')
     if authority.windows_auth:
@@ -93,7 +92,7 @@ def administrator_connection(source, authority, *, autocommit=False):
     conn = None
     try:
         try:
-            conn = pyodbc.connect(odbc_connection_string(config), timeout=8, autocommit=autocommit)
+            conn = pyodbc.connect(odbc_connection_string(config), timeout=8)
             conn.timeout = 30
         except pyodbc.Error as exc:
             raise PackageError(setup_error(exc, 'connect', source, authority)) from None
@@ -104,22 +103,6 @@ def administrator_connection(source, authority, *, autocommit=False):
                 conn.close()
             except pyodbc.Error:
                 logger.warning('Could not close the account setup connection')
-
-
-def end_local_reader_sessions(source, authority):
-    # KILL needs autocommit. Keep the checks and both DROPs on their original transaction.
-    scope = 'FROM sys.dm_exec_sessions WHERE original_login_name=? AND host_name=HOST_NAME() AND host_process_id=?'
-    owner = (source.username, os.getpid())
-    try:
-        with administrator_connection(source, authority, autocommit=True) as conn:
-            sessions = conn.execute(f'SELECT session_id {scope}', *owner).fetchall()
-            for (session_id,) in sessions:
-                # The server can reuse an ID after a client disconnects.
-                sid = int(session_id)
-                conn.execute(f'IF EXISTS (SELECT 1 {scope} AND session_id={sid}) KILL {sid}', *owner)
-    except (PackageError, pyodbc.Error):
-        # DROP LOGIN gives the existing refusal if a session is still connected.
-        pass
 
 
 class DatabaseAccess:
@@ -224,6 +207,8 @@ class DatabaseAccess:
                     FROM sys.server_principals WHERE name = ? OR name COLLATE Latin1_General_100_CI_AS = ?
                     ORDER BY name_matches DESC, name
                 """, request.username, request.username, request.username).fetchone()
+                if conn.execute("SELECT CAST(SERVERPROPERTY('IsIntegratedSecurityOnly') AS int)").fetchone()[0] == 1:
+                    return dict(found=row is not None, message='This server accepts Windows sign-in only.')
                 if row is None:
                     visible = conn.execute("""
                         SELECT CASE WHEN HAS_PERMS_BY_NAME(NULL,NULL,'ALTER ANY LOGIN')=1
@@ -360,7 +345,6 @@ class DatabaseAccess:
                     if self.database_user(conn, database, source.username):
                         raise PackageError(f"The login still has a user in '{database}'. The connection was kept.")
                 user = self.database_user(conn, source.database, source.username)
-                end_local_reader_sessions(source, authority)
                 if user:
                     stage = 'drop database user'
                     conn.execute(f'DROP USER {identifier(user)}')

@@ -148,7 +148,8 @@ separate connection instead.
 The account routes under `/api/database/tools/sources` require a local administrator.
 A refused sign-in on save returns HTTP 400 with `cause="sign_in_refused"`. Post the
 connection settings and a one-time administrator authority to `/access/diagnose` to
-check the login name, spelling, lock and disabled status. SQL Server's collation
+check whether the server accepts Windows sign-in only and inspect the login name,
+spelling, lock and disabled status. SQL Server's collation
 determines whether the spelling matches. A driver response containing 4060 reports
 a database access failure even when it also contains sign-in error 18456. A lookup
 without sufficient metadata visibility reports that the cause is unknown.
@@ -168,11 +169,10 @@ with **Use existing account** to recover from an uncertain commit or failed loca
 Deleting a connection without a request body removes its local profile. Adding
 `drop_login=true` to the revision and administrator credentials also removes the mapped
 database user and SQL login in one SQL transaction. Viewer and package assignments
-block removal. The administrator
-must be able to inspect server roles and database users. Before removal, RobotControl
-tries to end this login's sessions from its own process on this computer, including
-pooled connections. Another client's session, or a session the administrator cannot
-see or end, still blocks removal. A user in another database or ownership of SQL
+block removal. The administrator must be able to inspect server roles and database
+users. RobotControl disables ODBC pooling so closing a connection releases its
+session. An active session for the login blocks removal until it disconnects.
+A user in another database or ownership of SQL
 objects can also block removal. Check the reported outcome before
 retrying. Both operations protect privileged, shared and in-use logins.
 

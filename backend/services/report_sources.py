@@ -9,10 +9,10 @@ import uuid
 from pathlib import Path
 from typing import Literal
 
-import pyodbc
 from pydantic import BaseModel, ConfigDict, Field
 from backend.services.database_packages import LOOKUP_ORDERS, PackageError, IDENTIFIER
 from backend.utils.filesystem import replace_file
+from backend.utils.odbc_driver import pyodbc
 from backend.utils.secret_cipher import encrypt_secret, decrypt_secret
 
 

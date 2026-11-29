@@ -2,11 +2,10 @@
 Failure cases: unsafe driver text, ambiguous sign-in, hidden or case-mismatched
 logins, disabled/locked readers, uncertain commit, failed verification/storage,
 protected/shared logins, changed reader permissions, partial assignments and removal,
-pooled reader sessions, other clients and limited session permissions.
+pooled reader sessions and Windows-only sign-in.
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
-import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, RLock
@@ -96,58 +95,25 @@ def check_reader_refusals(call, routes, sources, mutations):
             assert not mutations and sources.path.read_bytes() == before
 
 
-def check_pooled_removal(call, sources, profile, authority, conn):
-    call('POST', body=dict(profile, id='pooled', username='pooled'))
-    drop = dict(authority, revision=sources.get('pooled')['revision'], drop_login=True)
-    before = sources.path.read_bytes()
-    # Two pooled sessions, another local process, the same PID on another PC, and another login.
-    pid = os.getpid()
-    sessions = {51: ('pooled', 'local', pid), 52: ('pooled', 'local', pid),
-                53: ('pooled', 'local', pid + 1), 54: ('pooled', 'remote', pid),
-                55: ('other', 'local', pid)}
-    cleanup = MagicMock()
-    denied = None
-    execute_account = conn.execute.side_effect
-
-    def execute(sql, *args):
-        if sql.startswith('DROP LOGIN') and any(login == 'pooled' for login, _, _ in sessions.values()):
-            raise pyodbc.Error('42000', 'driver-private (15434)')
-        return execute_account(sql, *args)
-
-    def execute_cleanup(sql, *args):
-        sql = ' '.join(sql.split())
-        assert 'original_login_name=?' in sql and 'host_name=HOST_NAME()' in sql and 'host_process_id=?' in sql
-        assert args == ('pooled', pid)
-        owned = [sid for sid, identity in sessions.items() if identity == ('pooled', 'local', pid)]
-        if sql.startswith('SELECT'):
-            if denied == 'view':
-                raise pyodbc.Error('42000', 'driver-private (229)')
-            return MagicMock(fetchall=lambda: [(sid,) for sid in owned])
-        sid = int(sql.split('KILL ')[1])
-        assert f'session_id={sid}' in sql and sid in owned
-        if denied == 'kill':
-            raise pyodbc.Error('42000', 'driver-private (15247)')
-        del sessions[sid]
-
-    cleanup.execute.side_effect = execute_cleanup
+def check_reader_removal(call, sources, profile, authority, conn):
+    call('POST', body=profile)
+    drop = dict(authority, revision=sources.get('reader')['revision'], drop_login=True)
+    reader = MagicMock()
 
     def connect(settings, **kwargs):
-        if kwargs.get('autocommit'):
-            assert 'UID={admin}' in settings
-            return cleanup
+        assert pyodbc.pooling is False, 'Closing a pooled connection can leave the reader signed in'
+        if 'UID={reader}' in settings:
+            return reader
+        reader.close.assert_called_once()
         return conn
 
-    refusal = 'The login has an active session. No removal was committed. The connection was kept.'
-    with patch('pyodbc.connect', side_effect=connect), patch.object(conn, 'execute', side_effect=execute):
-        for denied in ('view', 'kill', None):
-            assert call('DELETE', '/pooled', drop, 400)['detail'] == refusal
-            assert sources.path.read_bytes() == before
-            if denied:
-                assert set(sessions) == {51, 52, 53, 54, 55}
-        del sessions[53], sessions[54]  # The two other clients disconnect.
-        sessions[51] = ('pooled', 'local', pid)  # Reader sign-in on retry leaves a pooled session.
-        call('DELETE', '/pooled', drop)
-        assert set(sessions) == {55} and 'pooled' not in sources.state['sources']
+    conn.execute.reset_mock()
+    with patch('pyodbc.connect', side_effect=connect):
+        call('DELETE', '/reader', drop)
+    statements = [c.args[0] for c in conn.execute.call_args_list]
+    assert 'DROP LOGIN [reader]' in statements
+    assert all('dm_exec_sessions' not in sql and 'KILL' not in sql for sql in statements)
+    assert 'reader' not in sources.state['sources']
 
 
 def run():
@@ -185,6 +151,7 @@ def run():
         connect.side_effect = None
         conn = connect.return_value
         visible = True
+        windows_only = False
         principal = ('reader', False, 0)
         case_sensitive = False
         protected = ('S', 0, 0, 0)
@@ -194,7 +161,9 @@ def run():
 
         def execute(sql, *args):
             result = MagicMock()
-            if 'WHEN CAST(? AS nvarchar(128))' in sql:
+            if "SERVERPROPERTY('IsIntegratedSecurityOnly')" in sql:
+                result.fetchone.return_value = (int(windows_only),)
+            elif 'WHEN CAST(? AS nvarchar(128))' in sql:
                 result.fetchone.return_value = (args[0].casefold() == args[1].casefold(),)
             elif sql.startswith('SELECT 1 FROM sys.server_principals'):
                 result.fetchone.return_value = None
@@ -226,6 +195,12 @@ def run():
                 (('Reader', False, 1), True, False, True, 'locked'), (('reader', False, 0), True, False, True, 'password')]:
             result = call('POST', '/access/diagnose', dict(target, authority=authority))
             assert result['found'] is found and words in result['message'], result
+        windows_only = True
+        for principal in [('reader', False, 0), None]:
+            result = call('POST', '/access/diagnose', dict(target, authority={'windows_auth': True}))
+            assert result['found'] is bool(principal), result
+            assert 'Windows sign-in only' in result['message'] and 'password' not in result['message'], result
+        windows_only = False
         assert not mutations
         assert all(c.args[0].lstrip().startswith('SELECT') for c in conn.execute.call_args_list)
         review = call('POST', '/access/review', dict(target, id='new', name='New', username='new'))
@@ -346,7 +321,7 @@ def run():
         assert mutations[-2:] == ['DROP USER [reader]', 'DROP LOGIN [reader]']
         assert 'reader' not in sources.state['sources']
         assert sources.bindings('package') == {'primary': 'viewer'}
-        check_pooled_removal(call, sources, profile, authority, conn)
+        check_reader_removal(call, sources, profile, authority, conn)
 
         # Older profiles can predate revision tokens.
         stored = json.loads(sources.path.read_text())

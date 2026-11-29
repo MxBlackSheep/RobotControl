@@ -6,10 +6,8 @@ from contextlib import contextmanager
 import logging
 from typing import Iterator, Type
 
-import pyodbc
-
 from backend.config import settings
-from backend.utils.odbc_driver import build_connection_string, resolve_driver_clause
+from backend.utils.odbc_driver import build_connection_string, pyodbc, resolve_driver_clause
 
 logger = logging.getLogger(__name__)
 
