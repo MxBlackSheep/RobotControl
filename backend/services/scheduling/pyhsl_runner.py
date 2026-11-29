@@ -52,9 +52,8 @@ def dispatch_reason():
 
 
 def venus_dispatch_reason():
-    """Read current flags once while the queued occurrence owns the VENUS start mutex."""
+    """Read current flags or the closed instance's saved reviews for a single dispatch attempt."""
     from backend.services.pyhsl_client import PyHslClient
-    deadline = time.monotonic() + 1
     try:
         directory = configured_pyhsl_data_directory()
     except FileNotFoundError:
@@ -62,7 +61,7 @@ def venus_dispatch_reason():
     except (OSError, ValueError, AttributeError, RecursionError):
         return 'PyHSL install record cannot be read'
     try:
-        flags = PyHslClient(directory, deadline=deadline).get('/reviews/flags')
+        flags = PyHslClient(directory, timeout=1, fast_refusal=True).get('/reviews/flags')
         active, blocked = flags['active'], flags['blocked']
         if type(active) is not bool or type(blocked) is not bool:
             raise ValueError

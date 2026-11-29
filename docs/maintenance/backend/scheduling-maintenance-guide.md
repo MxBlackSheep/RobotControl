@@ -79,10 +79,11 @@ the reason visible in the queue. The worker waits one dispatch interval before t
 again (five seconds by default, bounded to one to five seconds). The background
 monitor polls independently. The launch guard checks HxRun and scheduler safety as usual.
 
-Once a VENUS occurrence is otherwise ready and holds the start mutex, the worker reads
-PyHSL's `/reviews/flags` once, within one second including the connection. An active run, an
-open Run review or a failed read releases the mutex and the occurrence stays queued. A closed
-PyHSL, a missing install record or a refusal behaves as before.
+Once a VENUS occurrence is otherwise ready and holds the start mutex, the worker waits up
+to one second for the whole PyHSL check, from the install record through the live
+`/reviews/flags` response or the closed instance's saved reviews. An active run, an open
+Run review or a failed read releases the mutex and the occurrence stays queued. If the read
+times out, retries leave it alone until it finishes and then start a fresh check.
 
 The single worker keeps the existing storage, recovery, maintenance and HxRun
 gates. PyHSL uses the monitor's cached reading outside scheduler locks to wait

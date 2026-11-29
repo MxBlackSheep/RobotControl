@@ -59,6 +59,48 @@ def slow_flags():
             _winapi.CloseHandle(handle)
 
 
+def slow_discovery():
+    name = 'Local\\RobotControl-test-' + uuid4().hex
+    with patch.object(venus_start_lock, 'MUTEX_NAME', name), run_control(allow_venus=True) as f:
+        schedule = f.schedule(mode='real')
+        f.returncode, f.stderr, f.sql_state = 0, '', 'Complete'
+        entered, release = threading.Event(), threading.Event()
+        read_text = Path.read_text
+        reads = 0
+
+        def delayed_read(path, *args, **kwargs):
+            nonlocal reads
+            if path == f.app_dir / 'instance.json':
+                reads += 1
+                if reads == 1:
+                    entered.set()
+                    assert release.wait(10)
+                elif reads == 2:
+                    f.server.flags['blocked'] = True
+            return read_text(path, *args, **kwargs)
+
+        handle = _winapi.CreateMutexW(0, False, name)
+        with patch.object(Path, 'read_text', delayed_read):
+            try:
+                eid = dispatch(f, schedule)
+                assert entered.wait(5)
+                assert _winapi.WaitForSingleObject(handle, 1500) == 0, 'discovery held the mutex past the deadline'
+                _winapi.ReleaseMutex(handle)
+                until(lambda: f.engine._get_queue_waiting_reason(schedule.schedule_id) == 'PyHSL did not answer in time')
+                time.sleep(1.3)  # Let the worker retry while the first read is still held.
+                assert reads == 1 and not f.prepared and not f.launched
+                assert f.engine.run_log_monitor.store.execution(eid).status == 'pending'
+                release.set()
+                until(lambda: f.engine._get_queue_waiting_reason(schedule.schedule_id) == 'Waiting for a PyHSL Run review')
+                assert not f.prepared and not f.launched, 'late clear result allowed dispatch'
+                f.server.flags['blocked'] = False
+                assert finished(f, eid).status == 'completed'
+                assert f.prepared == [eid] and len(f.launched) == 1
+            finally:
+                release.set()
+                _winapi.CloseHandle(handle)
+
+
 def fixture_processes(executable):
     # A live workstation may already have VENUS open. Expose only our disposable
     # image to the production psutil detector in both launcher processes.
@@ -257,6 +299,7 @@ def check(root, case, first=None):
 
 
 if __name__ == '__main__':
+    slow_discovery()
     slow_flags()
     for case in ('access_denied', 'visibility', 'active', 'review', 'held', 'abandoned', 'failed'):
         with tempfile.TemporaryDirectory() as folder:

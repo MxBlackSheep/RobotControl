@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import socket
-import time
 from urllib.parse import urlsplit
 
 
@@ -48,48 +47,32 @@ def pyhsl_data_directory():
         return PYHSL_INSTALL / 'data'
 
 
-class _DeadlineSocket(socket.socket):
-    """Use one deadline for connection, headers and body, even across partial reads."""
-
-    def connect_loopback(self, port, deadline):
-        self.deadline = deadline
-        if os.name == 'nt':
-            import ctypes
-            # SIO_TCP_INITIAL_RTO, default RTT and TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS.
-            # A refused local port otherwise takes Windows about two seconds to report.
-            winsock = ctypes.windll.ws2_32
-            if winsock.WSAIoctl(ctypes.c_size_t(self.fileno()), 0x98000011, b'\x00\x00\xfe\x00', 4,
-                                None, 0, ctypes.byref(ctypes.c_ulong()), None, None):
-                raise ctypes.WinError(winsock.WSAGetLastError())
-        self._set_remaining_timeout()
-        self.connect(('127.0.0.1', port))
-        self._set_remaining_timeout()
-
-    def _set_remaining_timeout(self):
-        remaining = self.deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError
-        self.settimeout(remaining)
-
-    def recv_into(self, *args):
-        self._set_remaining_timeout()
-        return super().recv_into(*args)
+def _connect_without_syn_retries(connection):
+    import ctypes
+    connection.sock = sock = socket.socket()
+    # SIO_TCP_INITIAL_RTO with TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS lets
+    # Windows report a closed loopback port within the scheduler's one-second wait.
+    winsock = ctypes.windll.ws2_32
+    if winsock.WSAIoctl(ctypes.c_size_t(sock.fileno()), 0x98000011, b'\x00\x00\xfe\x00', 4,
+                        None, 0, ctypes.byref(ctypes.c_ulong()), None, None):
+        raise ctypes.WinError(winsock.WSAGetLastError())
+    sock.settimeout(connection.timeout)
+    sock.connect((connection.host, connection.port))
 
 
 class PyHslClient:
-    def __init__(self, data_dir=None, *, timeout=2, deadline=None):
+    def __init__(self, data_dir=None, *, timeout=2, fast_refusal=False):
         self.data_dir = data_dir
         self.timeout = timeout
-        self.deadline = deadline
+        self.fast_refusal = fast_refusal
 
     def _request(self, url, path, *, token='', method='GET', data=None, timeout=None,
                  max_bytes=None):
         connection = http.client.HTTPConnection('127.0.0.1', url.port or 80,
                                                 timeout=timeout or self.timeout)
         try:
-            if self.deadline is not None:
-                connection.sock = _DeadlineSocket()
-                connection.sock.connect_loopback(connection.port, self.deadline)
+            if self.fast_refusal and os.name == 'nt':
+                _connect_without_syn_retries(connection)
             headers = {'Authorization': f'Bearer {token}'} if token else {}
             body = json.dumps(data) if data is not None else None
             if body is not None:

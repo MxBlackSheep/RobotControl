@@ -82,6 +82,7 @@ class SchedulerEngine:
         self._stop_event = threading.Event()
         self._scheduler_thread = None
         self._job_worker_thread = None
+        self._venus_read_thread = None
         self._job_queue = Queue()
         self._active_schedules: Dict[str, ScheduledExperiment] = {}
         self._running_jobs: Set[str] = set()
@@ -749,6 +750,28 @@ class SchedulerEngine:
         from backend.services.scheduling.experiment_executor import ExecutionConfig
         return simulation_block_reason(schedule.mode, ExecutionConfig().hxrun_path)
 
+    def _venus_dispatch_reason(self) -> Optional[str]:
+        """Only the single job worker calls this while holding the start mutex."""
+        timeout_reason = 'PyHSL did not answer in time'
+        if self._venus_read_thread and self._venus_read_thread.is_alive():
+            return timeout_reason
+
+        # Each attempt owns its result. A read that outlives the wait cannot
+        # clear a later attempt or hold up scheduler shutdown.
+        reason = 'Scheduler safety state unavailable'
+
+        def read():
+            nonlocal reason
+            try:
+                reason = venus_dispatch_reason()
+            except Exception:
+                logger.exception('Could not check dispatch readiness')
+
+        self._venus_read_thread = threading.Thread(target=read, name='PyHSLReadiness', daemon=True)
+        self._venus_read_thread.start()
+        self._venus_read_thread.join(timeout=1)
+        return timeout_reason if self._venus_read_thread.is_alive() else reason
+
     def _wait_until_dispatch_ready(self, schedule_id: str, start_lock: VenusStartLock,
                                    execution: Optional[JobExecution] = None) -> Optional[ScheduledExperiment]:
         """Block worker dispatch until all runtime gates are clear."""
@@ -778,7 +801,7 @@ class SchedulerEngine:
                     if not start_lock.acquire():
                         reason = HXRUN_BUSY
                     elif self._running:
-                        reason = venus_dispatch_reason() or self._resolve_dispatch_block_reason(schedule)
+                        reason = self._venus_dispatch_reason() or self._resolve_dispatch_block_reason(schedule)
             except Exception:
                 logger.exception('Could not check dispatch readiness')
                 reason = 'Scheduler safety state unavailable'
