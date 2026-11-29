@@ -3,7 +3,8 @@
 A held or abandoned mutex must preserve the pending ID until dispatch, with zero preparation.
 Simultaneous launchers must start just one HxRun. A failed launch and a running method
 must both leave the mutex available. No Hamilton executable or live database is used.
-An omitted HxRun must keep ownership until its exact PID is visible. A PyHSL run
+An omitted HxRun must keep ownership until its exact PID is visible, even when
+per-process details are inaccessible. A PyHSL run
 or review appearing during acquisition must leave the same occurrence pending.
 """
 import _winapi
@@ -120,11 +121,15 @@ def check(root, case, first=None):
         execution_id = history()[0]['execution_id']
         process = None
         acquire = se.VenusStartLock.acquire
-        if case == 'visibility':
-            # The broad scan omits the child even after its PID becomes visible.
+        if case in ('visibility', 'access_denied'):
+            # The broad scan omits the child and per-process name lookups are denied.
             stack.enter_context(patch.object(HamiltonProcessMonitor, 'get_hamilton_processes', return_value=[]))
-            pids = psutil.pids
-            stack.enter_context(patch.object(psutil, 'pids', lambda: pids() if release.is_set() else []))
+            stack.enter_context(patch.object(psutil.Process, 'name', side_effect=psutil.AccessDenied()))
+            if case == 'visibility':
+                snapshot = venus_start_lock._kernel32.CreateToolhelp32Snapshot
+                def delayed_snapshot(flags, pid):
+                    return snapshot(flags, pid) if release.is_set() else _winapi.INVALID_HANDLE_VALUE
+                stack.enter_context(patch.object(venus_start_lock._kernel32, 'CreateToolhelp32Snapshot', delayed_snapshot))
         elif case in ('active', 'review'):
             reason = 'A PyHSL run is active' if case == 'active' else 'Waiting for a PyHSL Run review'
             def acquiring(lock):
@@ -217,10 +222,10 @@ def check(root, case, first=None):
 
 
 if __name__ == '__main__':
-    for case in ('visibility', 'active', 'review', 'held', 'abandoned', 'failed'):
+    for case in ('access_denied', 'visibility', 'active', 'review', 'held', 'abandoned', 'failed'):
         with tempfile.TemporaryDirectory() as folder:
             check(Path(folder), case)
     for first in ['worker', 'peer'] + [None] * 10:
         with tempfile.TemporaryDirectory() as folder:
             check(Path(folder), 'race', first)
-    print('PASS child visibility, active run, Run review, held, abandoned, failed launch and 12 two-process races')
+    print('PASS denied process details, child visibility, active run, Run review, held, abandoned, failed launch and 12 two-process races')

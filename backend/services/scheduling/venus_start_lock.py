@@ -3,14 +3,26 @@ import logging
 import os
 import time
 
-import psutil
-
 if os.name == 'nt':
     import _winapi
     import ctypes
     from ctypes import wintypes
 
-    _create_mutex = ctypes.WinDLL('kernel32', use_last_error=True).CreateMutexExW
+    class _ProcessEntry(ctypes.Structure):
+        _fields_ = [
+            ('dwSize', wintypes.DWORD), ('cntUsage', wintypes.DWORD), ('th32ProcessID', wintypes.DWORD),
+            ('th32DefaultHeapID', ctypes.c_size_t), ('th32ModuleID', wintypes.DWORD), ('cntThreads', wintypes.DWORD),
+            ('th32ParentProcessID', wintypes.DWORD), ('pcPriClassBase', wintypes.LONG), ('dwFlags', wintypes.DWORD),
+            ('szExeFile', wintypes.WCHAR * wintypes.MAX_PATH),
+        ]
+
+    _kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    _kernel32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    _kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    for _read_entry in (_kernel32.Process32FirstW, _kernel32.Process32NextW):
+        _read_entry.argtypes = (wintypes.HANDLE, ctypes.POINTER(_ProcessEntry))
+        _read_entry.restype = wintypes.BOOL
+    _create_mutex = _kernel32.CreateMutexExW
     _create_mutex.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD)
     _create_mutex.restype = wintypes.HANDLE
 
@@ -18,6 +30,24 @@ MUTEX_NAME = r'Global\PyHSL.VenusStart'
 _SYNCHRONIZE = 0x00100000
 _MUTEX_MODIFY_STATE = 0x0001
 logger = logging.getLogger(__name__)
+
+
+def _hxrun_visible(pid):
+    """Match the child in one process snapshot without opening a process handle."""
+    snapshot = _kernel32.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
+    if snapshot == _winapi.INVALID_HANDLE_VALUE:
+        return False
+    try:
+        entry = _ProcessEntry()
+        entry.dwSize = ctypes.sizeof(entry)
+        found = _kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while found:
+            if entry.th32ProcessID == pid:
+                return entry.szExeFile.lower() == 'hxrun.exe'
+            found = _kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+        return False
+    finally:
+        _winapi.CloseHandle(snapshot)
 
 
 class VenusStartLock:
@@ -48,13 +78,7 @@ class VenusStartLock:
     def release_after_launch(self, process):
         if self._handle is None:
             return
-        while process.poll() is None:
-            try:
-                if process.pid in psutil.pids() and psutil.Process(process.pid).name().lower() == 'hxrun.exe':
-                    break
-            except (OSError, psutil.Error):
-                # Only the Popen handle can confirm exit while the PID is unseen.
-                pass
+        while process.poll() is None and not _hxrun_visible(process.pid):
             time.sleep(0.05)
         self.close()
 
