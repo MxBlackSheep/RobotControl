@@ -19,7 +19,8 @@ The VENUS queue reads `/reviews` once per eligible check. Its discovery health r
 has a five-second timeout so Windows has time to report a refused connection. The review
 request has a 30-second timeout. The queue requires Boolean `active`, `blocked` and
 per-case `requires_review` fields. Activity or a review holds the job.
-Only a missing discovery record or a refused connection leads to the saved file,
+The client reports `PyHslClosed` for a missing discovery record or a refused connection.
+Only that error leads the VENUS queue to the saved file,
 `sessions/app/requires_review.json`. Its `open` object must contain entries with a
 `reasons` list. An empty object permits dispatch. Any entry or an unreadable list holds
 the job. Other live read errors also hold the job. RobotControl only reads these records.

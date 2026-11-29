@@ -35,7 +35,7 @@ from backend.models import (
 )
 from backend.services.scheduling.database_manager import get_scheduling_database_manager
 from backend.services.scheduling.process_monitor import get_hamilton_process_monitor
-from backend.services.scheduling.pyhsl_runner import venus_dispatch_reading
+from backend.services.scheduling.pyhsl_runner import venus_dispatch_reason
 from backend.services.notifications import get_notification_service
 from backend.services.scheduling.run_log_monitor import NOT_REPORTED_COMPLETE, RunLogMonitor
 from backend.services.hxrun_maintenance import get_hxrun_maintenance_service
@@ -752,24 +752,24 @@ class SchedulerEngine:
         last_reason: Optional[str] = None
         wait_seconds = max(1.0, min(self.config.check_interval_seconds, 5.0))
 
-        while self._running:
-            with self._schedules_lock:
-                candidate = self._active_schedules.get(schedule_id)
-            check_venus = candidate and candidate.is_active and candidate.runner == 'venus'
-            reason = None
+        def block_reason(schedule, *, read_venus=False):
             try:
-                if check_venus:
-                    reason = self._resolve_dispatch_block_reason(candidate)
-                    if not reason:
-                        _, reason = venus_dispatch_reading()
+                reason = self._resolve_dispatch_block_reason(schedule)
+                if read_venus and reason is None:
+                    return venus_dispatch_reason()
+                return reason
             except Exception:
                 logger.exception('Could not check dispatch readiness')
-                reason = 'Scheduler safety state unavailable'
+                return 'Scheduler safety state unavailable'
 
-            if not self._running:
-                break
-            with self._schedules_lock:
-                schedule = self._active_schedules.get(schedule_id)
+        while self._running:
+            schedule = self.get_schedule(schedule_id)
+            reason = None
+            if schedule and schedule.is_active and schedule.runner == 'venus':
+                reason = block_reason(schedule, read_venus=True)
+                if not self._running:
+                    break
+                schedule = self.get_schedule(schedule_id)
 
             if schedule is None:
                 self._set_queue_waiting_reason(schedule_id, "Schedule removed before dispatch")
@@ -785,14 +785,8 @@ class SchedulerEngine:
                 self._set_queue_waiting_reason(schedule_id, reason)
                 return None
 
-            if schedule.runner == 'venus' and not check_venus:
-                continue
-            try:
-                if schedule.runner == 'pyhsl' or reason is None:
-                    reason = self._resolve_dispatch_block_reason(schedule)
-            except Exception:
-                logger.exception('Could not check dispatch readiness')
-                reason = 'Scheduler safety state unavailable'
+            if reason is None or schedule.runner == 'pyhsl':
+                reason = block_reason(schedule)
             if schedule.runner == 'pyhsl':
                 from backend.services.scheduling.pyhsl_runner import UNAVAILABLE_REASON
                 if reason == UNAVAILABLE_REASON:

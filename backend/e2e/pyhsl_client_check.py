@@ -35,7 +35,7 @@ from backend.api import pyhsl
 from backend.services.auth import get_current_user
 from backend.services.pyhsl_client import PyHslClient, PyHslError, PyHslRefusal
 from backend.services.pyhsl_monitor import PyHslMonitor
-from backend.services.scheduling.pyhsl_runner import venus_dispatch_reading
+from backend.services.scheduling.pyhsl_runner import venus_dispatch_reason
 from backend.services.scheduling.sqlite_database import SQLiteSchedulingDatabase
 
 
@@ -152,7 +152,7 @@ def run():
                 assert len(email.messages) == 3
                 server.runs = [row('failed')]
                 server.reviews = {'cases': [{'run_id': 'run', 'requires_review': True}], 'blocked': True, 'active': False}
-                assert venus_dispatch_reading() == ('wait', 'Waiting for a PyHSL Run review')
+                assert venus_dispatch_reason() == 'Waiting for a PyHSL Run review'
                 assert len(email.messages) == 3
                 monitor.poll(); monitor.poll()
                 assert len(email.messages) == 4 and monitor.status()['reviews']['blocked']
@@ -176,9 +176,9 @@ def run():
                 server.code = 401
                 monitor.poll()
                 assert monitor.status()['state'] == 'unknown' and '401' in monitor.status()['reason']
-                assert venus_dispatch_reading() == ('unknown', 'PyHSL returned HTTP 401')
+                assert venus_dispatch_reason() == 'PyHSL returned HTTP 401'
                 server.code = 409
-                assert venus_dispatch_reading() == ('unknown', 'PyHSL refused the review request')
+                assert venus_dispatch_reason() == 'PyHSL refused the review request'
                 try:
                     client.get('/runs')
                     raise AssertionError('expected refusal')

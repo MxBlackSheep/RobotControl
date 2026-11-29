@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from backend.models import JobExecution
 from backend.services.pyhsl_client import (PyHslError, PyHslUnavailable, PyHslTimeout,
-                                           PyHslRefusal, pyhsl_data_directory)
+                                           PyHslClosed, PyHslRefusal, configured_pyhsl_data_directory)
 from backend.services.pyhsl_monitor import REVIEW_READ_TIMEOUT, TERMINAL_STATUSES
 from backend.services.scheduling.pre_execution import PreExecutionPipeline
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
@@ -51,15 +51,15 @@ def dispatch_reason():
     return None
 
 
-def venus_dispatch_reading():
+def venus_dispatch_reason():
     """Read the configured install once for this queued occurrence."""
     from backend.services.pyhsl_client import PyHslClient
     try:
-        directory = pyhsl_data_directory(configured_only=True)
+        directory = configured_pyhsl_data_directory()
+    except FileNotFoundError:
+        return None
     except (OSError, ValueError, AttributeError, RecursionError):
-        return 'unknown', 'PyHSL install record cannot be read'
-    if directory is None:
-        return 'clear', None
+        return 'PyHSL install record cannot be read'
     try:
         # Windows may take over two seconds to refuse a closed local port.
         reviews = PyHslClient(directory, timeout=5).get('/reviews', timeout=REVIEW_READ_TIMEOUT)
@@ -70,29 +70,32 @@ def venus_dispatch_reading():
         if not all(isinstance(flag, bool) for flag in (active, blocked, *flags)):
             raise ValueError
         if active:
-            return 'wait', 'A PyHSL run is active'
+            return 'A PyHSL run is active'
         if blocked or any(flags):
-            return 'wait', 'Waiting for a PyHSL Run review'
-    except PyHslUnavailable as exc:
-        if not isinstance(exc.__cause__, (FileNotFoundError, ConnectionRefusedError)):
-            return 'unknown', str(exc)
-        try:
-            path = directory / 'sessions' / 'app' / 'requires_review.json'
-            entries = json.loads(path.read_text(encoding='utf-8'))['open']
-            if not isinstance(entries, dict) or not all(
-                    isinstance(entry, dict) and isinstance(entry.get('reasons'), list) for entry in entries.values()):
-                raise ValueError
-            if entries:
-                return 'wait', 'PyHSL is closed with a run to review. Open Run Control.'
-        except (OSError, ValueError, KeyError, TypeError, RecursionError):
-            return 'unknown', 'PyHSL is closed and its review list cannot be read. Open Run Control.'
+            return 'Waiting for a PyHSL Run review'
+    except PyHslClosed:
+        return _closed_review_reason(directory)
     except PyHslRefusal:
-        return 'unknown', 'PyHSL refused the review request'
+        return 'PyHSL refused the review request'
     except PyHslError as exc:
-        return 'unknown', str(exc)
+        return str(exc)
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
-        return 'unknown', 'PyHSL returned an invalid reading'
-    return 'clear', None
+        return 'PyHSL returned an invalid reading'
+    return None
+
+
+def _closed_review_reason(directory):
+    try:
+        path = directory / 'sessions' / 'app' / 'requires_review.json'
+        entries = json.loads(path.read_text(encoding='utf-8'))['open']
+        if not isinstance(entries, dict) or not all(
+                isinstance(entry, dict) and isinstance(entry.get('reasons'), list) for entry in entries.values()):
+            raise ValueError
+        if entries:
+            return 'PyHSL is closed with a run to review. Open Run Control.'
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return 'PyHSL is closed and its review list cannot be read. Open Run Control.'
+    return None
 
 
 def require_no_active_run():

@@ -81,7 +81,7 @@ from backend.e2e.failed_occurrence_check import Fixture
 from backend.models import JobExecution, TimeoutConfig
 from backend.services.pyhsl_client import PyHslClient, PyHslTimeout, PyHslUnavailable
 from backend.services.pyhsl_monitor import PyHslMonitor
-from backend.services.scheduling.pyhsl_runner import venus_dispatch_reading
+from backend.services.scheduling.pyhsl_runner import venus_dispatch_reason
 from backend.services.scheduling import scheduler_engine as se
 from backend.services.sqlite_safety import SafetyConflict
 
@@ -608,13 +608,6 @@ def revision_and_acknowledge():
         assert not acknowledge().recovery_required
 
 
-def truncated_reviews():
-    with fixture(allow_venus=True) as f, patch.dict(os.environ, ROBOTCONTROL_PYHSL_DATA_DIR=str(f.root / 'data')):
-        (f.app_dir / 'requires_review.json').write_text('{"open": {}}')
-        f.server.truncate_reviews = True
-        assert venus_dispatch_reading() == ('unknown', 'PyHSL is unreachable')
-
-
 def queue_review_timeout():
     with fixture(allow_venus=True) as f:
         venus = f.schedule(mode='real')
@@ -627,19 +620,6 @@ def queue_review_timeout():
             assert not f.prepared and not f.launched
 
 
-def refused_discovery_port():
-    with fixture(allow_venus=True) as f, socket.socket() as port, patch.dict(
-            os.environ, ROBOTCONTROL_PYHSL_DATA_DIR=str(f.root / 'data')):
-        port.bind(('127.0.0.1', 0))  # Reserved but never listening.
-        (f.app_dir / 'instance.json').write_text(json.dumps(dict(
-            url=f'http://127.0.0.1:{port.getsockname()[1]}', instance_id='closed')))
-        (f.app_dir / 'requires_review.json').write_text('{"open": {}}')
-        f.returncode, f.stderr, f.sql_state = 0, '', 'Complete'
-        eid = dispatch(f, f.schedule(mode='real'))
-        until(lambda: bool(f.launched), timeout=15)
-        assert finished(f, eid).status == 'completed' and len(f.launched) == 1
-
-
 def deny_read(denied_path):
     read = Path.read_text
     def read_text(path, *args, **kwargs):
@@ -649,16 +629,23 @@ def deny_read(denied_path):
     return patch.object(Path, 'read_text', read_text)
 
 
-def discovery_access_denied():
-    with fixture(allow_venus=True) as f, patch.dict(
-            os.environ, ROBOTCONTROL_PYHSL_DATA_DIR=str(f.root / 'data')):
+def live_errors_and_refused_port():
+    with fixture(allow_venus=True) as f, socket.socket() as port:
+        discovery = f.app_dir / 'instance.json'
         (f.app_dir / 'requires_review.json').write_text('{"open": {}}')
-        with deny_read(f.app_dir / 'instance.json'):
+        f.server.truncate_reviews = True
+        assert venus_dispatch_reason() == 'PyHSL is unreachable'
+        port.bind(('127.0.0.1', 0))  # Reserved but never listening.
+        discovery.write_text(json.dumps(dict(url=f'http://127.0.0.1:{port.getsockname()[1]}', instance_id='closed')))
+        f.returncode, f.stderr, f.sql_state = 0, '', 'Complete'
+        with deny_read(discovery):
             venus = f.schedule(mode='real')
             eid = dispatch(f, venus)
             until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == 'PyHSL discovery is unavailable')
             assert f.engine.run_log_monitor.store.execution(eid).status == 'pending'
             assert not f.launched and not f.prepared
+        until(lambda: bool(f.launched), timeout=15)
+        assert finished(f, eid).status == 'completed' and len(f.launched) == 1
 
 
 def change_during_queue_read(stop):
@@ -712,12 +699,12 @@ def venus_review_gate():
         f.server.reviews = dict(active=False, blocked=True, cases=[])
         waiting('Waiting for a PyHSL Run review')
         f.server.reviews = dict(active=False, blocked=False, cases=[dict(requires_review=True)])
-        assert venus_dispatch_reading() == ('wait', 'Waiting for a PyHSL Run review')
+        assert venus_dispatch_reason() == 'Waiting for a PyHSL Run review'
         for field in ('active', 'blocked', 'requires_review'):
             reviews = dict(cases=[dict(requires_review=False)], blocked=False, active=False)
             (reviews['cases'][0] if field == 'requires_review' else reviews)[field] = 1
             f.server.reviews = reviews
-            assert venus_dispatch_reading()[0] == 'unknown'
+            assert venus_dispatch_reason() == 'PyHSL returned an invalid reading'
         f.server.reviews = b'unreadable'
         waiting('PyHSL returned an invalid response')
         reads = f.server.review_reads
@@ -728,67 +715,60 @@ def venus_review_gate():
         f.monitor.poll()
         review_file = f.app_dir / 'requires_review.json'
         open_review = {'open': {'a' * 32: {'reasons': ['Check run']}}}
-        with patch.dict(os.environ, ROBOTCONTROL_PYHSL_DATA_DIR=str(f.root / 'data')):
-            review_file.write_text(json.dumps(open_review))
-            venus = f.schedule(mode='real')
-            eid = dispatch(f, venus)
-            reason = 'PyHSL is closed with a run to review. Open Run Control.'
-            until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == reason)
-            assert f.engine.run_log_monitor.store.execution(eid).status == 'pending'
-            assert len(f.launched) == 1 and not f.prepared
-            review_file.write_text('{"open": {}}')
-            assert finished(f, eid).status == 'completed'
-            assert len(f.launched) == 2 and f.prepared == [eid]
+        review_file.write_text(json.dumps(open_review))
+        venus = f.schedule(mode='real')
+        eid = dispatch(f, venus)
+        reason = 'PyHSL is closed with a run to review. Open Run Control.'
+        until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == reason)
+        assert f.engine.run_log_monitor.store.execution(eid).status == 'pending'
+        assert len(f.launched) == 1 and not f.prepared
+        review_file.write_text('{"open": {}}')
+        assert finished(f, eid).status == 'completed'
+        assert len(f.launched) == 2 and f.prepared == [eid]
 
 
 def closed_review_files():
     unreadable = 'PyHSL is closed and its review list cannot be read. Open Run Control.'
     with fixture(allow_venus=True) as f:
         venus = f.schedule(mode='real')
-        def reason():
-            return venus_dispatch_reading()[1]
 
         install = f.root / 'install'
         manifest = install / 'current.json'
         review_file = f.app_dir / 'requires_review.json'
         review_file.write_text('{"open": {}, "cleared": []}')
-        manifest.write_text(json.dumps({'data': str(f.root / 'data')}))
         f.server.instance_id = 'another'
         f.monitor.poll()
         assert f.monitor.status()['state'] == 'not_running'
-        assert reason() == 'PyHSL instance does not match discovery'
-        assert venus_dispatch_reading() == ('unknown', 'PyHSL instance does not match discovery')
+        assert venus_dispatch_reason() == 'PyHSL instance does not match discovery'
         f.discover()
         (f.app_dir / 'machine-token').unlink()
         f.monitor.poll()
         assert f.monitor.status()['state'] == 'not_running'
-        assert reason() == 'PyHSL machine token is unavailable'
+        assert venus_dispatch_reason() == 'PyHSL machine token is unavailable'
         (f.app_dir / 'instance.json').unlink()
         f.monitor.poll()
-        assert reason() is None
-        assert venus_dispatch_reading() == ('clear', None)
+        assert venus_dispatch_reason() is None
         with patch.dict(os.environ, ROBOTCONTROL_PYHSL_DATA_DIR=str(f.root / 'absent')):
-            assert reason() == unreadable
+            assert venus_dispatch_reason() == unreadable
         review_file.unlink()
-        assert reason() == unreadable
+        assert venus_dispatch_reason() == unreadable
         for raw in ('', '{bad', '[]', '{}', '{"open":[]}', '{"open":{"a":[]}}', '{"open":{"a":{}}}'):
             review_file.write_text(raw)
-            assert reason() == unreadable, raw
+            assert venus_dispatch_reason() == unreadable, raw
         # Deny only the saved list. Missing discovery still establishes closure.
         review_file.write_text('{"open": {}}')
-        with patch.dict(os.environ, ROBOTCONTROL_PYHSL_DATA_DIR=str(f.root / 'data')):
-            with deny_read(review_file):
-                assert reason() == unreadable
+        with deny_read(review_file):
+            assert venus_dispatch_reason() == unreadable
         for raw in ('{bad', '[]', '{}', '{"data":""}'):
             manifest.write_text(raw)
-            assert reason() == 'PyHSL install record cannot be read'
+            assert venus_dispatch_reason() == 'PyHSL install record cannot be read'
         manifest.unlink()
         manifest.mkdir()
-        assert reason() == 'PyHSL install record cannot be read'
+        assert venus_dispatch_reason() == 'PyHSL install record cannot be read'
         manifest.rmdir()
         # A bare fallback folder does not establish an install.
         (install / 'data').mkdir()
-        assert reason() is None
+        assert venus_dispatch_reason() is None
         f.returncode, f.stderr, f.sql_state = 0, '', 'Complete'
         assert finished(f, dispatch(f, venus)).status == 'completed' and len(f.launched) == 1
 
@@ -1095,7 +1075,7 @@ def run():
     try:
         change_during_queue_read(stop=False)
         change_during_queue_read(stop=True)
-        for check in (refused_discovery_port, discovery_access_denied, truncated_reviews, queue_review_timeout, venus_review_gate, closed_review_files, interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
+        for check in (live_errors_and_refused_port, queue_review_timeout, venus_review_gate, closed_review_files, interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
             check()
             print(f'PASS {check.__name__}', flush=True)
         assert TOKEN not in logs.getvalue()

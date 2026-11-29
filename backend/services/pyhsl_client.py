@@ -14,6 +14,10 @@ class PyHslUnavailable(PyHslError):
     """Run Control is absent or its instance could not be verified."""
 
 
+class PyHslClosed(PyHslUnavailable):
+    """Discovery is missing or the local connection was refused."""
+
+
 class PyHslTimeout(PyHslError):
     """Run Control may still be processing the request."""
 
@@ -25,23 +29,21 @@ class PyHslRefusal(PyHslError):
 PYHSL_INSTALL = Path(r'C:\PyHSL')
 
 
-def pyhsl_data_directory(*, configured_only=False):
+def configured_pyhsl_data_directory():
     override = os.environ.get('ROBOTCONTROL_PYHSL_DATA_DIR', '').strip()
     if override:
         return Path(override)
+    data = json.loads((PYHSL_INSTALL / 'current.json').read_text(encoding='utf-8')).get('data')
+    if not isinstance(data, str) or not data.strip():
+        raise ValueError('Missing PyHSL data folder')
+    return Path(data)
+
+
+def pyhsl_data_directory():
     try:
-        data = json.loads((PYHSL_INSTALL / 'current.json').read_text(encoding='utf-8')).get('data')
-        if isinstance(data, str) and data.strip():
-            return Path(data)
-        if configured_only:
-            raise ValueError('Missing PyHSL data folder')
-    except FileNotFoundError:
-        if configured_only:
-            return None
+        return configured_pyhsl_data_directory()
     except (OSError, ValueError, AttributeError):
-        if configured_only:
-            raise
-    return PYHSL_INSTALL / 'data'
+        return PYHSL_INSTALL / 'data'
 
 
 class PyHslClient:
@@ -79,8 +81,8 @@ class PyHslClient:
         except TimeoutError:
             # It may be running and busy, so this is not the same as closed.
             raise PyHslTimeout('PyHSL did not answer in time') from None
-        except ConnectionRefusedError as exc:
-            raise PyHslUnavailable('PyHSL is unreachable') from exc
+        except ConnectionRefusedError:
+            raise PyHslClosed('PyHSL is unreachable') from None
         except (OSError, http.client.HTTPException):
             raise PyHslUnavailable('PyHSL is unreachable') from None
         except (ValueError, UnicodeError):
@@ -100,8 +102,8 @@ class PyHslClient:
                     or url.path not in {'', '/'} or url.query or url.fragment
                     or not isinstance(instance_id, str) or not instance_id or not (0 < (url.port or 80) <= 65535)):
                 raise PyHslError('PyHSL discovery URL or identity is invalid')
-        except FileNotFoundError as exc:
-            raise PyHslUnavailable('PyHSL discovery is unavailable') from exc
+        except FileNotFoundError:
+            raise PyHslClosed('PyHSL discovery is unavailable') from None
         except OSError:
             raise PyHslUnavailable('PyHSL discovery is unavailable') from None
         except (ValueError, KeyError, TypeError):
