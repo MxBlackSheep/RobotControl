@@ -16,16 +16,48 @@ from backend.utils.filesystem import replace_file
 from backend.utils.secret_cipher import encrypt_secret, decrypt_secret
 
 
-class ReportSource(BaseModel):
+class SignInRefused(PackageError):
+    pass
+
+
+def sql_error_codes(exc):
+    args = getattr(exc, 'args', ())
+    state = str(args[0]) if args and re.fullmatch(r'[A-Z0-9]{5}', str(args[0])) else None
+    return state, {int(n) for arg in args[1:] for n in re.findall(r'\((-?\d+)\)', str(arg))}
+
+
+def connection_failure(source, exc):
+    """A plain reason for a failed ODBC connection or query, from the driver's codes only."""
+    state, native = sql_error_codes(exc)
+    account, server, database = source['username'], source['server'], source['database']
+    if state == '28000' and 18456 in native:
+        # SQL Server gives one answer for an unknown account, a wrong password and a disabled account, on purpose.
+        return SignInRefused(f"SQL Server refused the sign-in as '{account}'. The account name, its upper and lower case, "
+                "or the password is wrong, or the account is disabled.")
+    if 4060 in native:
+        return PackageError(f"'{account}' signed in, but cannot open database '{database}'. Check the database name and that the account has access to it.")
+    # 08001 also covers a certificate this PC does not trust (a Windows security code); that is not "not reachable".
+    if state == '08001' and any(code < -1000 for code in native):
+        return PackageError(f"SQL Server '{server}' answered, but this PC does not trust its certificate. "
+                "Turn on Trust server certificate only for a server you know.")
+    if state in ('08001', 'HYT00'):
+        return PackageError(f"Cannot reach SQL Server '{server}'. Check the server name and that the server is running.")
+    return PackageError(f"Cannot use connection '{source['name']}'. Check the connection settings, account permissions and query.")
+
+
+class ConnectionSettings(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    id: str = Field(pattern=IDENTIFIER)
-    name: str = Field(min_length=1, max_length=100)
     server: str = Field(min_length=1, max_length=300)
     database: str = Field(min_length=1, max_length=128)
     username: str = Field(min_length=1, max_length=128)
-    password: str | None = Field(default=None, max_length=1000)
     driver: str = Field(default='ODBC Driver 17 for SQL Server', max_length=128)
     trust_certificate: bool = False
+
+
+class ReportSource(ConnectionSettings):
+    id: str = Field(pattern=IDENTIFIER)
+    name: str = Field(min_length=1, max_length=100)
+    password: str | None = Field(default=None, max_length=1000)
     access: Literal['read', 'operation'] = 'read'
 
 
@@ -155,30 +187,36 @@ class ReportSources:
             old = self.state['sources'].get(source.id, {})
             if old and old.get('access', 'read') != source.access:
                 raise PackageError('Create a separate connection when changing its access type.')
-        if source.password is not None:
-            value['password_encrypted'] = encrypt_secret(source.password)
-        else:
-            value['password_encrypted'] = old.get('password_encrypted')
-        if not value['password_encrypted']:
-            raise PackageError('Enter the account password.')
-        value['revision'] = uuid.uuid4().hex
-        with self.open(value):
-            pass
-        with self.lock:
+            if source.password is not None:
+                value['password_encrypted'] = encrypt_secret(source.password)
+            else:
+                value['password_encrypted'] = old.get('password_encrypted')
+            if not value['password_encrypted']:
+                raise PackageError('Enter the account password.')
+            value['revision'] = uuid.uuid4().hex
+            with self.open(value):
+                pass
             state = copy.deepcopy(self.state)
             state['sources'][source.id] = value
             self._save(state)
         return {'message': 'Connection and effective read permissions checked.' if source.access == 'read' else 'Operation connection checked and saved.'}
 
-    def remove(self, source_id):
+    def remove(self, source_id, before_remove=None):
         with self.lock:
             if source_id == self.state.get('viewer_source'):
                 raise PackageError('Tables and Stored procedures use this connection. Choose another in Database settings first.', 409)
             if any(source_id in mapping.values() for mapping in self.state['bindings'].values()) or source_id in self.state['operation_bindings'].values():
                 raise PackageError('This connection is assigned to a package. Change its mappings first.', 409)
             state = copy.deepcopy(self.state)
+            if before_remove:
+                before_remove()
             state['sources'].pop(source_id, None)
-            self._save(state)
+            try:
+                self._save(state)
+            except OSError:
+                if before_remove:
+                    raise PackageError('The login was deleted. RobotControl could not remove the saved connection.') from None
+                raise
 
     @staticmethod
     def aliases(manifest):
@@ -230,7 +268,7 @@ class ReportSources:
             yield conn
         except pyodbc.Error as exc:
             # Driver errors can disclose addresses/usernames; never expose passwords.
-            raise PackageError(f"Cannot use connection '{source['name']}'. Check the connection settings, account permissions and query.") from exc
+            raise connection_failure(source, exc) from None
         finally:
             if conn is not None:
                 conn.close()

@@ -143,6 +143,27 @@ separate connection instead.
   administrator, then use **Use existing account**. Do not also run **Create account** for the
   same login.
 
+## Diagnosing and managing saved readers
+
+The account routes under `/api/database/tools/sources` require a local administrator.
+A refused sign-in on save returns HTTP 400 with `cause="sign_in_refused"`. Post the
+connection settings and a one-time administrator authority to `/access/diagnose` to
+check the login name, spelling, lock and disabled status. A lookup without sufficient
+metadata visibility reports that the cause is unknown.
+
+Creation returns the generated reader password once. Posting administrator credentials
+to `/{id}/password` changes the SQL password with policy enabled, reconnects as the
+reader, checks effective permissions and saves the encrypted credential. If the reply
+has `saved=false`, copy the returned password before closing the screen. Verify it
+with **Use existing account** to recover from an uncertain commit or failed local save.
+
+Deleting a connection normally removes its local profile. Sending `drop_login=true`
+with administrator credentials also removes the mapped database user and SQL login in
+one SQL transaction. Viewer and package assignments block removal. The administrator
+must be able to inspect server roles and database users. A user in another database,
+ownership or an active session can block removal. Check the reported outcome before
+retrying. Both operations protect privileged, shared and in-use logins.
+
 ## Database packages
 
 Packages are trusted Python, not sandboxed SQL definitions. The host owns installation,

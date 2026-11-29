@@ -3,7 +3,8 @@ from typing import Any, Literal
 from contextlib import nullcontext
 import sqlite3
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from backend.api.dependencies import require_local_access, ConnectionContext, get_connection_context
@@ -12,8 +13,8 @@ from backend.services.database_tools import get_database_tools
 from backend.services.database_packages import MAX_UPLOAD, PackageError
 from backend.utils.audit import log_action
 from backend.services.report_authoring import ReportDraft
-from backend.services.report_sources import ReportSource, lookup_rows
-from backend.services.database_access import ProvisionAuthority
+from backend.services.report_sources import ReportSource, SignInRefused, lookup_rows
+from backend.services.database_access import Authority, DiagnoseAccount, ProvisionAuthority, RemoveAccount
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
 
 
@@ -39,6 +40,10 @@ class ToolRoute(APIRoute):
                     raise HTTPException(413, 'Package exceeds the 20 MiB upload limit')
             try:
                 return await original(request)
+            except RequestValidationError:
+                if '/sources' in request.url.path and request.method in {'POST', 'DELETE'}:
+                    raise HTTPException(422, 'Invalid connection or account settings.') from None
+                raise
             except PackageError as exc:
                 raise HTTPException(exc.status, str(exc)) from exc
             except SafetyConflict as exc:
@@ -135,7 +140,10 @@ def select_viewer(payload: ViewerSelection, user=Depends(local_admin), service=D
 
 @router.post('/sources')
 def save_source(payload: ReportSource, user=Depends(local_admin), service=Depends(get_database_tools)):
-    result = service.sources.save(payload)
+    try:
+        result = service.sources.save(payload)
+    except SignInRefused as exc:
+        return JSONResponse(status_code=400, content=dict(detail=str(exc), cause='sign_in_refused'))
     log_action(actor=owner(user), action='save_report_source', scope='database', client_ip=None, success=True, details={'id': payload.id})
     return result
 
@@ -146,8 +154,9 @@ def review_access(payload: ReportSource, user=Depends(local_admin), service=Depe
 
 
 @router.post('/sources/access/create')
-def create_access(payload: ProvisionAuthority, user=Depends(local_admin), service=Depends(get_database_tools)):
+def create_access(payload: ProvisionAuthority, response: Response, user=Depends(local_admin), service=Depends(get_database_tools)):
     try:
+        response.headers['Cache-Control'] = 'no-store'
         result = service.access.create(payload, owner(user))
     except PackageError:
         log_action(actor=owner(user), action='create_database_reader', scope='database', client_ip=None, success=False, details={'review': payload.token})
@@ -156,8 +165,22 @@ def create_access(payload: ProvisionAuthority, user=Depends(local_admin), servic
     return result
 
 
+@router.post('/sources/access/diagnose')
+def diagnose_access(payload: DiagnoseAccount, user=Depends(local_admin), service=Depends(get_database_tools)):
+    return service.access.diagnose(payload)
+
+
+@router.post('/sources/{source_id}/password')
+def change_password(source_id: str, payload: Authority, response: Response, user=Depends(local_admin), service=Depends(get_database_tools)):
+    response.headers['Cache-Control'] = 'no-store'
+    return service.access.change_password(source_id, payload)
+
+
 @router.delete('/sources/{source_id}')
-def delete_source(source_id: str, user=Depends(local_admin), service=Depends(get_database_tools)):
+def delete_source(source_id: str, payload: RemoveAccount | None = None, user=Depends(local_admin), service=Depends(get_database_tools)):
+    if payload and payload.drop_login:
+        service.sources.remove(source_id, before_remove=lambda: service.access.drop_login(source_id, payload))
+        return {'message': 'SQL login and connection removed.'}
     service.sources.remove(source_id)
     return {'message': 'Connection removed.'}
 

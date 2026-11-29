@@ -1,0 +1,170 @@
+"""Route checks with fake ODBC only.
+Failure cases: unsafe driver text, ambiguous sign-in, hidden or case-mismatched
+logins, disabled/locked readers, uncertain commit, failed verification/storage,
+protected/shared logins, assigned sources and partial removal.
+"""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pyodbc
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from backend.api.database_tools import router, get_current_user, get_database_tools
+from backend.services.database_access import DatabaseAccess
+from backend.services.report_sources import ReportSources
+from backend.services.database import get_database_service
+
+
+def run():
+    with TemporaryDirectory() as directory, patch('pyodbc.connect') as connect, \
+            patch('backend.services.report_sources.assert_read_only') as verify, \
+            patch('backend.services.report_sources.encrypt_secret', side_effect=lambda p: 'encoded-' + p), \
+            patch('backend.services.report_sources.decrypt_secret', side_effect=lambda p: p[8:]), \
+            patch('backend.api.database_tools.log_action'):
+        sources = ReportSources(Path(directory))
+        service = SimpleNamespace(sources=sources, access=DatabaseAccess(sources))
+        app = FastAPI()
+        app.include_router(router)
+        app.dependency_overrides[get_current_user] = lambda: dict(username='local', role='admin')
+        app.dependency_overrides[get_database_tools] = lambda: service
+        client = TestClient(app, client=('127.0.0.1', 1234))
+        base = '/api/database/tools/sources'
+        target = dict(server='sql', database='lab', username='reader')
+        profile = dict(target, name='Reader', id='reader', password='previous')
+        authority = dict(username='admin', password='one-off-secret', windows_auth=False)
+
+        def call(method, path='', body=None, status=200):
+            r = client.request(method, base + path, json=body)
+            assert r.status_code == status, (path, r.status_code, r.text)
+            assert 'one-off-secret' not in r.text and 'driver-private' not in r.text
+            return r.json()
+
+        for state, code, words in [('28000', 18456, 'refused'), ('42000', 4060, 'cannot open'),
+                                   ('08001', -2146893019, 'certificate'), ('08001', 53, 'Cannot reach'),
+                                   ('HYT00', 0, 'Cannot reach'), ('42000', 42, 'Cannot use')]:
+            connect.side_effect = pyodbc.Error(state, f'driver-private ({code})')
+            result = call('POST', body=profile, status=400)
+            assert words in result['detail'], result
+            assert result.get('cause') == ('sign_in_refused' if code == 18456 else None)
+        connect.side_effect = None
+        conn = connect.return_value
+        visible = True
+        principal = ('reader', False, 0)
+        protected = ('S', 0, 0, 0)
+        other_db = False
+        blocked = None
+        mutations = []
+
+        def execute(sql, *args):
+            result = MagicMock()
+            if 'WHEN CAST(? AS nvarchar(128))' in sql:
+                result.fetchone.return_value = (args[0].casefold() == args[1].casefold(),)
+            elif sql.startswith('SELECT 1 FROM sys.server_principals'):
+                result.fetchone.return_value = None
+            elif 'IsLocked' in sql:
+                result.fetchone.return_value = principal
+            elif 'sys.server_role_members' in sql:
+                result.fetchone.return_value = protected
+            elif 'sys.databases' in sql:
+                result.fetchall.return_value = [('other',)]
+            elif 'sys.database_principals' in sql:
+                result.fetchone.return_value = ('reader',) if '[lab]' in sql or other_db else None
+            elif sql.startswith(('ALTER LOGIN', 'DROP USER', 'DROP LOGIN')):
+                mutations.append(sql)
+                if blocked and sql.startswith(blocked[0]):
+                    raise pyodbc.Error('42000', f'driver-private ({blocked[1]})')
+            else:
+                result.fetchone.return_value = (int(visible),)
+            return result
+
+        conn.execute.side_effect = execute
+        for principal, visible, found, words in [
+                (None, False, False, 'cannot see'), (None, True, False, 'does not exist'),
+                (('Reader', False, 0), True, True, 'Reader'), (('reader', True, 0), True, True, 'disabled'),
+                (('reader', False, 1), True, True, 'locked'), (('reader', False, 0), True, True, 'password')]:
+            result = call('POST', '/access/diagnose', dict(target, authority=authority))
+            assert result['found'] is found and words in result['message'], result
+        assert not mutations
+        assert all(c.args[0].lstrip().startswith('SELECT') for c in conn.execute.call_args_list)
+        review = call('POST', '/access/review', dict(target, id='new', name='New', username='new'))
+        created = call('POST', '/access/create', dict(authority, token=review['token']))
+        assert created['password'] and created['password'] not in str(call('GET'))
+        call('DELETE', '/new')
+        invalid = call('POST', '/access/diagnose', dict(target, authority=[authority]), 422)
+        assert isinstance(invalid['detail'], str)
+        call('POST', body=profile)
+        drop = dict(authority, drop_login=True)
+        protected_routes = [('POST', '/access/diagnose', dict(target, authority=authority)),
+                            ('POST', '/reader/password', authority), ('DELETE', '/reader', drop)]
+        app.dependency_overrides[get_current_user] = lambda: dict(username='viewer', role='user')
+        for method, path, body in protected_routes:
+            call(method, path, body, 403)
+        app.dependency_overrides[get_current_user] = lambda: dict(username='local', role='admin')
+        remote = TestClient(app, client=('10.1.2.3', 1234))
+        for method, path, body in protected_routes:
+            assert remote.request(method, base + path, json=body).status_code == 403
+        for method, path, body in protected_routes[1:]:
+            for protected, words in [(('U', 0, 0, 0), 'SQL login'), (('S', 1, 0, 0), 'sa'),
+                                     (('S', 0, 1, 0), 'own login'), (('S', 0, 0, 1), 'server role')]:
+                result = call(method, path, body, 400)
+                assert words in result['detail'] and not mutations
+            protected = ('S', 0, 0, 0)
+            with patch.dict(get_database_service()._primary_config, server='sql', user='reader'):
+                assert 'RobotControl' in call(method, path, body, 400)['detail']
+            call('POST', body=dict(profile, id='shared', name='Shared', database='other'))
+            assert 'Shared' in call(method, path, body, 400)['detail']
+            call('DELETE', '/shared')
+            call('POST', body=dict(profile, id='alias', name='Alias', server='alias', access='operation'))
+            assert 'Alias' in call(method, path, body, 400)['detail']
+            call('DELETE', '/alias')
+        call('POST', body=dict(profile, id='operation', username='writer', access='operation'))
+        call('POST', '/operation/password', authority, 409)
+        call('DELETE', '/operation', drop, 409)
+        call('DELETE', '/operation')
+        verify.reset_mock()
+        result = call('POST', '/reader/password', authority)
+        assert f"PWD={{{result['password']}}}" in connect.call_args.args[0]
+        assert result['password'] not in str(call('GET')) and 'one-off-secret' not in sources.path.read_text()
+        assert result['saved'] and result['password'] in mutations[-1] and verify.called
+        old = sources.path.read_bytes()
+        for failure in [patch.object(conn, 'commit', side_effect=pyodbc.Error('08S01', 'driver-private')),
+                        patch('backend.services.report_sources.assert_read_only', side_effect=RuntimeError()),
+                        patch.object(sources, '_save', side_effect=OSError())]:
+            with failure:
+                result = call('POST', '/reader/password', authority)
+                assert not result['saved'] and result['password'] in mutations[-1]
+                assert sources.path.read_bytes() == old
+        blocked = ('ALTER LOGIN', 15247)
+        assert 'detail' in call('POST', '/reader/password', authority, 400)
+        for blocked, reason in [(('DROP USER', 15138), 'owns objects'), (('DROP LOGIN', 15434), 'active session'),
+                                (('DROP LOGIN', 15247), 'administrator')]:
+            conn.rollback.reset_mock()
+            assert reason in call('DELETE', '/reader', drop, 400)['detail']
+            conn.rollback.assert_called_once()
+            assert sources.path.read_bytes() == old
+        blocked = None
+        other_db = True
+        assert 'other' in call('DELETE', '/reader', drop, 400)['detail']
+        other_db = False
+        sources.bind('package', ['primary'], {'primary': 'reader'})
+        connect.reset_mock()
+        call('DELETE', '/reader', drop, 409)
+        connect.assert_not_called()
+        sources.unbind('package')
+        sources.set_viewer('reader')
+        connect.reset_mock()
+        call('DELETE', '/reader', drop, 409)
+        connect.assert_not_called()
+        call('POST', body=dict(profile, id='viewer', username='viewer'))
+        sources.set_viewer('viewer')
+        call('DELETE', '/reader', drop)
+        assert mutations[-2:] == ['DROP USER [reader]', 'DROP LOGIN [reader]']
+        assert 'reader' not in sources.state['sources']
+    print('PASS database account help')
+
+
+if __name__ == '__main__':
+    run()

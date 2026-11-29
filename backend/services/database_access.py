@@ -1,13 +1,14 @@
 """Explicit, reviewed creation of a new SQL read-only identity."""
+from contextlib import contextmanager
 import secrets
 import logging
-import re
 import time
 import uuid
 import pyodbc
 from pydantic import BaseModel, ConfigDict, Field
 from backend.services.database_packages import PackageError
-from backend.services.report_sources import ReportSource
+from backend.services.database import get_database_service
+from backend.services.report_sources import ConnectionSettings, ReportSource, sql_error_codes
 
 logger = logging.getLogger(__name__)
 
@@ -16,9 +17,8 @@ def setup_error(exc, stage, source, authority):
     """Expose known causes and numeric diagnostics, never raw ODBC/SQL text."""
     if isinstance(exc, PackageError):
         return str(exc)
-    args = getattr(exc, 'args', ())
-    state = str(args[0]) if args and re.fullmatch(r'[A-Z0-9]{5}', str(args[0])) else None
-    codes = sorted({int(x) for arg in args[1:] for x in re.findall(r'\((-?\d+)\)', str(arg))})[:8]
+    state, codes = sql_error_codes(exc)
+    codes = sorted(codes)[:8]
     logger.warning('Read-only account setup failed: stage=%s sqlstate=%s codes=%s', stage, state, codes)
     if 15025 in codes:
         return f"SQL login '{source.username}' already exists. Choose a new name, such as RobotControl_ReadOnly. Existing logins are not changed."
@@ -40,16 +40,58 @@ def setup_error(exc, stage, source, authority):
     return f'Account setup failed during {stage}. {diagnostic}. Download the setup SQL for your administrator.'
 
 
-class ProvisionAuthority(BaseModel):
+class Authority(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    token: str = Field(pattern=r'^[0-9a-f]{32}$')
     windows_auth: bool = False
     username: str = Field(default='', max_length=128)
     password: str = Field(default='', max_length=1000)
 
 
+class ProvisionAuthority(Authority):
+    token: str = Field(pattern=r'^[0-9a-f]{32}$')
+
+
+class DiagnoseAccount(ConnectionSettings):
+    authority: Authority
+
+
+class RemoveAccount(Authority):
+    drop_login: bool = Field(default=False, strict=True)
+
+
+def new_password():
+    return secrets.token_urlsafe(36) + 'aA1!'
+
+
 def identifier(value):
     return '[' + value.replace(']', ']]') + ']'
+
+
+@contextmanager
+def administrator_connection(source, authority):
+    quote = lambda v: '{' + str(v).replace('}', '}}') + '}'
+    config = dict(DRIVER=source.driver, SERVER=source.server, DATABASE='master', Encrypt='yes',
+                  TrustServerCertificate='yes' if source.trust_certificate else 'no')
+    if authority.windows_auth:
+        config['Trusted_Connection'] = 'yes'
+    else:
+        if not authority.username or not authority.password:
+            raise PackageError('Enter the SQL administrator account and password.')
+        config.update(UID=authority.username, PWD=authority.password)
+    conn = None
+    try:
+        try:
+            conn = pyodbc.connect(';'.join(f'{k}={quote(v)}' for k, v in config.items()), timeout=8)
+            conn.timeout = 30
+        except pyodbc.Error as exc:
+            raise PackageError(setup_error(exc, 'connect', source, authority)) from None
+        yield conn
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except pyodbc.Error:
+                logger.warning('Could not close the account setup connection')
 
 
 class DatabaseAccess:
@@ -89,47 +131,34 @@ class DatabaseAccess:
             del self.reviews[authority.token]  # Do not repeat a partially completed setup.
             if source.id in self.sources.state['sources']:
                 raise PackageError('Connection already exists. Review a new connection.', 409)
-            quote = lambda v: '{' + str(v).replace('}', '}}') + '}'
-            config = dict(DRIVER=source.driver, SERVER=source.server, DATABASE='master', Encrypt='yes',
-                          TrustServerCertificate='yes' if source.trust_certificate else 'no')
-            if authority.windows_auth:
-                config['Trusted_Connection'] = 'yes'
-            else:
-                if not authority.username or not authority.password:
-                    raise PackageError('Enter the SQL administrator account and password.')
-                config.update(UID=authority.username, PWD=authority.password)
-            conn = None
-            created = False
-            password = secrets.token_urlsafe(36) + 'aA1!'
-            stage = 'connect'
-            try:
-                conn = pyodbc.connect(';'.join(f'{k}={quote(v)}' for k, v in config.items()), timeout=8)
-                conn.timeout = 30
-                stage = 'check login name'
-                if conn.execute('SELECT 1 FROM sys.server_principals WHERE name = ?', (source.username,)).fetchone():
-                    raise PackageError(f"SQL login '{source.username}' already exists. Choose a new name, such as RobotControl_ReadOnly. Existing logins are not changed.")
-                # CREATE rejects an existing name; never ALTER an existing principal.
-                login = identifier(source.username)
-                stage = 'create login'
-                conn.execute(f"CREATE LOGIN {login} WITH PASSWORD=N'{password}', CHECK_POLICY=ON")
-                stage = 'open database'
-                conn.execute(f'USE {identifier(source.database)}')
-                stage = 'create database user'
-                conn.execute(f'CREATE USER {login} FOR LOGIN {login}')
-                stage = 'grant read-only access'
-                conn.execute(f'GRANT CONNECT, SELECT, VIEW DEFINITION TO {login}')
-                # Database diagram procedures commonly grant EXECUTE to public.
-                # Override inherited execution for this new reader; never relax verification.
-                conn.execute(f'DENY EXECUTE TO {login}')
-                stage = 'commit account'
-                conn.commit()
-                created = True
-                stage = 'verify and save connection'
-                self.sources.save(source.model_copy(update={'password': password}))
-                return {'message': 'Read-only account created, checked and saved.'}
-            except Exception as exc:
-                detail = setup_error(exc, stage, source, authority)
-                if conn is not None:
+            with administrator_connection(source, authority) as conn:
+                created = False
+                password = new_password()
+                try:
+                    stage = 'check login name'
+                    if conn.execute('SELECT 1 FROM sys.server_principals WHERE name = ?', (source.username,)).fetchone():
+                        raise PackageError(f"SQL login '{source.username}' already exists. Choose a new name, such as RobotControl_ReadOnly. Existing logins are not changed.")
+                    # CREATE rejects an existing name; never ALTER an existing principal.
+                    login = identifier(source.username)
+                    stage = 'create login'
+                    conn.execute(f"CREATE LOGIN {login} WITH PASSWORD=N'{password}', CHECK_POLICY=ON")
+                    stage = 'open database'
+                    conn.execute(f'USE {identifier(source.database)}')
+                    stage = 'create database user'
+                    conn.execute(f'CREATE USER {login} FOR LOGIN {login}')
+                    stage = 'grant read-only access'
+                    conn.execute(f'GRANT CONNECT, SELECT, VIEW DEFINITION TO {login}')
+                    # Database diagram procedures commonly grant EXECUTE to public.
+                    # Override inherited execution for this new reader; never relax verification.
+                    conn.execute(f'DENY EXECUTE TO {login}')
+                    stage = 'commit account'
+                    conn.commit()
+                    created = True
+                    stage = 'verify and save connection'
+                    self.sources.save(source.model_copy(update={'password': password}))
+                    return {'message': 'Read-only account created, checked and saved.', 'password': password}
+                except Exception as exc:
+                    detail = setup_error(exc, stage, source, authority)
                     try:
                         conn.rollback()
                     except Exception:
@@ -155,10 +184,176 @@ class DatabaseAccess:
                             except Exception:
                                 pass
                             raise PackageError(f'{detail} Connection was not saved. Ask the SQL administrator to check/remove the new account {source.username} from {source.database} and its server login before retrying.') from None
-                raise PackageError(detail) from None
-            finally:
-                if conn is not None:
-                    try:
-                        conn.close()
-                    except Exception:
-                        logger.warning('Could not close the account setup connection')
+                    raise PackageError(detail) from None
+
+    def diagnose(self, request):
+        with administrator_connection(request, request.authority) as conn:
+            try:
+                row = conn.execute("""
+                    SELECT TOP (1) name, is_disabled, LOGINPROPERTY(name, 'IsLocked')
+                    FROM sys.server_principals WHERE name COLLATE Latin1_General_100_CI_AS = ?
+                    ORDER BY CASE WHEN name COLLATE Latin1_General_100_BIN2 = ? THEN 0 ELSE 1 END, name
+                """, request.username, request.username).fetchone()
+                if row is None:
+                    visible = conn.execute("""
+                        SELECT CASE WHEN HAS_PERMS_BY_NAME(NULL,NULL,'ALTER ANY LOGIN')=1
+                            OR HAS_PERMS_BY_NAME(NULL,NULL,'VIEW ANY DEFINITION')=1 THEN 1 ELSE 0 END
+                    """).fetchone()[0]
+                    message = ('An account with that name does not exist.' if visible else
+                               'This administrator cannot see other logins to find the cause.')
+                    return dict(found=False, message=message)
+                name, disabled, locked = row
+                if name != request.username:
+                    message = f"The account is named '{name}'. Match its upper and lower case."
+                elif disabled:
+                    message = 'This account is disabled.'
+                elif locked:
+                    message = 'This account is locked after failed sign-ins.'
+                elif locked is None:
+                    message = 'This administrator cannot check whether the account is locked.'
+                else:
+                    message = 'This account is enabled. The password is wrong.'
+                return dict(found=True, message=message)
+            except pyodbc.Error:
+                raise PackageError('This administrator could not check the login.') from None
+
+    @contextmanager
+    def reader_account(self, source_id, authority):
+        # The caller holds the sources lock until SQL and local storage agree.
+        saved = self.sources.get(source_id)
+        source = ReportSource(**{k: saved[k] for k in ReportSource.model_fields if k in saved})
+        if source.username.strip().casefold() == 'sa':
+            raise PackageError('The sa login is protected.')
+        with administrator_connection(source, authority) as conn:
+            try:
+                conn.execute('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE')
+                visible = conn.execute("""
+                    SELECT CASE WHEN HAS_PERMS_BY_NAME(NULL,NULL,'VIEW ANY DEFINITION')=1
+                        OR IS_SRVROLEMEMBER('securityadmin')=1 THEN 1 ELSE 0 END
+                """).fetchone()[0]
+                if not visible:
+                    raise PackageError('This administrator cannot check all server roles.')
+                row = conn.execute("""
+                    SELECT p.type, CASE WHEN p.sid=0x01 THEN 1 ELSE 0 END,
+                        CASE WHEN p.sid IN (SUSER_SID(), SUSER_SID(ORIGINAL_LOGIN())) THEN 1 ELSE 0 END,
+                        CASE WHEN EXISTS (SELECT 1 FROM sys.server_role_members m
+                            JOIN sys.server_principals r ON r.principal_id=m.role_principal_id
+                            WHERE m.member_principal_id=p.principal_id AND r.name<>'public') THEN 1 ELSE 0 END
+                    FROM sys.server_principals p WHERE p.name=?
+                """, source.username).fetchone()
+            except pyodbc.Error:
+                raise PackageError('This administrator could not check the login and its roles.') from None
+            if not row or row[0] != 'S':
+                raise PackageError('Choose an existing SQL login.')
+            if row[1]:
+                raise PackageError('The sa login is protected.')
+            if row[2]:
+                raise PackageError('You cannot change your own login.')
+            if row[3]:
+                raise PackageError('This login belongs to a server role.')
+            self.check_shared_login(source, conn)
+            yield source, conn
+
+    def check_shared_login(self, source, conn):
+        native = get_database_service()
+        primary = native._primary_config
+        candidates = [(primary, primary.get('user'), None)]
+        candidates.extend((other, other['username'], other['name']) for other in
+                          self.sources.state['sources'].values() if other['id'] != source.id)
+        for profile, username, name in candidates:
+            # Use SQL collation for account identity. Windows principals cannot be SQL logins.
+            if not username:
+                continue
+            try:
+                matches = conn.execute('SELECT CASE WHEN CAST(? AS nvarchar(128))=CAST(? AS nvarchar(128)) THEN 1 ELSE 0 END',
+                                       source.username, username).fetchone()[0]
+                if not matches:
+                    continue
+                if profile['server'].strip().casefold() != source.server.strip().casefold():
+                    # Different connection strings may be aliases for the same SQL instance.
+                    with (self.sources.open(profile) if name else native.get_connection()) as other:
+                        if other.getinfo(pyodbc.SQL_SERVER_NAME).casefold() != conn.getinfo(pyodbc.SQL_SERVER_NAME).casefold():
+                            continue
+            except Exception:
+                raise PackageError('RobotControl could not verify whether another connection uses this login.') from None
+            if name is None:
+                raise PackageError('RobotControl is using this login.')
+            raise PackageError(f"Changing this login would stop connection '{name}' from working.")
+
+    def change_password(self, source_id, authority):
+        with self.sources.lock, self.reader_account(source_id, authority) as (source, conn):
+            password = new_password()
+            try:
+                conn.execute(f"ALTER LOGIN {identifier(source.username)} WITH PASSWORD=N'{password}', CHECK_POLICY=ON")
+            except pyodbc.Error:
+                try:
+                    conn.rollback()
+                except pyodbc.Error:
+                    return dict(saved=False, password=password, message='The password may have changed. RobotControl did not save it.')
+                raise PackageError('SQL Server did not change the password. The saved connection was kept.') from None
+            try:
+                conn.commit()
+            except pyodbc.Error:
+                return dict(saved=False, password=password, message='The password may have changed. RobotControl did not save it.')
+            try:
+                self.sources.save(source.model_copy(update={'password': password}))
+            except Exception:
+                return dict(saved=False, password=password, message='The password changed. RobotControl did not save it.')
+            return dict(saved=True, password=password, message='Password changed, checked and saved.')
+
+    def drop_login(self, source_id, authority):
+        with self.reader_account(source_id, authority) as (source, conn):
+            stage = 'check other databases'
+            try:
+                # Offline databases are hidden from principals lacking these rights.
+                full_list = conn.execute("""
+                    SELECT CASE WHEN HAS_PERMS_BY_NAME(NULL,NULL,'ALTER ANY DATABASE')=1 OR
+                        HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','CREATE DATABASE')=1 THEN 1 ELSE 0 END
+                """).fetchone()[0]
+                if not full_list:
+                    raise PackageError('This administrator cannot check every database for this login.')
+                databases = conn.execute('SELECT name FROM sys.databases WHERE database_id<>DB_ID(?)',
+                                         source.database).fetchall()
+                for (database,) in databases:
+                    if self.database_user(conn, database, source.username):
+                        raise PackageError(f"The login still has a user in '{database}'. The connection was kept.")
+                user = self.database_user(conn, source.database, source.username)
+                if user:
+                    stage = 'drop database user'
+                    conn.execute(f'DROP USER {identifier(user)}')
+                stage = 'drop server login'
+                conn.execute('USE master')
+                conn.execute(f'DROP LOGIN {identifier(source.username)}')
+                stage = 'commit removal'
+                conn.commit()
+            except pyodbc.Error as exc:
+                try:
+                    conn.rollback()
+                except pyodbc.Error:
+                    stage = 'commit removal'
+                if stage == 'commit removal':
+                    raise PackageError('SQL removal could not be confirmed. The saved connection was kept.') from None
+                _, codes = sql_error_codes(exc)
+                if 15434 in codes:
+                    reason = 'The login has an active session.'
+                elif codes.intersection({15138, 15141, 15183, 15174}):
+                    reason = 'The account owns objects on SQL Server.'
+                elif codes.intersection({229, 15247, 15151}):
+                    reason = f'This administrator could not {stage}.'
+                else:
+                    reason = f'SQL Server could not {stage}.'
+                raise PackageError(f'{reason} No removal was committed. The connection was kept.') from None
+
+    @staticmethod
+    def database_user(conn, database, login):
+        db = identifier(database)
+        conn.execute(f'USE {db}')
+        visible = conn.execute("""
+            SELECT CASE WHEN HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','VIEW DEFINITION')=1
+                OR HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','ALTER ANY USER')=1 THEN 1 ELSE 0 END
+        """).fetchone()[0]
+        if not visible:
+            raise PackageError(f"This administrator cannot check users in '{database}'. The connection was kept.")
+        row = conn.execute(f'SELECT name FROM {db}.sys.database_principals WHERE sid=SUSER_SID(?)',
+                           login).fetchone()
+        return row[0] if row else None
