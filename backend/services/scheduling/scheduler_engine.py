@@ -619,8 +619,8 @@ class SchedulerEngine:
                 self._database_restore_active = False
 
     @contextmanager
-    def launch_guard(self, experiment, execution):
-        if experiment.runner == 'venus':
+    def launch_guard(self, experiment, execution, *, refresh_pyhsl=True):
+        if refresh_pyhsl and experiment.runner == 'venus':
             from backend.services.pyhsl_monitor import get_pyhsl_monitor
             get_pyhsl_monitor().refresh()
         # Hold these only for the final state check, durable write and Popen, never the run.
@@ -741,7 +741,12 @@ class SchedulerEngine:
         if self.process_monitor.is_hamilton_running():
             return "Hamilton HxRun.exe is currently busy"
 
-        return dispatch_reason(schedule.runner) or self._simulation_block_reason(schedule)
+        reason = dispatch_reason(schedule.runner) or self._simulation_block_reason(schedule)
+        if not reason and schedule.runner == 'venus':
+            from backend.services.pyhsl_monitor import get_pyhsl_monitor
+            get_pyhsl_monitor().refresh()
+            return dispatch_reason(schedule.runner)
+        return reason
 
     def _simulation_block_reason(self, schedule: ScheduledExperiment) -> Optional[str]:
         if schedule.runner == 'pyhsl':
@@ -999,7 +1004,7 @@ class SchedulerEngine:
                 execution.status = 'running'
                 execution.start_time = datetime.now()
                 executor = ExperimentExecutor(self.run_log_monitor, self.launch_guard)
-                with self.launch_guard(experiment, execution):
+                with self.launch_guard(experiment, execution, refresh_pyhsl=False):
                     pass
                 success = executor.execute_experiment(experiment, execution, timeout_context=timeout_context)
                 execution.status = 'completed' if success else 'failed'

@@ -71,13 +71,15 @@ its unattended filter is unchanged. The local admin/user Validate route and its 
 The single worker keeps the existing storage, recovery, maintenance and HxRun
 gates. Both runners wait for an active PyHSL run, a pending Run review, or an unknown
 or stale monitor reading to clear. When the monitor reports Run Control is not running,
-VENUS waits with the client's reason if the health check answered but verification failed.
+VENUS waits with the client's reason if a connection drops or identity or token verification fails.
 Otherwise it checks the configured install's saved review list. An open review or an unreadable
 list keeps the job queued. A clear list or no configured install permits launch. PyHSL stays queued and sends one `pyhsl_unavailable` execution alert
 after 180 seconds of unavailability. Both runners
 wait in place; jobs behind a blocked job wait too. A storage read failure is logged and retried without ending the worker.
-VENUS refreshes the PyHSL reading before preparation and immediately before HxRun starts,
-including when late-start cleanup replaces the scheduled method. A last-moment refusal follows
+Once the cached reading and Simulation Mode check allow dispatch, VENUS refreshes the PyHSL
+reading while the occurrence is still queued. A timeout leaves it pending for retry before
+preparation. VENUS refreshes again immediately before HxRun starts, including when
+late-start cleanup replaces the scheduled method. A last-moment refusal follows
 the existing failed-occurrence handling. The guard finishes its HTTP reads before taking
 scheduler locks, then applies the queue rules, including the local file check for a closed service.
 PyHSL manages its own Simulation Mode setting. An unfinished

@@ -26,8 +26,9 @@ to IPv4 loopback and no proxy or redirect handling. Reads time out after two
 seconds, except for the review list, which has a 30-second timeout. The monitor
 reads that list on the first poll, when run IDs or statuses change, or when more than
 two minutes have passed since the last read. It also reads the list on every poll
-while the previous review response says `active` is true. The VENUS launch guard
-always requests fresh run and review lists. A single lock serializes these reads
+while the previous review response says `active` is true. VENUS requests fresh run
+and review lists when the queue checks are clear and again immediately before HxRun.
+A single lock serializes these reads
 with the poller. Only the poller dispatches monitor alerts. This client requires
 PyHSL commit `d168577b` or later for run and review lists. See the
 [PyHSL API reference](https://github.com/MxBlackSheep/pyhsl/blob/main/docs/API_REFERENCE.md)
@@ -38,8 +39,9 @@ It can answer with the Run Control operator window closed. `run` is the
 newest row without a terminal status, shown with its raw status, so an unfamiliar
 status never reads as finished. The monitor reports `not_running` if the connection
 or discovery file is unavailable, the client cannot open or read the machine-token
-file, or the health response fails to match the instance ID in the discovery file.
-For the latter two verification failures, VENUS waits with the client's reason even if the local list is clear.
+file, the health response fails to match the instance ID in the discovery file, or
+a connection drops during a request. For an unreadable token, mismatched identity
+or interrupted reply, VENUS waits with the client's reason even if the saved list is clear.
 Timeouts, rejected credentials and other invalid responses produce `unknown`.
 Unreachable or older-than-60-second readings never report running or known reviews.
 While the review list is active, its cached run IDs and blocked flag remain visible,

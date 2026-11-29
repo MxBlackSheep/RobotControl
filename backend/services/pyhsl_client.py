@@ -18,7 +18,7 @@ class PyHslUnavailable(PyHslError):
 
 
 class PyHslUnverified(PyHslUnavailable):
-    """Run Control answered health, but discovery or authentication could not be verified."""
+    """Run Control accepted a connection, but its identity, token or reply could not be verified."""
 
 
 class PyHslTimeout(PyHslError):
@@ -62,17 +62,22 @@ class PyHslClient:
                  max_bytes=None):
         connection = http.client.HTTPConnection('127.0.0.1', url.port or 80,
                                                 timeout=timeout or self.timeout)
+        connected = False
         try:
             headers = {'Authorization': f'Bearer {token}'} if token else {}
             body = json.dumps(data) if data is not None else None
             if body is not None:
                 headers['Content-Type'] = 'application/json'
+            connection.connect()
+            connected = True
             connection.request(method, path, body, headers)
             response = connection.getresponse()
             # Replace the token before decoding or exposing any server text.
             raw = response.read(max_bytes + 1) if max_bytes is not None else response.read()
             if max_bytes is not None and len(raw) > max_bytes:
                 raise PyHslError('PyHSL response is too large')
+            if response.length:
+                raise PyHslUnverified('PyHSL response was interrupted')
             raw = raw.decode('utf-8')
             if token:
                 raw = raw.replace(token, '[redacted]')
@@ -89,6 +94,8 @@ class PyHslClient:
             # It may be running and busy, so this is not the same as closed.
             raise PyHslTimeout('PyHSL did not answer in time') from None
         except (OSError, http.client.HTTPException):
+            if connected:
+                raise PyHslUnverified('PyHSL response was interrupted') from None
             raise PyHslUnavailable('PyHSL is unreachable') from None
         except (ValueError, UnicodeError):
             raise PyHslError('PyHSL returned an invalid response') from None

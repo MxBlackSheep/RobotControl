@@ -125,6 +125,12 @@ class RunControl(BaseHTTPRequestHandler):
                 created_at=v['created_at'], status=v['status'], origin='machine', mode='simulation',
                 error=v['error'], completed_count=0) for k, v in s.runs.items()]})
         if self.path == '/api/v1/reviews':
+            if s.truncate_reviews:
+                self.send_response(200)
+                self.send_header('Content-Length', '100')
+                self.end_headers()
+                self.wfile.write(b'{"cases":')
+                return
             return self.reply(200, s.reviews)
         if self.path.endswith('/report'):
             return self.reply(200, s.report)
@@ -189,6 +195,7 @@ def fixture(*, allow_venus=False):
         server.runs, server.posts = {}, []
         server.catalog = []
         server.reviews = dict(cases=[], blocked=False, active=False)
+        server.truncate_reviews = False
         server.delay, server.lose_reply, server.unreachable = 0, False, False
         server.timeout_reply = server.run_refused = False
         server.report = b'<html><script>alert(1)</script>FIXTURE-MACHINE-TOKEN</html>'
@@ -595,6 +602,31 @@ def revision_and_acknowledge():
         assert not acknowledge().recovery_required
 
 
+def truncated_reviews():
+    with fixture(allow_venus=True) as f, patch.dict(os.environ, ROBOTCONTROL_PYHSL_DATA_DIR=str(f.root / 'data')):
+        (f.app_dir / 'requires_review.json').write_text('{"open": {}}')
+        f.server.truncate_reviews = True
+        f.monitor.refresh()
+        venus = f.schedule(mode='real')
+        assert f.engine._resolve_dispatch_block_reason(venus) == 'PyHSL response was interrupted'
+
+
+def queue_review_timeout():
+    with fixture(allow_venus=True) as f:
+        venus = f.schedule(mode='real')
+        get = f.client.get
+        def slow_reviews(path, **kwargs):
+            if path == '/reviews':
+                raise PyHslTimeout('PyHSL did not answer in time')
+            return get(path, **kwargs)
+        with patch.object(f.client, 'get', side_effect=slow_reviews):
+            eid = dispatch(f, venus)
+            until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == 'PyHSL did not answer in time')
+            assert f.engine.run_log_monitor.store.execution(eid).status == 'pending'
+            assert f.storage.get_schedule_by_id(venus.schedule_id).is_active
+            assert not f.prepared and not f.launched
+
+
 def venus_review_gate():
     with fixture(allow_venus=True) as f:
         venus = f.schedule(mode='real')
@@ -964,7 +996,7 @@ def catalog_and_experiments():
                 assert http.get('/api/pyhsl/protocols').status_code == 504
             f.server.unreachable = True
             response = http.get('/api/pyhsl/protocols')
-            assert response.status_code == 503 and response.json()['detail'] == 'PyHSL is unreachable'
+            assert response.status_code == 503 and response.json()['detail'] == 'PyHSL response was interrupted'
             f.server.unreachable = False
         session_id = 'ab' * 16
         f.server.runs['fixture-run'] = dict(session_id=session_id, created_at=datetime.now().isoformat(), status='completed', error=None)
@@ -1022,7 +1054,7 @@ def run():
     handler = logging.StreamHandler(logs)
     logging.getLogger().addHandler(handler)
     try:
-        for check in (venus_review_gate, closed_review_files, interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
+        for check in (truncated_reviews, queue_review_timeout, venus_review_gate, closed_review_files, interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
             check()
             print(f'PASS {check.__name__}', flush=True)
         assert TOKEN not in logs.getvalue()
