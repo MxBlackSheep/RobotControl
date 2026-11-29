@@ -37,12 +37,12 @@ def connection_failure(source, exc):
     """A plain reason for a failed ODBC connection or query, from the driver's codes only."""
     state, native = sql_error_codes(exc)
     account, server, database = source['username'], source['server'], source['database']
+    if 4060 in native:
+        return PackageError(f"'{account}' cannot open database '{database}'. Check the database name and that the account has access to it.")
     if state == '28000' and 18456 in native:
         # SQL Server gives one answer for an unknown account, a wrong password and a disabled account, on purpose.
         return SignInRefused(f"SQL Server refused the sign-in as '{account}'. The account name, its upper and lower case, "
                 "or the password is wrong, or the account is disabled.")
-    if 4060 in native:
-        return PackageError(f"'{account}' signed in, but cannot open database '{database}'. Check the database name and that the account has access to it.")
     # 08001 also covers a certificate this PC does not trust (a Windows security code); that is not "not reachable".
     if state == '08001' and any(code < -1000 for code in native):
         return PackageError(f"SQL Server '{server}' answered, but this PC does not trust its certificate. "
@@ -136,11 +136,16 @@ class ReportSources:
     def __init__(self, root):
         self.path = Path(root) / 'report-sources.json'
         self.lock = threading.RLock()
+        self.account_lock = threading.RLock()
+        self._removing = None
         if self.path.exists():
             from backend.services.stored_data import upgrade_json, UpgradeStopped
             try:
                 upgrade_json(self.path, {2: _upgrade_sources})
                 self.state = json.loads(self.path.read_text('utf-8'))
+                for source in self.state['sources'].values():
+                    if 'revision' not in source:
+                        source['revision'] = uuid.uuid4().hex
             except UpgradeStopped as exc:
                 raise PackageError(str(exc), 409) from exc
         else:
@@ -178,6 +183,9 @@ class ReportSources:
             self._save(state)
 
     def _save(self, state):
+        if self._removing is not None and self._removal_blocker(state, self._removing):
+            # An assignment cannot claim the login while its SQL deletion is in flight.
+            raise PackageError('This connection is being removed. Choose another connection.', 409)
         temporary = self.path.with_suffix('.tmp')
         temporary.write_text(json.dumps(state), encoding='utf-8')
         replace_file(temporary, self.path)
@@ -191,8 +199,9 @@ class ReportSources:
     def save(self, source):
         value = source.model_dump(exclude={'password'})
         # A verified login must not be rotated or removed before its profile is saved.
-        with self.lock:
-            old = self.state['sources'].get(source.id, {})
+        with self.account_lock:
+            with self.lock:
+                old = self.state['sources'].get(source.id, {})
             if old and old.get('access', 'read') != source.access:
                 raise PackageError('Create a separate connection when changing its access type.')
             if source.password is not None:
@@ -204,27 +213,42 @@ class ReportSources:
             value['revision'] = uuid.uuid4().hex
             with self.open(value):
                 pass
-            state = copy.deepcopy(self.state)
-            state['sources'][source.id] = value
-            self._save(state)
+            with self.lock:
+                state = copy.deepcopy(self.state)
+                state['sources'][source.id] = value
+                self._save(state)
         return {'message': 'Connection and effective read permissions checked.' if source.access == 'read' else 'Operation connection checked and saved.'}
 
+    @staticmethod
+    def _removal_blocker(state, source_id):
+        if source_id == state.get('viewer_source'):
+            return 'Tables and Stored procedures use this connection. Choose another in Database settings first.'
+        if any(source_id in mapping.values() for mapping in state['bindings'].values()) or source_id in state['operation_bindings'].values():
+            return 'This connection is assigned to a package. Change its mappings first.'
+        return None
+
     def remove(self, source_id, before_remove=None):
-        with self.lock:
-            if source_id == self.state.get('viewer_source'):
-                raise PackageError('Tables and Stored procedures use this connection. Choose another in Database settings first.', 409)
-            if any(source_id in mapping.values() for mapping in self.state['bindings'].values()) or source_id in self.state['operation_bindings'].values():
-                raise PackageError('This connection is assigned to a package. Change its mappings first.', 409)
-            state = copy.deepcopy(self.state)
-            if before_remove:
-                before_remove()
-            state['sources'].pop(source_id, None)
+        with self.account_lock:
+            with self.lock:
+                blocker = self._removal_blocker(self.state, source_id)
+                if blocker:
+                    raise PackageError(blocker, 409)
+                self._removing = source_id
             try:
-                self._save(state)
-            except OSError:
                 if before_remove:
-                    raise PackageError('The login was deleted. RobotControl could not remove the saved connection.') from None
-                raise
+                    before_remove()
+                with self.lock:
+                    state = copy.deepcopy(self.state)
+                    state['sources'].pop(source_id, None)
+                    try:
+                        self._save(state)
+                    except OSError:
+                        if before_remove:
+                            raise PackageError('The login was deleted. RobotControl could not remove the saved connection.') from None
+                        raise
+            finally:
+                with self.lock:
+                    self._removing = None
 
     @staticmethod
     def aliases(manifest):

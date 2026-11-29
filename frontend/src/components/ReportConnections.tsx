@@ -18,7 +18,7 @@ export default function ReportConnections({ open, onClose }: { open: boolean; on
   const [passwordFor, setPasswordFor] = useState<Source>(), [removing, setRemoving] = useState<Source>();
   const [created, setCreated] = useState<{ account: string; password: string }>();
   const load = () => api.get(`${toolsBase}/sources`).then(r => setSources(r.data));
-  useEffect(() => { if (open) { setError(''); void load().catch(e => setError(requestMessage(e))); } else { setAuthority(noAuthority()); setReview(undefined); } }, [open]);
+  useEffect(() => { if (open) { setError(''); void load().catch(e => setError(requestMessage(e))); } else { setAuthority(noAuthority()); setReview(undefined); setRefused(undefined); setSource(s => ({ ...s, password: undefined })); } }, [open]);
   const reset = () => { setSource(blank()); setReview(undefined); setMode('existing'); setAuthority(noAuthority()); };
   const work = async (action: () => Promise<void>) => { setBusy(true); setError(''); setNotice(''); setRefused(undefined); try { await action(); } catch (e) { setError(requestMessage(e)); } finally { setBusy(false); } };
   const save = () => work(async () => {
@@ -29,7 +29,7 @@ export default function ReportConnections({ open, onClose }: { open: boolean; on
         const r = await api.post(`${toolsBase}/sources`, source, { timeout: 120000 }); setNotice(r.data.message); rememberTrust(source); await load(); reset();
       } catch (e: any) {
         // Only a refused sign-in has a cause an administrator lookup can name.
-        if (e?.response?.data?.cause === 'sign_in_refused') setRefused(source);
+        if (e?.response?.data?.cause === 'sign_in_refused') setRefused({ ...source, password: undefined });
         throw e;
       }
     }
@@ -67,7 +67,7 @@ export default function ReportConnections({ open, onClose }: { open: boolean; on
             type={key === 'password' ? 'password' : 'text'} value={source[key] || ''} autoComplete={key === 'password' ? 'new-password' : 'off'}
             helperText={key === 'username' && mode === 'create' ? 'A new SQL login, e.g. RobotControl_ReadOnly. Do not enter an existing administrator login.' : key === 'password' && editing ? 'Leave blank to keep the saved password.' : undefined}
             onChange={e => setSource(s => ({ ...s, [key]: key === 'password' && !e.target.value ? undefined : e.target.value, ...(key === 'server' && !editing ? { trust_certificate: trustPreferences()[e.target.value] ?? false } : {}) }))} />)}
-          {editing && source.access === 'read' && <Button disabled={busy} sx={{ alignSelf: 'flex-start' }} onClick={() => setPasswordFor(source)}>Change password</Button>}
+          {editing && source.access === 'read' && <Button disabled={busy} sx={{ alignSelf: 'flex-start' }} onClick={() => setPasswordFor(sources.find(s => s.id === source.id))}>Change password</Button>}
           <Box component="details"><Typography component="summary">Details</Typography><Stack spacing={2} sx={{ mt: 2 }}>
             <TextField size="small" label="Connection ID" value={source.id} disabled={busy || editing} onChange={e => setSource(s => ({ ...s, id: e.target.value }))} />
             <TextField size="small" label="ODBC driver" value={source.driver} disabled={busy} onChange={e => setSource(s => ({ ...s, driver: e.target.value }))} />

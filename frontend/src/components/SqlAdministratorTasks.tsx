@@ -70,7 +70,7 @@ export function FindOutWhy({ source, onClose }: { source: Source; onClose: () =>
     run={async authority => {
       // The administrator stays nested: its `username` must not replace the account being looked up.
       const { server, database, username, driver, trust_certificate } = source;
-      const r = await api.post(`${toolsBase}/sources/access/diagnose`, { server, database, username, driver, trust_certificate, authority });
+      const r = await api.post(`${toolsBase}/sources/access/diagnose`, { server, database, username, driver, trust_certificate, authority }, { timeout: 120000 });
       return <Alert severity={r.data.found ? 'warning' : 'info'} sx={{ fontSize: 15 }}>{r.data.message}</Alert>;
     }} />;
 }
@@ -80,7 +80,8 @@ export function ChangePassword({ source, onClose }: { source: Source; onClose: (
   return <AdminTask onClose={onClose} title={`Change password · ${source.username}`} action="Change password" working="Changing…"
     intro="RobotControl sets a new random password on SQL Server, checks that the account can still only read, and saves it. You see it once."
     run={async authority => {
-      const r = await api.post(`${toolsBase}/sources/${source.id}/password`, authority, { timeout: 120000 });
+      // The revision makes the server refuse if the saved connection is no longer the one named here.
+      const r = await api.post(`${toolsBase}/sources/${source.id}/password`, { ...authority, revision: source.revision }, { timeout: 120000 });
       return <Stack spacing={2}>
         <Alert severity={r.data.saved ? 'success' : 'warning'}>{r.data.message}</Alert>
         <NewPassword password={r.data.password} />
@@ -96,7 +97,7 @@ export function RemoveConnection({ source, onClose, onRemoved }: { source: Sourc
   const remove = async () => {
     setBusy(true); setError('');
     try {
-      const r = await api.delete(`${toolsBase}/sources/${source.id}`, { data: drop ? { drop_login: true, ...authority } : undefined });
+      const r = await api.delete(`${toolsBase}/sources/${source.id}`, { data: drop ? { drop_login: true, ...authority, revision: source.revision } : undefined, timeout: 120000 });
       onRemoved(r.data?.message ?? '');
     } catch (e) { setError(requestMessage(e)); setAuthority(noAuthority()); setBusy(false); }
   };

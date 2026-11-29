@@ -146,7 +146,7 @@ test('simplified dependent choices clear children and use friendly labels on pho
 
 test('a SQL administrator task acts on the named account only, and Remove keeps the SQL account unless asked', async ({ page }) => {
   await login(page);
-  const reader = { id: 'reader', name: 'Plate reader', server: 'LOCALHOST\HAMILTON', database: 'EvoYeast', username: 'lab_reader', driver: 'ODBC Driver 17 for SQL Server', trust_certificate: false, access: 'read' };
+  const reader = { id: 'reader', name: 'Plate reader', server: 'LOCALHOST\HAMILTON', database: 'EvoYeast', username: 'lab_reader', driver: 'ODBC Driver 17 for SQL Server', trust_certificate: false, access: 'read', revision: 'saved-1' };
   const sent: { method: string; path: string; body: any }[] = [];
   await page.route('**/api/database/tools/sources**', route => {
     const request = route.request(), path = new URL(request.url()).pathname.split('/tools/')[1];
@@ -173,11 +173,14 @@ test('a SQL administrator task acts on the named account only, and Remove keeps 
   expect(sent.at(-1)!.body).toMatchObject({ username: 'lab_reader', authority: { username: 'fixture-admin' } });
   await why.getByRole('button', { name: 'Done', exact: true }).click();
 
+  // An unsaved edit never changes which account the administrator task names.
+  await page.getByLabel('Account', { exact: true }).fill('other_reader');
   await page.getByRole('button', { name: 'Change password', exact: true }).click();
   const change = page.getByRole('dialog', { name: 'Change password · lab_reader' });
   await signInAsAdministrator();
   await change.getByRole('button', { name: 'Change password', exact: true }).click();
   await expect(change).toContainText('RobotControl did not save it.');
+  expect(sent.at(-1)!.body).toMatchObject({ revision: 'saved-1' });
   // The only copy of the new password: Escape and a click outside must not discard it.
   await page.keyboard.press('Escape');
   await page.mouse.click(5, 5);

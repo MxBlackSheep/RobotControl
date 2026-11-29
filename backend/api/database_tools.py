@@ -14,7 +14,7 @@ from backend.services.database_packages import MAX_UPLOAD, PackageError
 from backend.utils.audit import log_action
 from backend.services.report_authoring import ReportDraft
 from backend.services.report_sources import ReportSource, SignInRefused, lookup_rows
-from backend.services.database_access import Authority, DiagnoseAccount, ProvisionAuthority, RemoveAccount
+from backend.services.database_access import DiagnoseAccount, ProvisionAuthority, RemoveAccount, SavedAccountAuthority
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
 
 
@@ -171,7 +171,7 @@ def diagnose_access(payload: DiagnoseAccount, user=Depends(local_admin), service
 
 
 @router.post('/sources/{source_id}/password')
-def change_password(source_id: str, payload: Authority, response: Response, user=Depends(local_admin), service=Depends(get_database_tools)):
+def change_password(source_id: str, payload: SavedAccountAuthority, response: Response, user=Depends(local_admin), service=Depends(get_database_tools)):
     response.headers['Cache-Control'] = 'no-store'
     return service.access.change_password(source_id, payload)
 

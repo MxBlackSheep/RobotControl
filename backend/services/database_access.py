@@ -24,14 +24,14 @@ def setup_error(exc, stage, source, authority):
         return f"SQL login '{source.username}' already exists. Choose a new name, such as RobotControl_ReadOnly. Existing logins are not changed."
     if 15023 in codes:
         return f"Database user '{source.username}' already exists in {source.database}. Choose a different new login name."
+    if any(code in codes for code in (911, 4060, 916)):
+        return f"Cannot open database '{source.database}' with the setup account. Check the database name and that account's access."
     if state == '28000' or 18456 in codes:
         return ('SQL Server rejected RobotControl\'s Windows sign-in. Uncheck the Windows option and use an authorized SQL administrator.'
                 if authority.windows_auth else 'SQL Server rejected the administrator sign-in. Check the SQL administrator account and password.')
     if any(code in codes for code in (15247, 229)):
         who = "RobotControl's Windows account" if authority.windows_auth else 'This SQL account'
         return f'{who} lacks permission for {stage}. Use an authorized SQL administrator or download the setup SQL for them.'
-    if any(code in codes for code in (911, 4060, 916)):
-        return f"Cannot open database '{source.database}' with the setup account. Check the database name and that account's access."
     if state in ('IM002', 'IM003'):
         return 'The selected ODBC driver is unavailable on the RobotControl computer. Check Driver in Details.'
     if stage == 'connect':
@@ -55,7 +55,11 @@ class DiagnoseAccount(ConnectionSettings):
     authority: Authority
 
 
-class RemoveAccount(Authority):
+class SavedAccountAuthority(Authority):
+    revision: str = Field(min_length=1, max_length=64)
+
+
+class RemoveAccount(SavedAccountAuthority):
     drop_login: bool = Field(default=False, strict=True)
 
 
@@ -130,14 +134,15 @@ class DatabaseAccess:
                 f"DENY EXECUTE TO {login};\n")
 
     def create(self, authority, owner):
-        with self.sources.lock:
-            review = self.reviews.get(authority.token)
-            if not review or review['owner'] != owner or review['expires'] < time.time():
-                raise PackageError('Account review expired. Review the settings again.', 409)
-            source = review['source']
-            del self.reviews[authority.token]  # Do not repeat a partially completed setup.
-            if source.id in self.sources.state['sources']:
-                raise PackageError('Connection already exists. Review a new connection.', 409)
+        with self.sources.account_lock:
+            with self.sources.lock:
+                review = self.reviews.get(authority.token)
+                if not review or review['owner'] != owner or review['expires'] < time.time():
+                    raise PackageError('Account review expired. Review the settings again.', 409)
+                source = review['source']
+                del self.reviews[authority.token]  # Do not repeat a partially completed setup.
+                if source.id in self.sources.state['sources']:
+                    raise PackageError('Connection already exists. Review a new connection.', 409)
             with administrator_connection(source, authority) as conn:
                 created = False
                 password = new_password()
@@ -197,10 +202,11 @@ class DatabaseAccess:
         with administrator_connection(request, request.authority) as conn:
             try:
                 row = conn.execute("""
-                    SELECT TOP (1) name, is_disabled, LOGINPROPERTY(name, 'IsLocked')
-                    FROM sys.server_principals WHERE name COLLATE Latin1_General_100_CI_AS = ?
-                    ORDER BY CASE WHEN name COLLATE Latin1_General_100_BIN2 = ? THEN 0 ELSE 1 END, name
-                """, request.username, request.username).fetchone()
+                    SELECT TOP (1) name, is_disabled, LOGINPROPERTY(name, 'IsLocked'),
+                        CASE WHEN name = ? THEN 1 ELSE 0 END AS name_matches
+                    FROM sys.server_principals WHERE name = ? OR name COLLATE Latin1_General_100_CI_AS = ?
+                    ORDER BY name_matches DESC, name
+                """, request.username, request.username, request.username).fetchone()
                 if row is None:
                     visible = conn.execute("""
                         SELECT CASE WHEN HAS_PERMS_BY_NAME(NULL,NULL,'ALTER ANY LOGIN')=1
@@ -209,8 +215,8 @@ class DatabaseAccess:
                     message = ('An account with that name does not exist.' if visible else
                                'This administrator cannot see other logins to find the cause.')
                     return dict(found=False, message=message)
-                name, disabled, locked = row
-                if name != request.username:
+                name, disabled, locked, name_matches = row
+                if not name_matches:
                     message = f"The account is named '{name}'. Match its upper and lower case."
                 elif disabled:
                     message = 'This account is disabled.'
@@ -226,8 +232,10 @@ class DatabaseAccess:
 
     @contextmanager
     def reader_account(self, source_id, authority):
-        # The caller holds the sources lock until SQL and local storage agree.
+        # The caller holds the account lock through SQL and the local profile update.
         saved = self.sources.get(source_id)
+        if saved['revision'] != authority.revision:
+            raise PackageError('Connection changed. Reload it and try again.', 409)
         source = ReportSource(**{k: saved[k] for k in ReportSource.model_fields if k in saved})
         if source.username.strip().casefold() == 'sa':
             raise PackageError('The sa login is protected.')
@@ -283,12 +291,14 @@ class DatabaseAccess:
         primary = native._primary_config
         if uses_login(primary, primary.get('user'), native.get_connection()):
             raise PackageError('RobotControl is using this login.')
-        for profile in self.sources.state['sources'].values():
+        with self.sources.lock:
+            profiles = list(self.sources.state['sources'].values())
+        for profile in profiles:
             if profile['id'] != source.id and uses_login(profile, profile['username'], self.sources.open(profile)):
                 raise PackageError(f"Changing this login would stop connection '{profile['name']}' from working.")
 
     def change_password(self, source_id, authority):
-        with self.sources.lock, self.reader_account(source_id, authority) as (source, conn):
+        with self.sources.account_lock, self.reader_account(source_id, authority) as (source, conn):
             password = new_password()
             uncertain = dict(saved=False, password=password, message='The password may have changed. RobotControl did not save it.')
             try:

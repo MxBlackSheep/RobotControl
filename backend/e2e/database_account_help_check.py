@@ -3,8 +3,11 @@ Failure cases: unsafe driver text, ambiguous sign-in, hidden or case-mismatched
 logins, disabled/locked readers, uncertain commit, failed verification/storage,
 protected/shared logins, assigned sources and partial removal.
 """
+from concurrent.futures import ThreadPoolExecutor
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -16,6 +19,29 @@ from backend.api.database_tools import router, get_current_user, get_database_to
 from backend.services.database_access import DatabaseAccess
 from backend.services.report_sources import ReportSources
 from backend.services.database import get_database_service
+
+
+def check_snapshot_during_save(call, sources, profile, verify):
+    call('POST', body=profile)
+    started, release = Event(), Event()
+
+    def pause_verification(_connection):
+        started.set()
+        assert release.wait(10), 'Verification was never released'
+
+    verify.side_effect = pause_verification
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            save = pool.submit(call, 'POST', body=dict(profile, name='Updated reader'))
+            try:
+                assert started.wait(5), 'Verification did not start'
+                snapshot = pool.submit(sources.snapshot, 'package', ['primary'], {'primary': profile['id']})
+                assert snapshot.result(timeout=2)['primary']['name'] == profile['name']
+            finally:
+                release.set()
+            save.result()
+    finally:
+        verify.side_effect = None
 
 
 def run():
@@ -42,17 +68,19 @@ def run():
             assert 'one-off-secret' not in r.text and 'driver-private' not in r.text
             return r.json()
 
-        for state, code, words in [('28000', 18456, 'refused'), ('42000', 4060, 'cannot open'),
-                                   ('08001', -2146893019, 'certificate'), ('08001', 53, 'Cannot reach'),
-                                   ('HYT00', 0, 'Cannot reach'), ('42000', 42, 'Cannot use')]:
-            connect.side_effect = pyodbc.Error(state, f'driver-private ({code})')
+        for state, codes, words in [('28000', [18456], 'refused'), ('42000', [4060], 'cannot open'),
+                                    ('28000', [18456, 4060], 'cannot open'),
+                                    ('08001', [-2146893019], 'certificate'), ('08001', [53], 'Cannot reach'),
+                                    ('HYT00', [0], 'Cannot reach'), ('42000', [42], 'Cannot use')]:
+            connect.side_effect = pyodbc.Error(state, 'driver-private ' + ' '.join(f'({code})' for code in codes))
             result = call('POST', body=profile, status=400)
             assert words in result['detail'], result
-            assert result.get('cause') == ('sign_in_refused' if code == 18456 else None)
+            assert result.get('cause') == ('sign_in_refused' if codes == [18456] else None)
         connect.side_effect = None
         conn = connect.return_value
         visible = True
         principal = ('reader', False, 0)
+        case_sensitive = False
         protected = ('S', 0, 0, 0)
         other_db = False
         blocked = None
@@ -65,7 +93,11 @@ def run():
             elif sql.startswith('SELECT 1 FROM sys.server_principals'):
                 result.fetchone.return_value = None
             elif 'IsLocked' in sql:
-                result.fetchone.return_value = principal
+                assert 'CASE WHEN name = ?' in sql
+                result.fetchone.return_value = None
+                if principal:
+                    matches = principal[0] == args[0] if case_sensitive else principal[0].casefold() == args[0].casefold()
+                    result.fetchone.return_value = (*principal, matches)
             elif 'sys.server_role_members' in sql:
                 result.fetchone.return_value = protected
             elif 'sys.databases' in sql:
@@ -81,10 +113,11 @@ def run():
             return result
 
         conn.execute.side_effect = execute
-        for principal, visible, found, words in [
-                (None, False, False, 'cannot see'), (None, True, False, 'does not exist'),
-                (('Reader', False, 0), True, True, 'Reader'), (('reader', True, 0), True, True, 'disabled'),
-                (('reader', False, 1), True, True, 'locked'), (('reader', False, 0), True, True, 'password')]:
+        for principal, visible, case_sensitive, found, words in [
+                (None, False, False, False, 'cannot see'), (None, True, False, False, 'does not exist'),
+                (('Reader', False, 0), True, True, True, 'Match its upper and lower case'),
+                (('Reader', True, 0), True, False, True, 'disabled'),
+                (('Reader', False, 1), True, False, True, 'locked'), (('reader', False, 0), True, False, True, 'password')]:
             result = call('POST', '/access/diagnose', dict(target, authority=authority))
             assert result['found'] is found and words in result['message'], result
         assert not mutations
@@ -95,10 +128,20 @@ def run():
         call('DELETE', '/new')
         invalid = call('POST', '/access/diagnose', dict(target, authority=[authority]), 422)
         assert isinstance(invalid['detail'], str)
+        check_snapshot_during_save(call, sources, profile, verify)
+        account = dict(authority, revision=call('GET')[0]['revision'])
         call('POST', body=profile)
-        drop = dict(authority, drop_login=True)
+        connect.reset_mock()
+        call('POST', '/reader/password', authority, 422)
+        call('DELETE', '/reader', dict(authority, drop_login=True), 422)
+        for method, path, body in [('POST', '/reader/password', account),
+                                   ('DELETE', '/reader', dict(account, drop_login=True))]:
+            assert 'changed' in call(method, path, body, 409)['detail']
+        connect.assert_not_called()
+        account['revision'] = call('GET')[0]['revision']
+        drop = dict(account, drop_login=True)
         protected_routes = [('POST', '/access/diagnose', dict(target, authority=authority)),
-                            ('POST', '/reader/password', authority), ('DELETE', '/reader', drop)]
+                            ('POST', '/reader/password', account), ('DELETE', '/reader', drop)]
         app.dependency_overrides[get_current_user] = lambda: dict(username='viewer', role='user')
         for method, path, body in protected_routes:
             call(method, path, body, 403)
@@ -121,24 +164,26 @@ def run():
             assert 'Alias' in call(method, path, body, 400)['detail']
             call('DELETE', '/alias')
         call('POST', body=dict(profile, id='operation', username='writer', access='operation'))
-        call('POST', '/operation/password', authority, 409)
+        call('POST', '/operation/password', account, 409)
         call('DELETE', '/operation', drop, 409)
         call('DELETE', '/operation')
         verify.reset_mock()
-        result = call('POST', '/reader/password', authority)
+        result = call('POST', '/reader/password', account)
         assert f"PWD={{{result['password']}}}" in connect.call_args.args[0]
         assert result['password'] not in str(call('GET')) and 'one-off-secret' not in sources.path.read_text()
         assert result['saved'] and result['password'] in mutations[-1] and verify.called
+        account['revision'] = call('GET')[0]['revision']
+        drop['revision'] = account['revision']
         old = sources.path.read_bytes()
         for failure in [patch.object(conn, 'commit', side_effect=pyodbc.Error('08S01', 'driver-private')),
                         patch('backend.services.report_sources.assert_read_only', side_effect=RuntimeError()),
                         patch.object(sources, '_save', side_effect=OSError())]:
             with failure:
-                result = call('POST', '/reader/password', authority)
+                result = call('POST', '/reader/password', account)
                 assert not result['saved'] and result['password'] in mutations[-1]
                 assert sources.path.read_bytes() == old
         blocked = ('ALTER LOGIN', 15247)
-        assert 'detail' in call('POST', '/reader/password', authority, 400)
+        assert 'detail' in call('POST', '/reader/password', account, 400)
         for blocked, reason in [(('DROP USER', 15138), 'owns objects'), (('DROP LOGIN', 15434), 'active session'),
                                 (('DROP LOGIN', 15247), 'administrator')]:
             conn.rollback.reset_mock()
@@ -160,9 +205,34 @@ def run():
         connect.assert_not_called()
         call('POST', body=dict(profile, id='viewer', username='viewer'))
         sources.set_viewer('viewer')
-        call('DELETE', '/reader', drop)
+        entered, release = Event(), Event()
+
+        def pause_drop(sql, *args):
+            if sql.startswith('DROP LOGIN'):
+                entered.set()
+                assert release.wait(10)
+            return execute(sql, *args)
+
+        with patch.object(conn, 'execute', side_effect=pause_drop), ThreadPoolExecutor(max_workers=2) as pool:
+            removal = pool.submit(call, 'DELETE', '/reader', drop)
+            try:
+                assert entered.wait(5)
+                assignment = pool.submit(client.put, '/api/database/tools/viewer-source', json={'source_id': 'reader'})
+                assert assignment.result(timeout=2).status_code == 409
+                pool.submit(sources.bind, 'package', ['primary'], {'primary': 'viewer'}).result(timeout=2)
+            finally:
+                release.set()
+            removal.result()
         assert mutations[-2:] == ['DROP USER [reader]', 'DROP LOGIN [reader]']
         assert 'reader' not in sources.state['sources']
+        assert sources.bindings('package') == {'primary': 'viewer'}
+
+        # Older profiles can predate revision tokens.
+        stored = json.loads(sources.path.read_text())
+        del stored['sources']['viewer']['revision']
+        sources.path.write_text(json.dumps(stored))
+        legacy = ReportSources(Path(directory))
+        assert legacy.list()[0]['revision'] == legacy.get('viewer')['revision']
     print('PASS database account help')
 
 
