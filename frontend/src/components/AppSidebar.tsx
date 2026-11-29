@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight } from '@mui/icons-material';
 import { Link, useLocation } from 'react-router-dom';
 import { NavigationUser, visibleNavigation } from './navigation';
 import { robotAttention, useRobotStatusContext } from '../hooks/useRobotStatus';
+import { usePyHslStatus } from '../hooks/usePyHslStatus';
 import { fontMono, layout } from '../theme';
 import { APP_VERSION } from '../version';
 
@@ -14,6 +15,7 @@ export default function AppSidebar({ user, expanded, onToggle, footer }: {
   const location = useLocation();
   const attention = robotAttention(useRobotStatusContext().status);
   const width = expanded ? layout.rail : layout.railCollapsed;
+  const runLive = !!usePyHslStatus()?.run;
   return <Drawer variant="permanent" open
     sx={{ width, flexShrink: 0, '& .MuiDrawer-paper': { width, boxSizing: 'border-box', border: 0, bgcolor: 'rail.bg', color: 'rail.text' } }}>
     <Box component="nav" aria-label="Main navigation" sx={{ display: 'flex', flexDirection: 'column', height: '100%', py: 2, px: expanded ? 1.5 : 1 }}>
@@ -28,16 +30,20 @@ export default function AppSidebar({ user, expanded, onToggle, footer }: {
         {visibleNavigation(user).map(item => {
           const selected = location.pathname === item.path;
           const badge = item.path === '/scheduling' && !!attention;
+          // The running dot of StatusDot, while PyHSL reports a run that has not ended.
+          const live = item.path === '/pyhsl' && runLive;
           return <Tooltip key={item.path} title={expanded ? '' : item.label} placement="right">
-            <ListItemButton component={Link} to={item.path} selected={selected} aria-label={badge ? `${item.label}, recovery requires attention` : item.label}
+            <ListItemButton component={Link} to={item.path} selected={selected} aria-label={badge ? `${item.label}, recovery requires attention` : live ? `${item.label}, a run is going` : item.label}
               aria-current={selected ? 'page' : undefined}
               sx={{ flex: '0 0 auto', minHeight: layout.row, px: 1.5, borderRadius: `${layout.radius}px`, color: selected ? 'rail.activeText' : 'rail.text', justifyContent: expanded ? 'flex-start' : 'center',
                 '&.Mui-selected, &.Mui-selected:hover': { bgcolor: 'rail.activeBg' }, '&:hover': { bgcolor: 'rail.activeBg' } }}>
               <ListItemIcon sx={{ minWidth: expanded ? 30 : 0, color: 'inherit', position: 'relative' }}>
                 <item.icon fontSize="small" />
+                {live && !expanded && <Box component="span" aria-hidden sx={{ position: 'absolute', top: -3, right: -5, width: 9, height: 9, borderRadius: 5, bgcolor: 'tone.running.dot' }} />}
                 {badge && !expanded && <Box component="span" aria-hidden sx={{ position: 'absolute', top: -3, right: -5, width: 9, height: 9, borderRadius: 5, bgcolor: 'attentionSurface.action' }} />}
               </ListItemIcon>
               {expanded && <ListItemText primary={item.label} primaryTypographyProps={{ fontSize: 14, fontWeight: selected ? 600 : 400 }} />}
+              {live && expanded && <Box component="span" aria-hidden sx={{ width: 8, height: 8, mr: 0.5, borderRadius: 4, flexShrink: 0, bgcolor: 'tone.running.dot' }} />}
               {badge && expanded && <Box component="span" sx={{ minWidth: 20, height: 20, px: 0.5, borderRadius: 10, bgcolor: '#F2B544', color: '#15171C', fontSize: 12, fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>{attention?.kind === 'recovery' ? attention.count : '!'}</Box>}            </ListItemButton>
           </Tooltip>;
         })}

@@ -1,17 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Box, Button, Dialog, DialogContent, DialogTitle } from '@mui/material';
 import { useSearchParams } from 'react-router-dom';
-import { EmptyPanel, PageContent, PageHeader } from '../components/PageLayout';
+import { EmptyPanel, PageContent, PageHeader, StatusDot } from '../components/PageLayout';
 import PyHslMonitor, { type MonitorReply, type MonitorView } from '../components/PyHslMonitor';
 import { useLabwareWorkspace } from '../components/labware/useLabwareWorkspace';
 import { api } from '../services/api';
 import { appErrorMessage } from '../services/requestError';
 import { useSerialPolling } from '../hooks/useSerialPolling';
 import { usePyHslStatus } from '../hooks/usePyHslStatus';
+import { executionTone } from '../components/scheduling/executionStatus';
 import { layout } from '../theme';
-import { clockTime } from '../utils/displayTime';
+import { clockTime, dayTime } from '../utils/displayTime';
 
 const ENDED = ['completed', 'failed', 'stopped', 'outcome_unknown', 'reconciliation_required'];
+
+/**
+ * "Ended 14:02", with the day when it was not today. As in PyHSL's own review, an ended run's last update is its
+ * end unless a person acted on it afterwards.
+ */
+function endedLabel(run: MonitorReply) {
+  const actions = Array.isArray(run.recovery_actions) ? run.recovery_actions as { origin?: string }[] : [];
+  if (typeof run.updated_at !== 'string' || actions.some(action => action.origin === 'person')) return 'Ended';
+  return `Ended ${dayTime(run.updated_at).replace(/^Today /, '')}`;
+}
 
 /**
  * A read-only view of one PyHSL run. PyHSL's own Run view (status, deck, transport and current step, without
@@ -22,7 +33,9 @@ export default function PyHslRunPage() {
   const [params] = useSearchParams();
   const status = usePyHslStatus();
   const latest = useRef<string | null>(null);
-  if (status?.run) latest.current = status.run.run_id;
+  // With no run going, the newest run Run Control lists stays on screen.
+  const shown = status?.run ?? status?.last_run;
+  if (shown) latest.current = shown.run_id;
   const runId = params.get('run') || latest.current;
   const [run, setRun] = useState<MonitorReply | null>(null);
   // Kept with the run it was read for, so a different run never borrows it.
@@ -72,15 +85,18 @@ export default function PyHslRunPage() {
     }
   }, [runId]);
 
-  if (!runId) return <PageContent>
+  if (!runId) return <PageContent variant="spatial">
     <PageHeader title="PyHSL run" />
     <EmptyPanel title="Run">{status?.state === 'running' ? 'No run is active.' : status?.state === 'not_running' ? 'PyHSL is not running.' : 'PyHSL state is unknown.'}</EmptyPanel>
   </PageContent>;
 
   const ended = !!run && ENDED.includes(run.status);
-  return <PageContent>
+  return <PageContent variant="spatial">
     <PageHeader title="PyHSL run"
-      actions={ended && <Button variant="outlined" onClick={() => void showReport()}>Show report</Button>} />
+      actions={ended && <>
+        <StatusDot tone={executionTone(run.status)[1]} label={endedLabel(run)} />
+        <Button variant="outlined" onClick={() => void showReport()}>Show report</Button>
+      </>} />
     {/* Always present, so the fit below is measured again when a line appears or goes. */}
     <Box sx={{ '& > *': { mb: `${layout.gutter}px` } }}>
       {polling.error && <Alert severity="warning">{readAt ? `PyHSL not reachable since ${clockTime(readAt)}.` : 'PyHSL not reachable.'}</Alert>}

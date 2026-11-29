@@ -40,6 +40,9 @@ modules only; the account menu (Change password, About, Log out) and Appearance 
 Below 900px the phone is a monitor, not a smaller workstation: through the tunnel the server
 refuses robot and lab changes (`require_local_access`), so the phone offers places to look, not
 every module. `PhoneTabs` replaces the rail as the last row of the frame: four fixed tabs, Now (`/`),
+"PyHSL run" sits under Overview for the roles that may open it, with the running dot while a run has not ended. The
+shell reads the PyHSL status once (`usePyHslPolling` in `App.tsx`); the rail, Overview and the run page share it
+through `usePyHslStatus`.
 Runs (`/scheduling`, admin and user), Camera and More (`/more`), with the rail's icons. While a
 run is held the Now tab carries an amber dot (`robotAttention`, no extra polling). `MorePage`
 lists read-only places one level deep: Tip racks, Cytomat (admin and user), Run logs (Hamilton
