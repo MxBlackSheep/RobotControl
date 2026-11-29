@@ -69,8 +69,10 @@ its unattended filter is unchanged. The local admin/user Validate route and its 
 [the client guide](pyhsl-client-guide.md).
 
 The single worker keeps the existing storage, recovery, maintenance and HxRun
-gates. Both runners wait for an active PyHSL run, a pending Run review, or an unknown
-or stale monitor reading to clear. VENUS checks the configured install's saved review list
+gates. The queue and final VENUS launch guard both use `dispatch_reading`.
+For VENUS, a clear result permits dispatch. A wait result identifies an active run or
+pending review. An unknown result holds the job with the reason the check failed.
+VENUS checks the configured install's saved review list
 only when the discovery file is missing or the loopback connection is refused. Discovery
 access errors, interrupted connections and identity or token failures keep VENUS queued.
 An open review or an unreadable

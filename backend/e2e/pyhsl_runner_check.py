@@ -758,6 +758,7 @@ def venus_review_gate():
 
 
 def closed_review_files():
+    from backend.services.scheduling.pyhsl_runner import dispatch_reading
     unreadable = 'PyHSL is closed and its review list cannot be read. Open Run Control.'
     with fixture(allow_venus=True) as f:
         venus = f.schedule(mode='real')
@@ -774,6 +775,7 @@ def closed_review_files():
         f.monitor.poll()
         assert f.monitor.status()['state'] == 'not_running'
         assert reason() == 'PyHSL instance does not match discovery'
+        assert dispatch_reading('venus') == ('unknown', 'PyHSL instance does not match discovery')
         f.discover()
         (f.app_dir / 'machine-token').unlink()
         f.monitor.poll()
@@ -782,6 +784,7 @@ def closed_review_files():
         (f.app_dir / 'instance.json').unlink()
         f.monitor.poll()
         assert reason() is None
+        assert dispatch_reading('venus') == ('clear', None)
         with patch.dict(os.environ, ROBOTCONTROL_PYHSL_DATA_DIR=str(f.root / 'absent')):
             assert reason() == unreadable
         review_file.unlink()
@@ -816,6 +819,7 @@ def closed_review_files():
             result = finished(f, dispatch(f, f.schedule(mode='real')))
         assert result.status == 'failed' and len(f.launched) == 1
         assert 'PyHSL is closed with a run to review. Open Run Control.' in result.error_message
+        assert dispatch_reading('venus') == ('wait', 'PyHSL is closed with a run to review. Open Run Control.')
 
 
 def gates_and_following():
@@ -824,7 +828,7 @@ def gates_and_following():
         for reading, expected in (
             (dict(state='not_running', run=None, reviews={}), 'PyHSL is not running'),
             (dict(state='running', run={'run_id': 'other'}, reviews={}), 'A PyHSL run is active'),
-            (dict(state='running', run=None, reviews={'known': True, 'blocked': True}), 'Waiting for a PyHSL Run review'),
+            (dict(state='running', run=None, reviews={'known': True, 'blocked': True}), 'PyHSL runs wait for a Run review'),
             (dict(state='unknown', reason='Unreadable', run=None, reviews={}), 'Unreadable')):
             with patch.object(f.monitor, 'status', return_value=reading):
                 assert expected in f.engine._resolve_dispatch_block_reason(s)

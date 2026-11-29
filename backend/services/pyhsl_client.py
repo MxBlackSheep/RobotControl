@@ -17,8 +17,8 @@ class PyHslUnavailable(PyHslError):
     """Run Control is absent or its instance could not be verified."""
 
 
-class PyHslUnverified(PyHslUnavailable):
-    """Discovery, identity, token or transport could not be verified."""
+class PyHslClosed(PyHslUnavailable):
+    """Discovery is missing or the loopback connection was refused."""
 
 
 class PyHslTimeout(PyHslError):
@@ -29,28 +29,24 @@ class PyHslRefusal(PyHslError):
     """Run Control refused the request (HTTP 409)."""
 
 
-def configured_pyhsl_data_directory():
-    """Return None for an absent install. Invalid install metadata raises."""
+def pyhsl_data_directory(*, configured_only=False):
+    """Discovery falls back to the default folder. Saved reviews require a configured install."""
     override = os.environ.get('ROBOTCONTROL_PYHSL_DATA_DIR', '').strip()
     if override:
         return Path(override)
     try:
-        raw = (PYHSL_INSTALL / 'current.json').read_text(encoding='utf-8')
+        manifest = json.loads((PYHSL_INSTALL / 'current.json').read_text(encoding='utf-8'))
+        data = manifest.get('data') if isinstance(manifest, dict) else None
+        if not isinstance(data, str) or not data.strip():
+            raise ValueError('Missing PyHSL data folder')
+        return Path(data)
     except FileNotFoundError:
-        return None
-    document = json.loads(raw)
-    data = document.get('data') if isinstance(document, dict) else None
-    if not isinstance(data, str) or not data.strip():
-        raise ValueError('Missing PyHSL data folder')
-    return Path(data)
-
-
-def pyhsl_data_directory():
-    try:
-        directory = configured_pyhsl_data_directory()
+        if configured_only:
+            return None
     except (OSError, ValueError, RecursionError):
-        directory = None
-    return directory or PYHSL_INSTALL / 'data'
+        if configured_only:
+            raise
+    return PYHSL_INSTALL / 'data'
 
 
 class PyHslClient:
@@ -67,7 +63,10 @@ class PyHslClient:
             body = json.dumps(data) if data is not None else None
             if body is not None:
                 headers['Content-Type'] = 'application/json'
-            connection.connect()
+            try:
+                connection.connect()
+            except ConnectionRefusedError:
+                raise PyHslClosed('PyHSL is unreachable') from None
             connection.sock.settimeout(timeout or self.timeout)
             connection.request(method, path, body, headers)
             response = connection.getresponse()
@@ -76,7 +75,7 @@ class PyHslClient:
             if max_bytes is not None and len(raw) > max_bytes:
                 raise PyHslError('PyHSL response is too large')
             if response.length:
-                raise PyHslUnverified('PyHSL response was interrupted')
+                raise PyHslUnavailable('PyHSL response was interrupted')
             raw = raw.decode('utf-8')
             if token:
                 raw = raw.replace(token, '[redacted]')
@@ -92,10 +91,8 @@ class PyHslClient:
         except TimeoutError:
             # It may be running and busy, so this is not the same as closed.
             raise PyHslTimeout('PyHSL did not answer in time') from None
-        except ConnectionRefusedError:
-            raise PyHslUnavailable('PyHSL is unreachable') from None
         except (OSError, http.client.HTTPException):
-            raise PyHslUnverified('PyHSL response was interrupted') from None
+            raise PyHslUnavailable('PyHSL response was interrupted') from None
         except (ValueError, UnicodeError):
             raise PyHslError('PyHSL returned an invalid response') from None
         finally:
@@ -114,22 +111,22 @@ class PyHslClient:
                     or not isinstance(instance_id, str) or not instance_id or not (0 < (url.port or 80) <= 65535)):
                 raise PyHslError('PyHSL discovery URL or identity is invalid')
         except FileNotFoundError:
-            raise PyHslUnavailable('PyHSL discovery is unavailable') from None
+            raise PyHslClosed('PyHSL discovery is unavailable') from None
         except TimeoutError:
             raise PyHslTimeout('PyHSL did not answer in time') from None
         except OSError:
-            raise PyHslUnverified('PyHSL discovery could not be read') from None
+            raise PyHslUnavailable('PyHSL discovery could not be read') from None
         except (ValueError, KeyError, TypeError):
             raise PyHslError('PyHSL discovery is invalid') from None
         health = self._request(url, '/api/v1/health')
         if not isinstance(health, dict) or health.get('instance_id') != instance_id:
-            raise PyHslUnverified('PyHSL instance does not match discovery')
+            raise PyHslUnavailable('PyHSL instance does not match discovery')
         try:
             token = (folder / 'machine-token').read_text(encoding='utf-8').strip()
         except TimeoutError:
             raise PyHslTimeout('PyHSL did not answer in time') from None
         except OSError:
-            raise PyHslUnverified('PyHSL machine token is unavailable') from None
+            raise PyHslUnavailable('PyHSL machine token is unavailable') from None
         except UnicodeError:
             raise PyHslError('PyHSL machine token is invalid') from None
         if not token or not token.isascii() or any(c.isspace() for c in token):

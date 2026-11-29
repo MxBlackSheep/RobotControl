@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 from backend.services.alert_email import pyhsl_alert_email
 from backend.services.notification_delivery import send_recorded
-from backend.services.pyhsl_client import PyHslClient, PyHslError, PyHslUnavailable, PyHslUnverified
+from backend.services.pyhsl_client import PyHslClient, PyHslError, PyHslUnavailable, PyHslClosed
 from backend.utils.datetime import parse_iso_datetime_to_local
 
 logger = logging.getLogger(__name__)
@@ -37,12 +37,14 @@ class PyHslMonitor:
         return dict(state=state, reason=reason, checked_at=None, run=None,
                     reviews=dict(known=False, blocked=False, run_ids=[]))
 
-    def status(self):
+    def status(self, *, distinguish_closed=False):
         reading, checked = self._reading, self._checked
         result = copy.deepcopy(reading)
         if checked is not None and time.monotonic() - checked > 60:
             result.update(state='unknown', reason='PyHSL reading is stale', run=None)
             result['reviews']['known'] = False
+        if result['state'] == 'closed' and not distinguish_closed:
+            result['state'] = 'not_running'
         return result
 
     def protocol_for_session(self, session_id):
@@ -86,10 +88,11 @@ class PyHslMonitor:
             reason = 'Run review summary is cached while PyHSL is active' if cached else ''
             reading = dict(state='running', reason=reason, run=run,
                            reviews=dict(known=not cached, blocked=reviews['blocked'] or bool(review_ids), run_ids=review_ids))
+        except PyHslUnavailable as exc:
+            reading = self._unavailable('closed' if isinstance(exc, PyHslClosed) else 'not_running', str(exc))
+            dated = []
         except PyHslError as exc:
-            reading = self._unavailable('not_running' if isinstance(exc, PyHslUnavailable) else 'unknown', str(exc))
-            if isinstance(exc, PyHslUnverified):
-                reading['instance_unverified'] = True
+            reading = self._unavailable('unknown', str(exc))
             dated = []
         except (KeyError, TypeError, ValueError, AttributeError):
             reading = self._unavailable('unknown', 'PyHSL returned an invalid reading')

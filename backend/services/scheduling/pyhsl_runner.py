@@ -9,11 +9,12 @@ from datetime import datetime, timedelta
 import json
 import logging
 import time
+from typing import Literal
 from urllib.parse import quote
 
 from backend.models import JobExecution
 from backend.services.pyhsl_client import (PyHslError, PyHslUnavailable, PyHslTimeout, PyHslRefusal,
-                                           configured_pyhsl_data_directory)
+                                           pyhsl_data_directory)
 from backend.services.pyhsl_monitor import TERMINAL_STATUSES
 from backend.services.scheduling.pre_execution import PreExecutionPipeline
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
@@ -37,42 +38,33 @@ def validate_protocol(protocol_id, parameters, mode):
     return result
 
 
-def closed_review_reason():
-    """Read PyHSL's own open entries each time a closed service gates VENUS."""
-    try:
-        directory = configured_pyhsl_data_directory()
-        if directory is None:
-            return None
-        path = directory / 'sessions' / 'app' / 'requires_review.json'
-        document = json.loads(path.read_text(encoding='utf-8'))
-        entries = document.get('open')
-        if not isinstance(entries, dict) or not all(
-                isinstance(entry, dict) and isinstance(entry.get('reasons'), list) for entry in entries.values()):
-            return UNREADABLE_REVIEW_REASON
-        return CLOSED_REVIEW_REASON if entries else None
-    except Exception:
-        # A failed local read must keep the occurrence queued for another attempt.
-        return UNREADABLE_REVIEW_REASON
-
-
-def dispatch_reason(runner):
+def dispatch_reading(runner) -> tuple[Literal['clear', 'wait', 'unknown'], str | None]:
     from backend.services.pyhsl_monitor import get_pyhsl_monitor
-    reading = get_pyhsl_monitor().status()
-    if reading['state'] == 'not_running':
-        if runner != 'venus':
-            return UNAVAILABLE_REASON
-        if reading.get('instance_unverified'):
-            return reading['reason']
-        return closed_review_reason()
-    if reading['state'] != 'running':
-        return reading.get('reason') or 'PyHSL state is unknown'
-    if reading['run']:
-        return 'A PyHSL run is active'
-    if not reading['reviews'].get('known'):
-        return 'PyHSL Run review state is unknown'
-    if reading['reviews']['blocked']:
-        return 'Waiting for a PyHSL Run review'
-    return None
+    reading = get_pyhsl_monitor().status(distinguish_closed=runner == 'venus')
+    if runner == 'pyhsl' and reading['state'] == 'not_running':
+        return 'wait', UNAVAILABLE_REASON
+    if reading['state'] == 'closed':
+        try:
+            directory = pyhsl_data_directory(configured_only=True)
+            if directory is not None:
+                path = directory / 'sessions' / 'app' / 'requires_review.json'
+                entries = json.loads(path.read_text(encoding='utf-8'))['open']
+                if not isinstance(entries, dict) or not all(
+                        isinstance(entry, dict) and isinstance(entry.get('reasons'), list) for entry in entries.values()):
+                    return 'unknown', UNREADABLE_REVIEW_REASON
+                if entries:
+                    return 'wait', CLOSED_REVIEW_REASON
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            return 'unknown', UNREADABLE_REVIEW_REASON
+    elif reading['state'] != 'running':
+        return 'unknown', reading.get('reason') or 'PyHSL state is unknown'
+    elif reading['run']:
+        return 'wait', 'A PyHSL run is active'
+    elif not reading['reviews'].get('known'):
+        return 'unknown', 'PyHSL Run review state is unknown'
+    elif reading['reviews']['blocked']:
+        return 'wait', 'Waiting for a PyHSL Run review' if runner == 'venus' else 'PyHSL runs wait for a Run review'
+    return 'clear', None
 
 
 def require_no_active_run():
