@@ -11,19 +11,12 @@ Set `ROBOTCONTROL_PYHSL_DATA_DIR` to the PyHSL data folder. Otherwise discovery
 uses the `data` field in the install base's `current.json`, falling back to its
 `data` folder. The default install base is `C:\PyHSL`.
 
-Scheduled VENUS methods use the environment override or the manifest's `data` folder for
-both discovery and the saved review list. With neither an override nor a manifest, the
-queue can proceed. A damaged or unreadable manifest holds the occurrence.
-
-The VENUS queue reads `/reviews` once per eligible check. Its discovery health request
-has a five-second timeout so Windows has time to report a refused connection. The review
-request has a 30-second timeout. The queue requires Boolean `active`, `blocked` and
-per-case `requires_review` fields. Activity or a review holds the job.
-The client reports `PyHslClosed` for a missing discovery record or a refused connection.
-Only that error leads the VENUS queue to the saved file,
-`sessions/app/requires_review.json`. Its `open` object must contain entries with a
-`reasons` list. An empty object permits dispatch. Any entry or an unreadable list holds
-the job. Other live read errors also hold the job. RobotControl only reads these records.
+Scheduled VENUS methods read `sessions/app/requires_review.json` under the shared
+VENUS start mutex, using the environment override or the manifest's `data` folder.
+PyHSL creates the list during installation, opens an entry before starting each run,
+and keeps it open while the run needs review. An empty `open` object permits dispatch.
+Any open entry, a missing or unreadable list, or a damaged manifest holds the occurrence.
+With neither an override nor a manifest, the queue can proceed.
 
 Each request rereads discovery, verifies the health response's instance ID, then
 reads the machine token. Use only that token; never access or use the bootstrap

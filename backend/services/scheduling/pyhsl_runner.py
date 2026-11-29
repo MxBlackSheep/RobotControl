@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from backend.models import JobExecution
 from backend.services.pyhsl_client import (PyHslError, PyHslUnavailable, PyHslTimeout,
-                                           PyHslClosed, PyHslRefusal, configured_pyhsl_data_directory)
+                                           PyHslRefusal, configured_pyhsl_data_directory)
 from backend.services.pyhsl_monitor import TERMINAL_STATUSES
 from backend.services.scheduling.pre_execution import PreExecutionPipeline
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
@@ -52,8 +52,7 @@ def dispatch_reason():
 
 
 def venus_dispatch_reason():
-    """Read current flags or the closed instance's saved reviews for a single dispatch attempt."""
-    from backend.services.pyhsl_client import PyHslClient
+    """Read the saved PyHSL review list while the worker holds the VENUS start mutex."""
     try:
         directory = configured_pyhsl_data_directory()
     except FileNotFoundError:
@@ -61,36 +60,15 @@ def venus_dispatch_reason():
     except (OSError, ValueError, AttributeError, RecursionError):
         return 'PyHSL install record cannot be read'
     try:
-        flags = PyHslClient(directory, timeout=1, fast_refusal=True).get('/reviews/flags')
-        active, blocked = flags['active'], flags['blocked']
-        if type(active) is not bool or type(blocked) is not bool:
-            raise ValueError
-        if active:
-            return 'A PyHSL run is active'
-        if blocked:
-            return 'Waiting for a PyHSL Run review'
-    except PyHslClosed:
-        return _closed_review_reason(directory)
-    except PyHslRefusal:
-        return 'PyHSL refused the review request'
-    except PyHslError as exc:
-        return str(exc)
-    except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
-        return 'PyHSL returned an invalid reading'
-    return None
-
-
-def _closed_review_reason(directory):
-    try:
         path = directory / 'sessions' / 'app' / 'requires_review.json'
         entries = json.loads(path.read_text(encoding='utf-8'))['open']
         if not isinstance(entries, dict) or not all(
                 isinstance(entry, dict) and isinstance(entry.get('reasons'), list) for entry in entries.values()):
             raise ValueError
         if entries:
-            return 'PyHSL is closed with a run to review. Open Run Control.'
+            return 'Waiting for a PyHSL run or review'
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        return 'PyHSL is closed and its review list cannot be read. Open Run Control.'
+        return 'PyHSL review list cannot be read'
     return None
 
 

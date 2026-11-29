@@ -25,80 +25,10 @@ from uuid import uuid4
 from unittest.mock import patch
 
 from backend.e2e.failed_occurrence_check import Fixture
-from backend.e2e.pyhsl_runner_check import dispatch, finished, fixture as run_control, until
 from backend.e2e.simulation_mode_check import eventually
 from backend.services.scheduling import experiment_executor as ex, scheduler_engine as se
 from backend.services.scheduling.process_monitor import HamiltonProcessMonitor
 from backend.services.scheduling import venus_start_lock
-from backend.services.pyhsl_client import PyHslClient
-
-
-def slow_flags():
-    name = 'Local\\RobotControl-test-' + uuid4().hex
-    with patch.object(venus_start_lock, 'MUTEX_NAME', name), run_control(allow_venus=True) as f:
-        f.server.health_delay = f.server.flags_delay = .8
-        f.returncode, f.stderr, f.sql_state = 0, '', 'Complete'
-        schedule = f.schedule(mode='real')
-        detail_reads = f.server.review_reads
-        handle = _winapi.CreateMutexW(0, False, name)
-        try:
-            started = time.monotonic()
-            eid = dispatch(f, schedule)
-            until(lambda: f.server.flags_reads == 1)
-            assert _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT
-            until(lambda: f.engine._get_queue_waiting_reason(schedule.schedule_id) == 'PyHSL did not answer in time')
-            assert time.monotonic() - started < 1.5, 'discovery and flags exceeded their shared deadline'
-            assert not f.prepared and not f.launched
-            assert f.engine.run_log_monitor.store.execution(eid).status == 'pending'
-            assert _winapi.WaitForSingleObject(handle, 0) == 0
-            _winapi.ReleaseMutex(handle)
-            f.server.health_delay = f.server.flags_delay = 0
-            assert finished(f, eid).status == 'completed'
-            assert f.server.flags_reads == 2 and f.server.review_reads == detail_reads
-        finally:
-            _winapi.CloseHandle(handle)
-
-
-def slow_discovery():
-    name = 'Local\\RobotControl-test-' + uuid4().hex
-    with patch.object(venus_start_lock, 'MUTEX_NAME', name), run_control(allow_venus=True) as f:
-        schedule = f.schedule(mode='real')
-        f.returncode, f.stderr, f.sql_state = 0, '', 'Complete'
-        entered, release = threading.Event(), threading.Event()
-        read_text = Path.read_text
-        reads = 0
-
-        def delayed_read(path, *args, **kwargs):
-            nonlocal reads
-            if path == f.app_dir / 'instance.json':
-                reads += 1
-                if reads == 1:
-                    entered.set()
-                    assert release.wait(10)
-                elif reads == 2:
-                    f.server.flags['blocked'] = True
-            return read_text(path, *args, **kwargs)
-
-        handle = _winapi.CreateMutexW(0, False, name)
-        with patch.object(Path, 'read_text', delayed_read):
-            try:
-                eid = dispatch(f, schedule)
-                assert entered.wait(5)
-                assert _winapi.WaitForSingleObject(handle, 1500) == 0, 'discovery held the mutex past the deadline'
-                _winapi.ReleaseMutex(handle)
-                until(lambda: f.engine._get_queue_waiting_reason(schedule.schedule_id) == 'PyHSL did not answer in time')
-                time.sleep(1.3)  # Let the worker retry while the first read is still held.
-                assert reads == 1 and not f.prepared and not f.launched
-                assert f.engine.run_log_monitor.store.execution(eid).status == 'pending'
-                release.set()
-                until(lambda: f.engine._get_queue_waiting_reason(schedule.schedule_id) == 'Waiting for a PyHSL Run review')
-                assert not f.prepared and not f.launched, 'late clear result allowed dispatch'
-                f.server.flags['blocked'] = False
-                assert finished(f, eid).status == 'completed'
-                assert f.prepared == [eid] and len(f.launched) == 1
-            finally:
-                release.set()
-                _winapi.CloseHandle(handle)
 
 
 def fixture_processes(executable):
@@ -200,18 +130,16 @@ def check(root, case, first=None):
                 def delayed_snapshot(flags, pid):
                     return snapshot(flags, pid) if release.is_set() else _winapi.INVALID_HANDLE_VALUE
                 stack.enter_context(patch.object(venus_start_lock._kernel32, 'CreateToolhelp32Snapshot', delayed_snapshot))
-        elif case in ('active', 'review'):
-            reason = 'A PyHSL run is active' if case == 'active' else 'Waiting for a PyHSL Run review'
+        elif case in ('review', 'unreadable'):
+            review_file = root / 'sessions' / 'app' / 'requires_review.json'
+            review_file.parent.mkdir(parents=True)
+            review_file.write_text('{"open": {}}')
+            reason = 'Waiting for a PyHSL run or review' if case == 'review' else 'PyHSL review list cannot be read'
             def acquiring(lock):
                 ready.set()
                 return acquire(lock)
             stack.enter_context(patch.object(se.VenusStartLock, 'acquire', acquiring))
             stack.enter_context(patch.dict(os.environ, ROBOTCONTROL_PYHSL_DATA_DIR=str(root)))
-            reads = []
-            def get_flags(client, path, **kwargs):
-                reads.append(path)
-                return dict(active=case == 'active' and release.is_set(), blocked=case == 'review' and release.is_set())
-            stack.enter_context(patch.object(PyHslClient, 'get', get_flags))
         elif case == 'race':
             process = mp.Process(target=peer, args=(name, executable, ready, release, peer_launched))
             def synchronize(lock):
@@ -229,26 +157,24 @@ def check(root, case, first=None):
             process.start()
             assert ready.wait(10)
         # Keep the mutex object alive through holder death to exercise WAIT_ABANDONED.
-        handle = _winapi.CreateMutexW(0, case in ('active', 'review'), name)
+        handle = _winapi.CreateMutexW(0, case in ('review', 'unreadable'), name)
         engine._running = True
         worker = threading.Thread(target=engine._job_worker_loop)
         worker.start()
         try:
-            if case in ('active', 'review'):
+            if case in ('review', 'unreadable'):
                 try:
                     assert ready.wait(5), 'worker did not reach mutex acquisition'
-                    assert not reads, 'read PyHSL before acquiring the mutex'
-                    release.set()
+                    review_file.write_text('{"open": {"run": {"reasons": ["Run started"]}}}' if case == 'review' else '{bad')
                 finally:
                     _winapi.ReleaseMutex(handle)
                 eventually(lambda: engine._get_queue_waiting_reason(schedule.schedule_id) == reason or started.is_set(),
                            'worker did not act on PyHSL readiness')
                 assert not fixture.prepared and not started.is_set(), 'stale readiness allowed preparation'
-                assert reads == ['/reviews/flags']
                 assert [(r['execution_id'], r['status']) for r in history()] == [(execution_id, 'pending')]
                 assert _winapi.WaitForSingleObject(handle, 0) == 0, 'PyHSL wait still holds mutex'
                 _winapi.ReleaseMutex(handle)
-                release.clear()
+                review_file.write_text('{"open": {}}')
             if case in ('held', 'abandoned'):
                 eventually(lambda: started.is_set() or engine._get_queue_waiting_reason(schedule.schedule_id),
                            'worker did not check contention')
@@ -299,12 +225,10 @@ def check(root, case, first=None):
 
 
 if __name__ == '__main__':
-    slow_discovery()
-    slow_flags()
-    for case in ('access_denied', 'visibility', 'active', 'review', 'held', 'abandoned', 'failed'):
+    for case in ('access_denied', 'visibility', 'review', 'unreadable', 'held', 'abandoned', 'failed'):
         with tempfile.TemporaryDirectory() as folder:
             check(Path(folder), case)
     for first in ['worker', 'peer'] + [None] * 10:
         with tempfile.TemporaryDirectory() as folder:
             check(Path(folder), 'race', first)
-    print('PASS denied process details, child visibility, active run, Run review, held, abandoned, failed launch and 12 two-process races')
+    print('PASS denied process details, child visibility, saved review list, held, abandoned, failed launch and 12 two-process races')

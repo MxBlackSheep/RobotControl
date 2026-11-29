@@ -3,7 +3,6 @@ import http.client
 import json
 import os
 from pathlib import Path
-import socket
 from urllib.parse import urlsplit
 
 
@@ -13,10 +12,6 @@ class PyHslError(Exception):
 
 class PyHslUnavailable(PyHslError):
     """Run Control is absent or its instance could not be verified."""
-
-
-class PyHslClosed(PyHslUnavailable):
-    """Discovery is missing or the local connection was refused."""
 
 
 class PyHslTimeout(PyHslError):
@@ -47,32 +42,16 @@ def pyhsl_data_directory():
         return PYHSL_INSTALL / 'data'
 
 
-def _connect_without_syn_retries(connection):
-    import ctypes
-    connection.sock = sock = socket.socket()
-    # SIO_TCP_INITIAL_RTO with TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS lets
-    # Windows report a closed loopback port within the scheduler's one-second wait.
-    winsock = ctypes.windll.ws2_32
-    if winsock.WSAIoctl(ctypes.c_size_t(sock.fileno()), 0x98000011, b'\x00\x00\xfe\x00', 4,
-                        None, 0, ctypes.byref(ctypes.c_ulong()), None, None):
-        raise ctypes.WinError(winsock.WSAGetLastError())
-    sock.settimeout(connection.timeout)
-    sock.connect((connection.host, connection.port))
-
-
 class PyHslClient:
-    def __init__(self, data_dir=None, *, timeout=2, fast_refusal=False):
+    def __init__(self, data_dir=None, *, timeout=2):
         self.data_dir = data_dir
         self.timeout = timeout
-        self.fast_refusal = fast_refusal
 
     def _request(self, url, path, *, token='', method='GET', data=None, timeout=None,
                  max_bytes=None):
         connection = http.client.HTTPConnection('127.0.0.1', url.port or 80,
                                                 timeout=timeout or self.timeout)
         try:
-            if self.fast_refusal and os.name == 'nt':
-                _connect_without_syn_retries(connection)
             headers = {'Authorization': f'Bearer {token}'} if token else {}
             body = json.dumps(data) if data is not None else None
             if body is not None:
@@ -98,8 +77,6 @@ class PyHslClient:
         except TimeoutError:
             # It may be running and busy, so this is not the same as closed.
             raise PyHslTimeout('PyHSL did not answer in time') from None
-        except ConnectionRefusedError:
-            raise PyHslClosed('PyHSL is unreachable') from None
         except (OSError, http.client.HTTPException):
             raise PyHslUnavailable('PyHSL is unreachable') from None
         except (ValueError, UnicodeError):
@@ -119,8 +96,6 @@ class PyHslClient:
                     or url.path not in {'', '/'} or url.query or url.fragment
                     or not isinstance(instance_id, str) or not instance_id or not (0 < (url.port or 80) <= 65535)):
                 raise PyHslError('PyHSL discovery URL or identity is invalid')
-        except FileNotFoundError:
-            raise PyHslClosed('PyHSL discovery is unavailable') from None
         except OSError:
             raise PyHslUnavailable('PyHSL discovery is unavailable') from None
         except (ValueError, KeyError, TypeError):

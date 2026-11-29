@@ -68,22 +68,16 @@ The local admin/user protocol list passes through catalog parameter definitions 
 its unattended filter is unchanged. The local admin/user Validate route and its definitions are described in
 [the client guide](pyhsl-client-guide.md).
 
-For scheduled VENUS methods, including late-start cleanup, the worker asks PyHSL
-for `/reviews` once the existing dispatch gates allow it. HxRun activity, maintenance
-and recovery skip the read. The worker holds no scheduler lock while reading. It
-then fetches the current schedule and checks eligibility. Stop, removal, deactivation
-or an edit moving the occurrence into the future prevents the old occurrence from starting.
+For a scheduled VENUS method or late-start cleanup, the worker checks the existing dispatch
+gates, takes the shared VENUS start mutex and reads PyHSL's saved review list. This read
+is the same whether Run Control is open or closed. An open entry or an unreadable list
+releases the mutex and leaves the occurrence pending before preparation. The queue shows
+the reason and retries after one dispatch interval (five seconds by default, bounded to
+one to five seconds). An empty list or no configured install permits the other gates to proceed.
 
-A blocked or unknown reading leaves the occurrence pending before preparation, with
-the reason visible in the queue. The worker waits one dispatch interval before trying
-again (five seconds by default, bounded to one to five seconds). The background
-monitor polls independently. The launch guard checks HxRun and scheduler safety as usual.
-
-Once a VENUS occurrence is otherwise ready and holds the start mutex, the worker waits up
-to one second for the whole PyHSL check, from the install record through the live
-`/reviews/flags` response or the closed instance's saved reviews. An active run, an open
-Run review or a failed read releases the mutex and the occurrence stays queued. If the read
-times out, retries leave it alone until it finishes and then start a fresh check.
+The worker rechecks eligibility after the read. Stop, removal, deactivation or a change
+to the scheduled start time prevents stale dispatch. See [VENUS Simulation Mode and launch
+coverage](#venus-simulation-mode-and-launch-coverage) for the mutex lifetime.
 
 The single worker keeps the existing storage, recovery, maintenance and HxRun
 gates. PyHSL uses the monitor's cached reading outside scheduler locks to wait
@@ -224,7 +218,7 @@ stop the wait. Correcting the setting releases the queued run on the next poll.
 On Windows, after local dispatch checks clear, the worker waits up to three seconds for
 `Global\PyHSL.VenusStart` outside the scheduler and database locks. A timeout or access error
 keeps the same pending occurrence on the busy retry path. After acquisition, including an
-abandoned mutex, the worker reads PyHSL readiness and rechecks local readiness before
+abandoned mutex, the worker reads the saved review list and rechecks local readiness before
 preparation. A blocked occurrence releases the mutex and stays queued. The worker holds
 the mutex through both launch guards, preparation and process creation. It releases when a
 fresh PID list includes its child and the child's name is HxRun.exe, the child exits, or
