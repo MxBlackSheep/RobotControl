@@ -169,8 +169,11 @@ Deleting a connection without a request body removes its local profile. Adding
 `drop_login=true` to the revision and administrator credentials also removes the mapped
 database user and SQL login in one SQL transaction. Viewer and package assignments
 block removal. The administrator
-must be able to inspect server roles and database users. A user in another database,
-ownership or an active session can block removal. Check the reported outcome before
+must be able to inspect server roles and database users. Before removal, RobotControl
+tries to end this login's sessions from its own process on this computer, including
+pooled connections. Another client's session, or a session the administrator cannot
+see or end, still blocks removal. A user in another database or ownership of SQL
+objects can also block removal. Check the reported outcome before
 retrying. Both operations protect privileged, shared and in-use logins.
 
 ## Database packages

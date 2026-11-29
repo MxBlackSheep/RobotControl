@@ -1,5 +1,6 @@
 """Explicit, reviewed creation of a new SQL read-only identity."""
 from contextlib import contextmanager
+import os
 import secrets
 import logging
 import time
@@ -80,7 +81,7 @@ def rollback_confirmed(conn):
 
 
 @contextmanager
-def administrator_connection(source, authority):
+def administrator_connection(source, authority, *, autocommit=False):
     config = dict(DRIVER=source.driver, SERVER=source.server, DATABASE='master', Encrypt='yes',
                   TrustServerCertificate='yes' if source.trust_certificate else 'no')
     if authority.windows_auth:
@@ -92,7 +93,7 @@ def administrator_connection(source, authority):
     conn = None
     try:
         try:
-            conn = pyodbc.connect(odbc_connection_string(config), timeout=8)
+            conn = pyodbc.connect(odbc_connection_string(config), timeout=8, autocommit=autocommit)
             conn.timeout = 30
         except pyodbc.Error as exc:
             raise PackageError(setup_error(exc, 'connect', source, authority)) from None
@@ -103,6 +104,22 @@ def administrator_connection(source, authority):
                 conn.close()
             except pyodbc.Error:
                 logger.warning('Could not close the account setup connection')
+
+
+def end_local_reader_sessions(source, authority):
+    # KILL needs autocommit. Keep the checks and both DROPs on their original transaction.
+    scope = 'FROM sys.dm_exec_sessions WHERE original_login_name=? AND host_name=HOST_NAME() AND host_process_id=?'
+    owner = (source.username, os.getpid())
+    try:
+        with administrator_connection(source, authority, autocommit=True) as conn:
+            sessions = conn.execute(f'SELECT session_id {scope}', *owner).fetchall()
+            for (session_id,) in sessions:
+                # The server can reuse an ID after a client disconnects.
+                sid = int(session_id)
+                conn.execute(f'IF EXISTS (SELECT 1 {scope} AND session_id={sid}) KILL {sid}', *owner)
+    except (PackageError, pyodbc.Error):
+        # DROP LOGIN gives the existing refusal if a session is still connected.
+        pass
 
 
 class DatabaseAccess:
@@ -343,6 +360,7 @@ class DatabaseAccess:
                     if self.database_user(conn, database, source.username):
                         raise PackageError(f"The login still has a user in '{database}'. The connection was kept.")
                 user = self.database_user(conn, source.database, source.username)
+                end_local_reader_sessions(source, authority)
                 if user:
                     stage = 'drop database user'
                     conn.execute(f'DROP USER {identifier(user)}')

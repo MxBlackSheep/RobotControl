@@ -1,10 +1,12 @@
 """Route checks with fake ODBC only.
 Failure cases: unsafe driver text, ambiguous sign-in, hidden or case-mismatched
 logins, disabled/locked readers, uncertain commit, failed verification/storage,
-protected/shared logins, changed reader permissions, partial assignments and removal.
+protected/shared logins, changed reader permissions, partial assignments and removal,
+pooled reader sessions, other clients and limited session permissions.
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, RLock
@@ -92,6 +94,60 @@ def check_reader_refusals(call, routes, sources, mutations):
         with patch('pyodbc.connect', side_effect=pyodbc.Error('08001', 'driver-private (53)')):
             assert 'Cannot reach' in call(method, path, body, 400)['detail']
             assert not mutations and sources.path.read_bytes() == before
+
+
+def check_pooled_removal(call, sources, profile, authority, conn):
+    call('POST', body=dict(profile, id='pooled', username='pooled'))
+    drop = dict(authority, revision=sources.get('pooled')['revision'], drop_login=True)
+    before = sources.path.read_bytes()
+    # Two pooled sessions, another local process, the same PID on another PC, and another login.
+    pid = os.getpid()
+    sessions = {51: ('pooled', 'local', pid), 52: ('pooled', 'local', pid),
+                53: ('pooled', 'local', pid + 1), 54: ('pooled', 'remote', pid),
+                55: ('other', 'local', pid)}
+    cleanup = MagicMock()
+    denied = None
+    execute_account = conn.execute.side_effect
+
+    def execute(sql, *args):
+        if sql.startswith('DROP LOGIN') and any(login == 'pooled' for login, _, _ in sessions.values()):
+            raise pyodbc.Error('42000', 'driver-private (15434)')
+        return execute_account(sql, *args)
+
+    def execute_cleanup(sql, *args):
+        sql = ' '.join(sql.split())
+        assert 'original_login_name=?' in sql and 'host_name=HOST_NAME()' in sql and 'host_process_id=?' in sql
+        assert args == ('pooled', pid)
+        owned = [sid for sid, identity in sessions.items() if identity == ('pooled', 'local', pid)]
+        if sql.startswith('SELECT'):
+            if denied == 'view':
+                raise pyodbc.Error('42000', 'driver-private (229)')
+            return MagicMock(fetchall=lambda: [(sid,) for sid in owned])
+        sid = int(sql.split('KILL ')[1])
+        assert f'session_id={sid}' in sql and sid in owned
+        if denied == 'kill':
+            raise pyodbc.Error('42000', 'driver-private (15247)')
+        del sessions[sid]
+
+    cleanup.execute.side_effect = execute_cleanup
+
+    def connect(settings, **kwargs):
+        if kwargs.get('autocommit'):
+            assert 'UID={admin}' in settings
+            return cleanup
+        return conn
+
+    refusal = 'The login has an active session. No removal was committed. The connection was kept.'
+    with patch('pyodbc.connect', side_effect=connect), patch.object(conn, 'execute', side_effect=execute):
+        for denied in ('view', 'kill', None):
+            assert call('DELETE', '/pooled', drop, 400)['detail'] == refusal
+            assert sources.path.read_bytes() == before
+            if denied:
+                assert set(sessions) == {51, 52, 53, 54, 55}
+        del sessions[53], sessions[54]  # The two other clients disconnect.
+        sessions[51] = ('pooled', 'local', pid)  # Reader sign-in on retry leaves a pooled session.
+        call('DELETE', '/pooled', drop)
+        assert set(sessions) == {55} and 'pooled' not in sources.state['sources']
 
 
 def run():
@@ -290,6 +346,7 @@ def run():
         assert mutations[-2:] == ['DROP USER [reader]', 'DROP LOGIN [reader]']
         assert 'reader' not in sources.state['sources']
         assert sources.bindings('package') == {'primary': 'viewer'}
+        check_pooled_removal(call, sources, profile, authority, conn)
 
         # Older profiles can predate revision tokens.
         stored = json.loads(sources.path.read_text())
