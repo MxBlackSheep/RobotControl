@@ -5,8 +5,6 @@ import time
 
 import psutil
 
-from backend.services.scheduling.process_monitor import get_hamilton_process_monitor
-
 if os.name == 'nt':
     import _winapi
     import ctypes
@@ -50,19 +48,13 @@ class VenusStartLock:
     def release_after_launch(self, process):
         if self._handle is None:
             return
-        monitor = get_hamilton_process_monitor()
         while process.poll() is None:
             try:
-                if any(item.process_id == process.pid for item in monitor.get_hamilton_processes()):
+                if process.pid in psutil.pids() and psutil.Process(process.pid).name().lower() == 'hxrun.exe':
                     break
-            except Exception:
-                # Restricted access to an unrelated process can defeat the full
-                # availability scan. We know the exact child and still own its handle.
-                try:
-                    if process.pid in psutil.pids() and psutil.Process(process.pid).name().lower() == 'hxrun.exe':
-                        break
-                except (OSError, psutil.Error):
-                    logger.debug("Cannot yet confirm HxRun visibility", exc_info=True)
+            except (OSError, psutil.Error):
+                # Only the Popen handle can confirm exit while the PID is unseen.
+                pass
             time.sleep(0.05)
         self.close()
 

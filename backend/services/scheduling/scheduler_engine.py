@@ -749,40 +749,14 @@ class SchedulerEngine:
         from backend.services.scheduling.experiment_executor import ExecutionConfig
         return simulation_block_reason(schedule.mode, ExecutionConfig().hxrun_path)
 
-    def _wait_until_dispatch_ready(self, schedule_id: str, execution: Optional[JobExecution] = None,
-                                   start_lock: Optional[VenusStartLock] = None) -> Optional[ScheduledExperiment]:
+    def _wait_until_dispatch_ready(self, schedule_id: str, start_lock: VenusStartLock,
+                                   execution: Optional[JobExecution] = None) -> Optional[ScheduledExperiment]:
         """Block worker dispatch until all runtime gates are clear."""
         last_reason: Optional[str] = None
         wait_seconds = max(1.0, min(self.config.check_interval_seconds, 5.0))
 
-        def block_reason(schedule, *, read_venus=False):
-            try:
-                reason = self._resolve_dispatch_block_reason(schedule)
-                if read_venus and reason is None:
-                    return venus_dispatch_reason()
-                return reason
-            except Exception:
-                logger.exception('Could not check dispatch readiness')
-                return 'Scheduler safety state unavailable'
-
         while self._running:
             schedule = self.get_schedule(schedule_id)
-            reason = None
-            if schedule and schedule.is_active and schedule.runner == 'venus':
-                reason = block_reason(schedule, read_venus=True)
-                if not self._running:
-                    break
-                if reason is None and start_lock and not start_lock.acquire():
-                    self.process_monitor.is_hamilton_running()
-                    reason = HXRUN_BUSY
-                if not self._running:
-                    break
-                schedule = self.get_schedule(schedule_id)
-                if schedule and schedule.runner != 'venus':
-                    if start_lock:
-                        start_lock.close()
-                    continue
-
             if schedule is None:
                 self._set_queue_waiting_reason(schedule_id, "Schedule removed before dispatch")
                 return None
@@ -791,14 +765,31 @@ class SchedulerEngine:
                 self._set_queue_waiting_reason(schedule_id, "Schedule deactivated before dispatch")
                 return None
 
-            if schedule.start_time and self._ensure_naive_datetime(schedule.start_time) > datetime.now():
+            due_time = schedule.start_time
+            if due_time and self._ensure_naive_datetime(due_time) > datetime.now():
                 reason = "Schedule next start is in the future; dropping stale queued occurrence"
                 logger.info("%s: %s", schedule.experiment_name, reason)
                 self._set_queue_waiting_reason(schedule_id, reason)
                 return None
 
-            if reason is None or schedule.runner == 'pyhsl':
-                reason = block_reason(schedule)
+            try:
+                reason = self._resolve_dispatch_block_reason(schedule)
+                if reason is None and schedule.runner == 'venus' and self._running:
+                    if not start_lock.acquire():
+                        reason = HXRUN_BUSY
+                    elif self._running:
+                        reason = venus_dispatch_reason() or self._resolve_dispatch_block_reason(schedule)
+            except Exception:
+                logger.exception('Could not check dispatch readiness')
+                reason = 'Scheduler safety state unavailable'
+
+            if not self._running:
+                break
+            # An edit or removal during a slow check invalidates this dispatch decision.
+            if (self.get_schedule(schedule_id) is not schedule or not schedule.is_active
+                    or schedule.start_time != due_time):
+                start_lock.close()
+                continue
             if schedule.runner == 'pyhsl':
                 from backend.services.scheduling.pyhsl_runner import UNAVAILABLE_REASON
                 if reason == UNAVAILABLE_REASON:
@@ -820,8 +811,7 @@ class SchedulerEngine:
                 # The interval tick may advance the cached schedule as soon as this job is running.
                 return copy(schedule)
 
-            if start_lock:
-                start_lock.close()
+            start_lock.close()
             if reason != last_reason:
                 logger.info("Queue wait for %s: %s", schedule.experiment_name, reason)
                 last_reason = reason
@@ -879,7 +869,7 @@ class SchedulerEngine:
                             self._queued_backlog.discard(schedule_id)
                             continue
 
-                    ready_schedule = self._wait_until_dispatch_ready(schedule_id, execution, start_lock)
+                    ready_schedule = self._wait_until_dispatch_ready(schedule_id, start_lock, execution)
                     if ready_schedule is None:
                         wait_reason = self._get_queue_waiting_reason(schedule_id)
                         if wait_reason and wait_reason != "Scheduler stopping":

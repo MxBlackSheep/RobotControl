@@ -78,7 +78,6 @@ A blocked or unknown reading leaves the occurrence pending before preparation, w
 the reason visible in the queue. The worker waits one dispatch interval before trying
 again (five seconds by default, bounded to one to five seconds). The background
 monitor polls independently. The launch guard checks HxRun and scheduler safety as usual.
-PyHSL activity starting after the queue read can go unseen during preparation and launch.
 
 The single worker keeps the existing storage, recovery, maintenance and HxRun
 gates. PyHSL uses the monitor's cached reading outside scheduler locks to wait
@@ -216,12 +215,14 @@ Dispatch reads these settings last, outside scheduler locks. Notification is att
 its reason changes; the execution/event log deduplicates delivery. Failed delivery does not
 stop the wait. Correcting the setting releases the queued run on the next poll.
 
-On Windows, after the PyHSL readiness check clears, the worker waits up to three seconds for
+On Windows, after local dispatch checks clear, the worker waits up to three seconds for
 `Global\PyHSL.VenusStart` outside the scheduler and database locks. A timeout or access error
-keeps the same pending occurrence on the busy retry path. An abandoned mutex grants ownership
-and the worker rechecks local readiness. The worker holds the mutex through both launch guards,
-preparation and process creation. A fresh HxRun process listing showing the child PID, child
-exit, or a failed launch ends the hold before the worker waits for output or run-log completion.
+keeps the same pending occurrence on the busy retry path. After acquisition, including an
+abandoned mutex, the worker reads PyHSL readiness and rechecks local readiness before
+preparation. A blocked occurrence releases the mutex and stays queued. The worker holds
+the mutex through both launch guards, preparation and process creation. It releases when a
+fresh PID list includes its child and the child's name is HxRun.exe, the child exits, or
+launch fails. Output collection and run-log completion follow release.
 
 A retry through Edit schedule uses this same path. A late start can select the cleanup method
 under the same acquisition. For a scheduled PyHSL protocol the service owns the launch mutex.

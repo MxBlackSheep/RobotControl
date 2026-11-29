@@ -34,7 +34,7 @@ import tempfile
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -362,7 +362,7 @@ def run():
                 return original_read(path)
             values = []
             with patch.object(Path, 'read_bytes', slow_read):
-                thread = threading.Thread(target=lambda: values.append(engine._wait_until_dispatch_ready(real.schedule_id)))
+                thread = threading.Thread(target=lambda: values.append(engine._wait_until_dispatch_ready(real.schedule_id, Mock())))
                 thread.start()
                 try:
                     assert entered.wait(3)
