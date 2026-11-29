@@ -39,8 +39,7 @@ export default function AppSidebar({ user, expanded, onToggle, footer }: {
                 '&.Mui-selected, &.Mui-selected:hover': { bgcolor: 'rail.activeBg' }, '&:hover': { bgcolor: 'rail.activeBg' } }}>
               <ListItemIcon sx={{ minWidth: expanded ? 30 : 0, color: 'inherit', position: 'relative' }}>
                 <item.icon fontSize="small" />
-                {live && !expanded && <Box component="span" aria-hidden sx={{ position: 'absolute', top: -3, right: -5, width: 9, height: 9, borderRadius: 5, bgcolor: 'tone.running.dot' }} />}
-                {badge && !expanded && <Box component="span" aria-hidden sx={{ position: 'absolute', top: -3, right: -5, width: 9, height: 9, borderRadius: 5, bgcolor: 'attentionSurface.action' }} />}
+                {(live || badge) && !expanded && <Box component="span" aria-hidden sx={{ position: 'absolute', top: -3, right: -5, width: 9, height: 9, borderRadius: 5, bgcolor: live ? 'tone.running.dot' : 'attentionSurface.action' }} />}
               </ListItemIcon>
               {expanded && <ListItemText primary={item.label} primaryTypographyProps={{ fontSize: 14, fontWeight: selected ? 600 : 400 }} />}
               {live && expanded && <Box component="span" aria-hidden sx={{ width: 8, height: 8, mr: 0.5, borderRadius: 4, flexShrink: 0, bgcolor: 'tone.running.dot' }} />}
