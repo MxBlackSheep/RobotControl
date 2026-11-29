@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Box, Button, Dialog, DialogContent, DialogTitle } from '@mui/material';
 import { useSearchParams } from 'react-router-dom';
 import { EmptyPanel, PageContent, PageHeader } from '../components/PageLayout';
-import PyHslMonitor, { type MonitorView } from '../components/PyHslMonitor';
+import PyHslMonitor, { type MonitorReply, type MonitorView } from '../components/PyHslMonitor';
 import { useLabwareWorkspace } from '../components/labware/useLabwareWorkspace';
 import { api } from '../services/api';
 import { appErrorMessage } from '../services/requestError';
@@ -10,9 +10,6 @@ import { useSerialPolling } from '../hooks/useSerialPolling';
 import { usePyHslStatus } from '../hooks/usePyHslStatus';
 import { layout } from '../theme';
 import { clockTime } from '../utils/displayTime';
-
-/** Run Control's run body, passed to the view as received; the page itself reads only its status. */
-type Run = { status: string } & Record<string, unknown>;
 
 const ENDED = ['completed', 'failed', 'stopped', 'outcome_unknown', 'reconciliation_required'];
 
@@ -27,7 +24,7 @@ export default function PyHslRunPage() {
   const latest = useRef<string | null>(null);
   if (status?.run) latest.current = status.run.run_id;
   const runId = params.get('run') || latest.current;
-  const [run, setRun] = useState<Run | null>(null);
+  const [run, setRun] = useState<MonitorReply | null>(null);
   // Kept with the run it was read for, so a different run never borrows it.
   const [deck, setDeck] = useState<{ run: string; body: unknown } | null>(null);
   const [deckError, setDeckError] = useState<string | null>(null);
@@ -37,16 +34,21 @@ export default function PyHslRunPage() {
   const workspace = useLabwareWorkspace(!!runId);
 
   // A new object only when a body changed, so the view redraws once per reading.
-  const view = useMemo<MonitorView | null>(() => deck && run ? { deck: deck.body, state: run } : null, [deck, run]);
+  const view = useMemo<MonitorView | null>(() => deck && run ? { deck: deck.body, reply: run } : null, [deck, run]);
+  // The next short reading starts after the steps already read; a whole run is asked for with 0.
+  const next = useRef(0);
+  const needWhole = useRef(true);
 
-  useEffect(() => { setRun(null); setDeck(null); setDeckError(null); setReport(null); setReportError(null); setReadAt(null); }, [runId]);
+  useEffect(() => { setRun(null); setDeck(null); setDeckError(null); setReport(null); setReportError(null); setReadAt(null); next.current = 0; needWhole.current = true; }, [runId]);
 
-  const polling = useSerialPolling<{ run: Run; deck: typeof deck; deckError: string | null }>({
+  const polling = useSerialPolling<{ run: MonitorReply; deck: typeof deck; deckError: string | null }>({
     enabled: !!runId,
     identity: runId,
-    interval: run && ENDED.includes(run.status) ? 30000 : 5000,
+    // A PyHSL without short readings sends the whole run each time, so it is read less often.
+    interval: run && ENDED.includes(run.status) ? 30000 : run?.operation_count === undefined ? 5000 : 2000,
     request: async signal => {
-      const state = (await api.get(`/api/pyhsl/runs/${runId}`, { signal })).data;
+      const after = needWhole.current ? 0 : next.current;
+      const state: MonitorReply = (await api.get(`/api/pyhsl/runs/${runId}/monitor?after=${after}`, { signal })).data;
       // The deck body is large and fixed for a run: read once per run, after the run itself was read, and
       // again only after a failure. A failed deck read shows in the view's place; the title and report stay usable.
       if (deck?.run === runId) return { run: state, deck, deckError: null };
@@ -57,8 +59,15 @@ export default function PyHslRunPage() {
         return { run: state, deck: null, deckError: appErrorMessage(err) || 'PyHSL did not answer' };
       }
     },
-    onSuccess: value => { setRun(value.run); setDeck(value.deck); setDeckError(value.deckError); setReadAt(new Date()); },
+    onSuccess: value => {
+      // A short reading already on its way does not answer a request for the whole run.
+      if (!value.run.after) needWhole.current = false;
+      next.current = value.run.operation_count ?? 0;
+      setRun(value.run); setDeck(value.deck); setDeckError(value.deckError); setReadAt(new Date());
+    },
   });
+  const { refresh } = polling;
+  const readWhole = useCallback(() => { needWhole.current = true; void refresh(); }, [refresh]);
 
   const showReport = useCallback(async () => {
     setReportError(null);
@@ -85,7 +94,7 @@ export default function PyHslRunPage() {
     </Box>
     {/* The view fits the rest of the window and scrolls its own panels; the page itself does not scroll. */}
     <Box ref={workspace.ref} sx={{ minWidth: 0, height: workspace.height ? `${Math.max(480, workspace.height)}px` : 480 }}>
-      <PyHslMonitor view={view} error={deckError} />
+      <PyHslMonitor view={view} connected={!polling.error} error={deckError} onNeedWhole={readWhole} />
     </Box>
     <Dialog open={report !== null} onClose={() => setReport(null)} fullWidth maxWidth="xl">
       <DialogTitle>Report</DialogTitle>

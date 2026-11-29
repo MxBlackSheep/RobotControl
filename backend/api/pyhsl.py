@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 import re
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from backend.api.dependencies import require_local_access
 from backend.services.auth import get_current_user
@@ -56,10 +56,10 @@ def get_deck(client=Depends(reader)):
         return client.get('/deck')
 
 
-@router.get('/runs/{run_id}')
-def get_run(run_id: str, client=Depends(run_client)):
+@router.get('/runs/{run_id}/monitor')
+def get_run_monitor(run_id: str, after: int = Query(0, ge=0), client=Depends(run_client)):
     with relay_errors():
-        return client.get(f'/runs/{run_id}')
+        return client.get_run_monitor(run_id, after)
 
 
 @router.get('/runs/{run_id}/report')

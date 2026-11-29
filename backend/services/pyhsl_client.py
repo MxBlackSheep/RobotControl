@@ -105,23 +105,30 @@ class PyHslClient:
             raise PyHslError('PyHSL machine token is invalid') from None
         if not token or not token.isascii() or any(c.isspace() for c in token):
             raise PyHslError('PyHSL machine token is invalid')
-        return url, token
+        return url, token, health
 
     def get(self, path, *, timeout=None):
-        url, token = self._discover()
+        url, token, _ = self._discover()
         return self._request(url, '/api/v1' + path, token=token, timeout=timeout)
+
+    def get_run_monitor(self, run_id, after):
+        url, token, health = self._discover()
+        path = f'/api/v1/runs/{run_id}'
+        if health.get('monitor_reading') == 1:
+            path += f'/monitor?after={after}'
+        return self._request(url, path, token=token)
 
     def post(self, path, data, *, timeout=60):
         """Validate or start through the machine API; the monitor only reads."""
-        url, token = self._discover()
+        url, token, _ = self._discover()
         return self._request(url, '/api/v1' + path, token=token, method='POST', data=data, timeout=timeout)
 
     def get_report(self, run_id, *, max_bytes):
         """Read bounded HTML through the same discovery and token handling."""
-        url, token = self._discover()
+        url, token, _ = self._discover()
         return self._request(url, f'/api/v1/runs/{run_id}/report', token=token, max_bytes=max_bytes)
 
     def get_monitor_script(self, *, max_bytes):
         """Read the public script after verifying the discovered instance."""
-        url, _ = self._discover()
+        url, _, _ = self._discover()
         return self._request(url, '/monitor.js', max_bytes=max_bytes)
