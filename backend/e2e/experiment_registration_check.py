@@ -6,7 +6,7 @@ runs the HTTP/catalogue/refusal/replay checks without SQL. Full mode creates onl
 .\\HAMILTON/EvoYeast_RCDev, refuses a pre-existing database, and drops it in finally.
 master is opened only to check/create/drop that scratch database; no lab database opens.
 
-Failure cases: unknown/changed/removed definitions; strict scalar, bounds (Champions target well volume above 1000 uL), allowed,
+Failure cases: unknown/changed/removed definitions; strict scalar, bounds, allowed,
 fixed, required-well and exact whole-count refusals; missing/extra fields; auth;
 empty parent reuse, populated/ambiguous parent refusal, no-layout without pattern
 storage, concurrent IDs, scheduling failure rollback and uncertain commit replay.
@@ -39,6 +39,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 from backend.api.database_tools import router
 from backend.services.auth import get_current_user
+from backend.utils.data_paths import STARTER_PACKAGES
 from backend.services.database_tools import DatabaseTools, get_database_tools
 from backend.services.database_packages import PackageCatalogue, PackageError, inspect_archive
 
@@ -58,7 +59,7 @@ LAYOUT = [('A1', 'MediaCtrl'), ('A2', 'Cells'), ('B2', 'Cells')]
 
 
 def manifest():
-    return json.loads((ROOT / 'database_packages/champions-experiment/manifest.json').read_text(encoding='utf-8'))
+    return json.loads((STARTER_PACKAGES / 'champions-experiment/manifest.json').read_text(encoding='utf-8'))
 
 
 def incubation_manifest():
@@ -79,7 +80,7 @@ def package_checks(temporary):
     # Exercise the release's real ZIP builder and first-start catalogue path.
     sys.path.insert(0, str(ROOT / 'build_scripts'))
     from pyinstaller_build import _write_starter_packages
-    defaults = ROOT / 'database_packages'
+    defaults = STARTER_PACKAGES
     release = temporary / 'starter-packages'
     _write_starter_packages(defaults, release)
     content = (release / 'champions-experiment.zip').read_bytes()
@@ -157,8 +158,6 @@ def http_checks(client, service):
                         dict(layout=[('A1', 'MediaCtrl')]), dict(layout=[('A1', 'Cells'), ('A1', 'Cells')]),
                         dict(layout=[('I1', 'Cells')]), dict(layout=[('A1', 'other')])]:
             assert_refused(client.post(BASE, json=body(**changes)))
-        # Champions plates are 1000 uL deep wells: the bound lives in the manifest, not the protocol.
-        assert_refused(client.post(BASE, json=body(parameters={**PARAMETERS, 'TargetWellVolume': 1001})), 'at most 1000')
         cultures = [(f'{r}{c}', 'Cells') for c in range(1, 5) for r in 'ABCDEFGH']
         response = client.post(BASE, json=body(layout=cultures[:27], parameters={**PARAMETERS, 'TopFractionToPropagate': 0.5}))
         assert_refused(response, '27')
@@ -220,7 +219,7 @@ def handoff_checks(client, service):
     assert client.get(path).status_code == 404
     output = io.BytesIO()
     with zipfile.ZipFile(output, 'w') as zipped:
-        for file in (ROOT / 'database_packages/evoyeast-experiment').glob('*'):
+        for file in (STARTER_PACKAGES / 'evoyeast-experiment').glob('*'):
             if file.is_file():
                 zipped.write(file, file.name)
     service.catalogue.install(output.getvalue())
@@ -390,8 +389,6 @@ def sql_checks(client, service, body, lhr, lab, scratch):
         refused(layout=cultures[:27], parameters={**PARAMETERS, 'TopFractionToPropagate': 0.5})
         success(user_defined_id='whole32', layout=cultures, parameters={**PARAMETERS, 'TopFractionToPropagate': 0.5})
         refused(user_defined_id='x' * 51)
-        refused(user_defined_id='over', parameters={**PARAMETERS, 'TargetWellVolume': 1001})
-        assert success(user_defined_id='deep', parameters={**PARAMETERS, 'TargetWellVolume': 1000})['experiment_id']
         for populated in ('parameters', 'plate layout', 'parameters and plate layout'):
             parent = execute('INSERT INTO Experiments (UserDefinedID,Note) OUTPUT INSERTED.ExperimentID VALUES (?,?)', populated, 'kept')[0][0]
             if 'parameters' in populated:

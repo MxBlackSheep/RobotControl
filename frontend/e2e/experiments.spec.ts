@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { signIn } from './sign-in';
 import { readFileSync } from 'node:fs';
-const manifest = JSON.parse(readFileSync(new URL('../../database_packages/champions-experiment/manifest.json', import.meta.url), 'utf8'));
+const manifest = JSON.parse(readFileSync(new URL('../../build/starter-packages/champions-experiment/manifest.json', import.meta.url), 'utf8'));
 
 /** Definition-driven registration: exact manifest defaults/pinned request, optional layout,
  * per-sign-in/type drafts, refusal/unknown receipts (including removed types and edited

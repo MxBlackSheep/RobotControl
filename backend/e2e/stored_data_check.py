@@ -743,10 +743,11 @@ def draft_review_checks(root):
     from fastapi.testclient import TestClient
     from backend.api import database_tools as api
     from backend.services.auth import get_current_user
+    from backend.utils.data_paths import STARTER_PACKAGES
     from backend.services.database_tools import DatabaseTools
     from backend.services.report_authoring import ReportDraft
 
-    service = DatabaseTools(root / 'tools', Path(__file__).resolve().parents[2] / 'database_packages', guard=nullcontext)
+    service = DatabaseTools(root / 'tools', STARTER_PACKAGES, guard=nullcontext)
     authoring = service.authoring
     def tool(name):
         source = f"TOOL = {{'name': {name!r}, 'kind': 'report', 'connections': []}}\ndef run(context, inputs):\n    pass\n"

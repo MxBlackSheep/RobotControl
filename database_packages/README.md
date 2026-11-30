@@ -4,11 +4,14 @@
 The author defines inputs, database relationships and behavior. The local
 administrator chooses this lab's connections, tries the tool and enables it.
 
+The starter sources live in [ShouLab-RC-Packages](https://github.com/MxBlackSheep/ShouLab-RC-Packages).
+[Development setup](../README.md#development) stages the revision selected by RobotControl.
+
 ## Experiment types from a ZIP
 
-[Champions](champions-experiment/manifest.json) is a manifest-only contract version 3
+[Champions](https://github.com/MxBlackSheep/ShouLab-RC-Packages/blob/V1.0.0b1/champions-experiment/manifest.json) is a manifest-only contract version 3
 experiment type. Build with `python build_scripts/database_package.py build
-database_packages/champions-experiment --output champions-experiment.zip`, or use the
+build/starter-packages/champions-experiment --output champions-experiment.zip`, or use the
 release's `starter-packages/champions-experiment.zip`. Import under Database > Manage
 packages; an existing installation requires explicit import. Fresh catalogues seed it.
 All types use the shared Experiments operation connection in Database settings; do not
@@ -30,9 +33,9 @@ behavior remain unverified; ship only with the compatible Shou_Lab parameter rea
 
 The three existing EvoYeast tools are also ready as single Python files:
 
-- [culture_history.py](culture-history/culture_history.py): the existing Culture history calculations and Excel formatting.
-- [delete_experiment.py](delete-experiment/delete_experiment.py): preview and execution through `dbo.DeleteExperiment`.
-- [evoyeast_experiment.py](evoyeast-experiment/evoyeast_experiment.py): a pre-run step with one
+- [culture_history.py](https://github.com/MxBlackSheep/ShouLab-RC-Packages/blob/V1.0.0b1/culture-history/culture_history.py): the existing Culture history calculations and Excel formatting.
+- [delete_experiment.py](https://github.com/MxBlackSheep/ShouLab-RC-Packages/blob/V1.0.0b1/delete-experiment/delete_experiment.py): preview and execution through `dbo.DeleteExperiment`.
+- [evoyeast_experiment.py](https://github.com/MxBlackSheep/ShouLab-RC-Packages/blob/V1.0.0b1/evoyeast-experiment/evoyeast_experiment.py): a pre-run step with one
   required **Experiment** choice. It clears `ScheduledToRun` on every experiment and sets it on
   the chosen one, as the former built-in EvoYeast schedule preparation did. New installations
   include it. On an existing installation, import `starter-packages\evoyeast-experiment.zip`
@@ -43,7 +46,7 @@ The three existing EvoYeast tools are also ready as single Python files:
   uses the package: disable those schedules, import, then open each one (now **Needs review**),
   check the step and save it.
 
-[Plate data export](plate-data-export/README.md) is a report made of several files: the
+[Plate data export](https://github.com/MxBlackSheep/ShouLab-RC-Packages/blob/V1.0.0b1/plate-data-export/README.md) is a report made of several files: the
 desktop Plate Data Export tool's calculations as helper modules, with the desktop figure as native
 Excel charts on each plate sheet. Its README says how to update it from upstream.
 

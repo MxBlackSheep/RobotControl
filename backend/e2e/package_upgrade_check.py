@@ -11,7 +11,7 @@ needs_newer. Consumer refusals carry that same reason (existing preparation
 wrappers may prefix it). No approval API, records, recognition or index migration.
 
 Plan / failure cases:
-1. Load b1 catalogue/service AND starter files from Git; create real version-2
+1. Load b1 catalogue/service from Git and seed synthetic undeclared starters; create real version-2
    index, connection bindings, schedule pins, pending confirmation and receipt.
 2. Open twice with a service restart: assert unchanged entries, files, history,
    connections and schedules; all undeclared entries visible as needs_review.
@@ -39,6 +39,7 @@ import zipfile
 import threading
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -58,6 +59,7 @@ from backend.e2e.database_fixture import (
 from backend.e2e.experiment_registration_check import TABLES, archive, incubation_manifest
 from backend.e2e.sql_server_fixture import sql_fixture
 from packaging.version import Version
+from backend.utils.data_paths import STARTER_PACKAGES
 from backend import version
 from backend.models import ScheduledExperiment, JobExecution
 from backend.services.auth import get_current_user
@@ -221,19 +223,15 @@ def registration_inputs(service, tool_id):
                 layout=(definition.get('layout') or {}).get('default'))
 
 
-def git_defaults(destination):
-    """Never seed b1 from the concurrently edited working-tree manifests."""
-    files = subprocess.check_output(['git', 'ls-tree', '-r', '--name-only', B1,
-                                     '--', 'database_packages'], cwd=ROOT, text=True).splitlines()
-    for name in files:
-        relative = Path(name).relative_to('database_packages')
-        if relative.parts[0] not in STARTERS:
-            continue
-        target = destination / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(subprocess.check_output(['git', 'show', f'{B1}:{name}'], cwd=ROOT))
-    for manifest in destination.glob('*/manifest.json'):
-        assert 'min_robotcontrol_version' not in json.loads(manifest.read_text('utf-8'))
+def undeclared_defaults(destination):
+    """Exercise the b1 service with copies of the pinned starters that predate version declarations."""
+    for key in STARTERS:
+        folder = destination / key
+        shutil.copytree(STARTER_PACKAGES / key, folder)
+        path = folder / 'manifest.json'
+        manifest = json.loads(path.read_text('utf-8'))
+        del manifest['min_robotcontrol_version']
+        path.write_text(json.dumps(manifest), encoding='utf-8')
 
 
 def files_under(root):
@@ -506,7 +504,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='rc-package-upgrade-') as temporary, sql_fixture() as fixture:
         root = Path(temporary)
         defaults = root / 'database_packages'
-        git_defaults(defaults)
+        undeclared_defaults(defaults)
         admin = fixture['admin']
         admin.execute(f"USE [{fixture['names'][0]}]")
         for statement in TABLES.split(';'):

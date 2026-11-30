@@ -54,6 +54,7 @@ from fastapi.testclient import TestClient
 from backend.e2e.sql_server_fixture import sql_fixture, ROOT, BASE
 from backend.api.database_tools import router
 from backend.services.auth import get_current_user
+from backend.utils.data_paths import STARTER_PACKAGES
 from backend.services.database_tools import DatabaseTools, get_database_tools
 
 REPORT = '''from openpyxl import Workbook
@@ -124,7 +125,7 @@ def run():
             admin.execute(f"USE [{fixture['names'][0]}]; CREATE USER [{writer}] FOR LOGIN [{writer}]; GRANT SELECT, DELETE TO [{writer}]")
             admin.execute("CREATE TABLE dbo.DemoItems(id int PRIMARY KEY,label nvarchar(60)); INSERT dbo.DemoItems VALUES(7,'Disposable item')")
             result['fixture'] = dict(databases=fixture['names'], rows='Projects 1/2; Plates 11/12/21; DemoItems 7')
-            service = DatabaseTools(Path(temp)/'tools', ROOT/'database_packages', guard=nullcontext)
+            service = DatabaseTools(Path(temp)/'tools', STARTER_PACKAGES, guard=nullcontext)
             app = FastAPI(); app.include_router(router)
             def user(request: Request):
                 name = request.headers.get('authorization')
@@ -334,7 +335,7 @@ def run():
                     assert any(t['id']=='delete-demo-item' for t in call('GET','/catalogue?kind=operation'))
                     result['checks'].append('Activation journal recovery and discard preserve installed tools')
                     service.close()
-                    service=DatabaseTools(Path(temp)/'tools', ROOT/'database_packages', guard=nullcontext)
+                    service=DatabaseTools(Path(temp)/'tools', STARTER_PACKAGES, guard=nullcontext)
                     assert call('GET','/packages/plate-export/history')==history
                     assert not call('GET','/drafts')
                     result['checks'].append('Renamed Python replacement preserves helpers; supporting TOOL rejected; publication retires only its draft; notes, file changes and duplicate-publish receipts survive restart')

@@ -15,6 +15,7 @@ import logging
 from types import SimpleNamespace
 
 from database_package import build as build_package_zip
+from starter_packages import staged_packages
 from fetch_ffmpeg import ARCHIVE as FFMPEG_ARCHIVE, RELEASE as FFMPEG_RELEASE, SOURCE_URL as FFMPEG_SOURCE, URL as FFMPEG_URL, ensure_ffmpeg
 
 # Configure logging
@@ -65,6 +66,11 @@ def _write_starter_packages(packages: Path, target: Path) -> None:
 def build_with_pyinstaller(layout: str = "onedir", console: bool = False, output_dir: Optional[str] = None) -> bool:
     """Build RobotControl with PyInstaller."""
     project_root = Path(__file__).resolve().parent.parent
+    try:
+        starters = staged_packages()
+    except ValueError as exc:
+        logger.error("%s", exc)
+        return False
     backend_main = project_root / "backend" / "main.py"
     
     if not backend_main.exists():
@@ -159,7 +165,8 @@ def build_with_pyinstaller(layout: str = "onedir", console: bool = False, output
         # extensions/data; collect-all also pulled in pandas' entire test suite.
         "--hidden-import", "pandas",
         "--hidden-import", "openpyxl",
-        "--add-data", f"{project_root / 'database_packages'};database_packages",
+        "--add-data", f"{project_root / 'database_packages' / 'examples'};database_packages/examples",
+        "--add-data", f"{starters};starter-packages",
         # The tray draws its status dot on this icon (backend/utils/system_tray.py).
         "--add-data", f"{icon};build_scripts/icon",
         "--hidden-import", "bcrypt",
@@ -235,7 +242,7 @@ def build_with_pyinstaller(layout: str = "onedir", console: bool = False, output
                     return False
 
             _install_ffmpeg(ffmpeg_dir, exe_path.parent, project_root / "build_scripts" / "notices")
-            _write_starter_packages(project_root / "database_packages", exe_path.parent / "starter-packages")
+            _write_starter_packages(starters, exe_path.parent / "starter-packages")
 
             # Restore preserved backups into the newly built dist directory
             if preserved_backups and preserved_backups.exists():
