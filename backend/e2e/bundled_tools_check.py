@@ -36,11 +36,14 @@ def run(packages=STARTER_PACKAGES, compare_workbooks=None):
     evidence.mkdir(parents=True, exist_ok=True)
     result = dict(command='.venv/Scripts/python.exe -m backend.e2e.bundled_tools_check', baseline=BASELINE,
                   fixture='backend/e2e/database_fixture.py: disposable SQLite adapter, experiments 42 and 43', checks=[], passed=False)
+    sources = {
+        'culture-history': packages / 'culture-history/culture_history.py',
+        'delete-experiment': packages / 'delete-experiment/delete_experiment.py',
+    }
     try:
         with tempfile.TemporaryDirectory(prefix='rc-bundled-tools-') as temp:
             temp = Path(temp); defaults = temp/'defaults'
-            names = {'culture-history':'culture_history.py', 'delete-experiment':'delete_experiment.py'}
-            for slug, filename in names.items():
+            for slug in sources:
                 folder=defaults/slug; folder.mkdir(parents=True)
                 for old_name in ('handler.py','manifest.json'):
                     content=subprocess.check_output(['git','show',f'{BASELINE}:database_packages/{slug}/{old_name}'],cwd=ROOT)
@@ -70,11 +73,10 @@ def run(packages=STARTER_PACKAGES, compare_workbooks=None):
                         return call('GET','/reports/'+job['id']+'/download')
                     before=finish(call('POST','/reports/culture-history',{'inputs':{'experiment_id':42}}))
                     (evidence/'before.xlsx').write_bytes(before)
-                    for slug,filename in names.items():
+                    for slug, path in sources.items():
                         kind='report' if slug=='culture-history' else 'operation'
-                        source=(packages/slug/filename).read_text('utf-8')
                         draft=call('POST',f'/authoring/{kind}/{slug}/edit',{})
-                        draft=call('POST','/authoring/import',dict(files={filename:source},key=draft['id'],revision=draft['revision']))
+                        draft=call('POST','/authoring/import',dict(files={path.name:path.read_text('utf-8')},key=draft['id'],revision=draft['revision']))
                         prefix='/drafts/'+draft['id']
                         settings={**draft['draft'],'mappings':{'primary':'primary'}}
                         if kind=='operation': settings['operation_source']='operation'
@@ -107,9 +109,9 @@ def run(packages=STARTER_PACKAGES, compare_workbooks=None):
                     assert executed['status']=='succeeded',executed
                     assert call('POST','/operations/execute',dict(token=preview['token'],confirmation='43'))==executed
                     result['checks'].append('Delete Experiment: preview only, typed confirmation, rollback on procedure failure and duplicate execution protection')
-                    for slug, filename in names.items():
+                    for slug, path in sources.items():
                         call('DELETE','/packages/'+slug)
-                        fresh=call('POST','/authoring/import',dict(files={filename:(packages/slug/filename).read_text('utf-8')}))
+                        fresh=call('POST','/authoring/import',dict(files={path.name:path.read_text('utf-8')}))
                         assert fresh['draft']['package_id']==slug
                     result['checks'].append('Both single Python files import through Add tool without a manifest or supporting files')
                     result['passed']=True
@@ -120,7 +122,7 @@ def run(packages=STARTER_PACKAGES, compare_workbooks=None):
         result['passed']=False
         result['failure']=traceback.format_exc()
     result['source_sha256']={str(p.relative_to(packages)):hashlib.sha256(p.read_bytes()).hexdigest()
-                             for p in (packages / 'culture-history/culture_history.py',packages / 'delete-experiment/delete_experiment.py')}
+                             for p in sources.values()}
     (evidence/'results.json').write_text(json.dumps(result,indent=2),encoding='utf-8')
     print(json.dumps(result,indent=2))
     if not result['passed']: raise SystemExit(1)
