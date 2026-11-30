@@ -47,6 +47,20 @@ def isolated_install(candidate, prefix, folder_name):
         yield relocated, target
 
 
+def seed_admin(relocated, username, password):
+    from backend.services.auth import AuthService
+    from backend.services.auth_database import AuthDatabase
+
+    data = relocated / "data"
+    db = AuthDatabase(str(data / "robotcontrol_auth.db"))
+    if not AuthService.bootstrap_admin(db, username, password):
+        raise AssertionError("The disposable account store already has a bootstrap account")
+    config = data / "config"
+    config.mkdir(exist_ok=True)
+    keys = {name: secrets.token_urlsafe(48) for name in ("access", "refresh")}
+    (config / "token-secrets.json").write_text(json.dumps(keys), encoding="utf-8")
+
+
 def check_sql_target(request, token, target):
     failure = "the app's built-in SQL target is not the test target"
     try:

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import mimetypes
-import os
 import smtplib
 import ssl
 import tempfile
@@ -34,13 +33,6 @@ from backend.utils.secret_cipher import decrypt_secret, SecretCipherError
 logger = logging.getLogger(__name__)
 
 GMAIL_MESSAGE_SIZE_LIMIT = 24 * 1024 * 1024  # 24 MB safeguard below ESP limit
-
-
-def _env(name: str, default: Optional[str] = None) -> Optional[str]:
-    value = os.getenv(name)
-    if value is None or not value.strip():
-        return default
-    return value.strip()
 
 
 def _load_notification_settings() -> NotificationSettings:
@@ -280,7 +272,7 @@ class SchedulingNotificationService:
 
     def __init__(self) -> None:
         self.email = EmailNotificationService()
-        self._video_root_dir = self._resolve_video_root()
+        self._video_root_dir = Path(VIDEO_PATH)
         self._hamilton_log_dir = self._resolve_trc_directory()
 
     def manual_recovery_required(
@@ -456,10 +448,6 @@ class SchedulingNotificationService:
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
-
-    def _resolve_video_root(self) -> Path:
-        override = _env("ROBOTCONTROL_VIDEO_ARCHIVE_PATH")
-        return Path(override) if override else Path(VIDEO_PATH)
 
     def _resolve_trc_directory(self) -> Path:
         from backend.services.scheduling.run_log_monitor import hamilton_log_directory

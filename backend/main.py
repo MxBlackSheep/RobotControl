@@ -61,16 +61,12 @@ from backend.api.response_formatter import ResponseFormatter
 EMBEDDED_MODE = is_compiled_mode()
 
 from backend.utils.logging_setup import setup_logging
-
-
-def _env_flag(name: str, default: str = "0") -> bool:
-    value = os.getenv(name, default)
-    return value.lower() in {"1", "true", "yes", "on"}
+from backend.legacy_settings import lab_setting
 
 
 def _env_scheduler_autostart_delay(name: str, default: int) -> Optional[int]:
     """Parse scheduler auto-start delay from environment."""
-    raw = os.getenv(name)
+    raw = lab_setting(name)
     if raw is None:
         return default
     raw = raw.strip()
@@ -88,17 +84,7 @@ def _env_scheduler_autostart_delay(name: str, default: int) -> Optional[int]:
 data_paths = get_path_manager()
 logs_dir = data_paths.logs_path
 
-log_level_name = os.getenv("ROBOTCONTROL_LOG_LEVEL", "INFO").upper()
-log_level = getattr(logging, log_level_name, logging.INFO)
-
-console_level_name = os.getenv("ROBOTCONTROL_CONSOLE_LOG_LEVEL", log_level_name).upper()
-console_level = getattr(logging, console_level_name, log_level)
-
-logging_handlers = setup_logging(
-    logs_dir,
-    log_level=log_level,
-    console_level=console_level,
-)
+logging_handlers = setup_logging(logs_dir)
 
 # Ensure all backend service loggers propagate to root
 backend_loggers = [
@@ -131,11 +117,7 @@ verbosity_overrides = {
 
 for logger_name in backend_loggers:
     target_logger = logging.getLogger(logger_name)
-    if log_level <= logging.DEBUG:
-        target_level = log_level
-    else:
-        target_level = verbosity_overrides.get(logger_name, log_level)
-    target_logger.setLevel(target_level)
+    target_logger.setLevel(verbosity_overrides.get(logger_name, logging.INFO))
     target_logger.propagate = True
 
 _SCHEDULER_AUTOSTART_DELAY_SECONDS: Optional[int] = _env_scheduler_autostart_delay(
@@ -207,12 +189,14 @@ async def lifespan(app: FastAPI):
     from backend.services.scheduling import get_scheduler_engine
     from backend.services.camera import get_camera_service
     from backend.services.auth import token_secrets
+    from backend.services.auth_upgrade import upgrade_auth_settings
 
     scheduler_task = None
     diagnostics = None
     app.state.shutdown_complete.clear()
     try:
         logger.info("Starting RobotControl %s; data folder=%s", __version__, data_paths.base_path)
+        upgrade_auth_settings()
         token_secrets()  # an unreadable key file stops start-up here, not at the first sign-in
         try:
             app.state.log_readers = await asyncio.to_thread(LogReaderManager, app.state.log_reader_cache)
@@ -223,7 +207,7 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             logger.error("Database packages unavailable: %s", exc)
         health_sampler.start()
-        if _env_flag("ROBOTCONTROL_RESOURCE_DIAGNOSTICS"):
+        if getattr(app.state, "resource_diagnostics", False):
             from backend.services.resource_diagnostics import ResourceDiagnostics
             diagnostics = ResourceDiagnostics(Path(logs_dir) / "diagnostics", loop=asyncio.get_running_loop())
             try:
@@ -423,7 +407,9 @@ Examples:
                        help='Host to bind the server to (default: 0.0.0.0)')
     parser.add_argument('--version', action='version', version=f"RobotControl {__version__}")
     
+    parser.add_argument("--resource-diagnostics", action="store_true", help="Record resource diagnostics")
     args = parser.parse_args()
+    app.state.resource_diagnostics = args.resource_diagnostics
 
     server = uvicorn.Server(uvicorn.Config(
         app=app, host=args.host, port=args.port, reload=False,

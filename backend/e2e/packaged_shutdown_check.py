@@ -26,7 +26,8 @@ def run(candidate):
         number=packaged_app.port(8037)
         assert not packaged_app._listeners(number),"Choose a free PACKAGED_E2E_PORT"
         password=secrets.token_urlsafe(24)
-        env={**os.environ,"ROBOTCONTROL_ADMIN_PASSWORD":password,
+        packaged_app.seed_admin(root, "admin", password)
+        env={**os.environ,
              "ROBOTCONTROL_SCHEDULER_AUTOSTART_DELAY_SECONDS":"disabled",
              "ROBOTCONTROL_AUTO_RECORDING_ENABLED":"false"}
         def request(path,body=None,token=None,method=None):

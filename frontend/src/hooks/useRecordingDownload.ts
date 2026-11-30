@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { attemptTokenRefresh } from '@/services/api';
-import { buildApiUrl } from '@/utils/apiBase';
 
 export interface DownloadProgress { filename: string; received: number; total: number | null; retrying: boolean }
 
@@ -24,7 +23,7 @@ const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => 
 /** Streamed with fetch for progress and resume, so an expired sign-in is renewed here once per request. */
 async function request(filename: string, from: number, signal: AbortSignal) {
   // no-store: the resume below is this hook's, not the browser cache's. The sign-in cookie goes with it.
-  const send = () => fetch(buildApiUrl(`/api/camera/recording/${filename}`), {
+  const send = () => fetch(`/api/camera/recording/${filename}`, {
     cache: 'no-store', signal, headers: from > 0 ? { Range: `bytes=${from}-` } : undefined,
   });
   const response = await send();

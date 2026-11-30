@@ -40,7 +40,7 @@ and DELETE in AuthDatabase then refuse the second change in SQL (maker still an 
 Signing keys: a token signed with the old published key is accepted; the key file is missing
 after first start, holds a published text, or is regenerated on restart (signing everyone out);
 an unreadable key file is rewritten instead of stopping start-up; a crash while the first file is
-written leaves a file that stops the next start; the key variables do not win. An empty Bearer
+written leaves a file that stops the next start; legacy keys replace stored keys. An empty Bearer
 header falls back to the cookie (and so skips the request-header rule).
 
 Built-in admin password (public in the repository): a remote sign-in with it (tunnel, spoofed
@@ -63,11 +63,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 FOLDER = Path(tempfile.mkdtemp(prefix='rc-auth-storage-'))
-os.environ['ROBOTCONTROL_AUTH_DB_FILENAME'] = str(FOLDER / 'auth.db')
-# No key variables: the check proves the per-installation key file (in the disposable folder).
-for name in ('ROBOTCONTROL_ACCESS_TOKEN_SECRET', 'ROBOTCONTROL_REFRESH_TOKEN_SECRET'):
-    os.environ.pop(name, None)
-
 from fastapi import Depends, FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -88,10 +83,55 @@ from backend.services.auth import (  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 EVIDENCE = ROOT / 'test-output/auth-storage-verification'
 get_path_manager().config_path = FOLDER / 'config'
+get_path_manager().data_path = FOLDER
 KEY_FILE = FOLDER / 'config' / 'token-secrets.json'
 # The texts that signed every installation's tokens before per-installation keys.
 OLD_PUBLISHED_KEYS = ('RobotControl_Access_Secret_2025', 'RobotControl_Refresh_Secret_2025')
 PAGE = {'X-Requested-With': 'RobotControl'}
+
+
+def upgrade_checks(check):
+    from backend import legacy_settings
+    from backend.api.sqlite_health import service as health
+    from backend.services import auth_upgrade
+    from backend.services.auth_database import AuthDatabase
+
+    for existing in (True, False):
+        root = FOLDER / ('installed' if existing else 'bootstrap')
+        root.mkdir()
+        config = root / 'config'
+        old = root / 'accounts.db'
+        env_file = root / '.env'
+        env_file.write_text(
+            'ROBOTCONTROL_ACCESS_TOKEN_SECRET=file-access\nROBOTCONTROL_REFRESH_TOKEN_SECRET=file-refresh\n'
+            'ROBOTCONTROL_ADMIN_USERNAME=legacy\nROBOTCONTROL_ADMIN_PASSWORD=fixture-password\n'
+            'ROBOTCONTROL_AUTH_DB_FILENAME=accounts.db\n', encoding='utf-8')
+        db = AuthDatabase(str(old))
+        if existing:
+            hashed = auth_module.AuthService.get_password_hash('stored-password')
+            db.ensure_admin('installed', 'installed@localhost', hashed)
+        with patch.object(get_path_manager(), 'data_path', root), \
+                patch.object(get_path_manager(), 'config_path', config), \
+                patch.object(legacy_settings, 'ENV_FILE', env_file), \
+                patch.dict(os.environ, {'ROBOTCONTROL_ACCESS_TOKEN_SECRET': 'process-access'}, clear=True):
+            auth_upgrade.upgrade_auth_settings()
+            with patch.object(auth_upgrade, 'legacy_values', side_effect=AssertionError('re-read after upgrade')):
+                auth_upgrade.upgrade_auth_settings()
+            with patch.object(auth_module, 'get_auth_database', return_value=AuthDatabase()):
+                service = auth_module.AuthService()
+            rows = service.db.list_users()
+            check('account store and health use the copied database', old.is_file()
+                  and service.db.db_path == health('authentication').path == root / 'robotcontrol_auth.db')
+            if existing:
+                check('keeps only the installed administrator and its hash', len(rows) == 1
+                      and rows[0]['username'] == 'installed' and rows[0]['password_hash'] == hashed)
+            else:
+                check('imports bootstrap identity into empty store once', len(rows) == 1
+                      and rows[0]['username'] == 'legacy'
+                      and service.verify_password('fixture-password', rows[0]['password_hash']))
+            with patch.object(auth_module, '_token_secrets', None):
+                check('imports the effective process and file signing pair once',
+                      auth_module.token_secrets() == ('process-access', 'file-refresh'))
 
 
 def run():
@@ -100,6 +140,7 @@ def run():
     def check(name, ok, detail=None):
         checks.append({'check': name, 'passed': bool(ok), 'detail': detail})
 
+    upgrade_checks(check)
     from backend.main import global_exception_handler, require_request_header
     app = FastAPI()
     app.add_exception_handler(Exception, global_exception_handler)
@@ -132,7 +173,7 @@ def run():
             access, refresh = tokens['access_token'], tokens['refresh_token']
             bearer = {'Authorization': f'Bearer {access}'}
 
-            lock = sqlite3.connect(os.environ['ROBOTCONTROL_AUTH_DB_FILENAME'])
+            lock = sqlite3.connect(service.db.db_path)
             lock.execute('BEGIN EXCLUSIVE')
             me = client.get('/api/auth/me', headers=bearer)
             probe = client.get('/protected', headers=bearer)
@@ -189,12 +230,11 @@ def run():
             check('an unreadable key file stops start-up and is not rewritten',
                   stopped and KEY_FILE.read_text(encoding='utf-8') == '{', KEY_FILE.read_text(encoding='utf-8'))
             KEY_FILE.write_text(json.dumps(stored), encoding='utf-8')
-            os.environ['ROBOTCONTROL_ACCESS_TOKEN_SECRET'] = 'a' * 64
-            os.environ['ROBOTCONTROL_REFRESH_TOKEN_SECRET'] = 'b' * 64
-            auth_module._token_secrets = None
-            check('both key variables win over the file', auth_module.token_secrets() == ('a' * 64, 'b' * 64))
-            for name in ('ROBOTCONTROL_ACCESS_TOKEN_SECRET', 'ROBOTCONTROL_REFRESH_TOKEN_SECRET'):
-                os.environ.pop(name)
+            with patch.dict(os.environ, {'ROBOTCONTROL_ACCESS_TOKEN_SECRET': 'a' * 64,
+                                         'ROBOTCONTROL_REFRESH_TOKEN_SECRET': 'b' * 64}):
+                auth_module._token_secrets = None
+                check('stored keys win over later overrides',
+                      auth_module.token_secrets() == (stored['access'], stored['refresh']))
             # A crash while the first key file is written leaves no file, so the next start creates one.
             crash_folder = FOLDER / 'crash-config'
             get_path_manager().config_path = crash_folder
@@ -452,7 +492,7 @@ def run():
             other = client.post('/api/auth/login', json=wrong, headers={'cf-connecting-ip': '198.51.100.4'})
             check('the account stays throttled from another remote address', other.status_code == 429, [other.status_code])
             auth_api.login_throttle._failures.clear()
-            outage_lock = sqlite3.connect(os.environ['ROBOTCONTROL_AUTH_DB_FILENAME'])
+            outage_lock = sqlite3.connect(service.db.db_path)
             outage_lock.execute('BEGIN EXCLUSIVE')
             outage = [client.post('/api/auth/login', json=wrong, headers=remote).status_code for _ in range(6)]
             outage_lock.rollback()

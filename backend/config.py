@@ -4,14 +4,10 @@ Simplified Configuration Management for RobotControl Backend
 
 import json
 import logging
-import os
 from pathlib import Path
 
-from dotenv import load_dotenv
-
+from backend.legacy_settings import lab_setting
 from backend.utils.data_paths import get_path_manager
-
-load_dotenv(Path(__file__).with_name(".env"))
 
 
 def _built_in_target(folder: Path) -> dict:
@@ -43,7 +39,7 @@ class Settings:
     
     # Backup folder, relative to the app root unless absolute. SQL Server writes
     # the .bak to this same path, so it must be reachable under this name by both.
-    LOCAL_BACKUP_PATH: str = os.getenv("LOCAL_BACKUP_PATH", "data/backups")
+    LOCAL_BACKUP_PATH: str = lab_setting("LOCAL_BACKUP_PATH", "data/backups")
     
     _path_manager = get_path_manager()
     DB_CONFIG_PRIMARY = {
@@ -85,7 +81,7 @@ CAMERA_CONFIG = {
 
 # Automatic recording configuration
 AUTO_RECORDING_CONFIG = {
-    "enabled": os.getenv("ROBOTCONTROL_AUTO_RECORDING_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"},
+    "enabled": lab_setting("ROBOTCONTROL_AUTO_RECORDING_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"},
     "startup_delay_seconds": 20,            # Delay before starting recording
     "primary_camera_id": 0,                 # Default camera to use for automatic recording
     "rolling_clips_limit": 120,             # Maximum rolling clips to maintain
@@ -98,22 +94,22 @@ AUTO_RECORDING_CONFIG = {
 LIVE_STREAMING_CONFIG = {
     "max_concurrent_sessions": 10,             # Maximum concurrent streaming sessions
     "session_timeout_seconds": 60,             # Session timeout after inactivity
-    "cpu_soft_limit_percent": int(os.getenv("STREAMING_CPU_SOFT_LIMIT", "75")),  # CPU% to start degrading streams
-    "cpu_hard_limit_percent": int(os.getenv("STREAMING_CPU_HARD_LIMIT", "90")),  # CPU% to stop streaming sessions
+    "cpu_soft_limit_percent": 75,  # CPU% to start degrading streams
+    "cpu_hard_limit_percent": 90,  # CPU% to stop streaming sessions
     # Temporal denoise before encoding (ffmpeg filter on the encoder's thread budget): each pixel is
     # averaged over up to 5 frames, stopping at the first frame where it changes more than the
     # thresholds, so moving parts keep their edges. Sensor noise no longer uses up the bits, so
     # 400 kbit/s keeps more detail than 600 did and stays near 400 in noisy scenes. It holds back
     # 3 frames (200 ms at 15 fps). "" turns it off (docs/plans/live-view-denoise.md).
     "denoise_filter": "atadenoise=0a=0.16:0b=0.32:1a=0.16:1b=0.32:2a=0.16:2b=0.32:s=5:a=s",
-    # Seconds between keyframes (GOP = int(fps × this) frames). A viewer who joins, resumes or is
+    # Seconds between keyframes (GOP = int(fps Ã— this) frames). A viewer who joins, resumes or is
     # skipped for lag waits for the next keyframe, so this bounds that wait; each keyframe is about
     # five delta frames of data, which a thin link takes longer to carry (docs/plans/live-view-keyframes.md).
     "keyframe_seconds": 1,
-    # One H.264 stream (640×480, keyframe every keyframe_seconds) shared by every viewer. Level 0 is normal; the CPU
+    # One H.264 stream (640Ã—480, keyframe every keyframe_seconds) shared by every viewer. Level 0 is normal; the CPU
     # guard steps down one level at a time under load and back up when calm. Each rate divides the
     # camera's 30 fps (CAMERA_CONFIG capture_fps; also 15) so frames stay evenly spaced. "denoise"
-    # applies denoise_filter; the degraded levels go without, as 3 held frames there are 400–600 ms.
+    # applies denoise_filter; the degraded levels go without, as 3 held frames there are 400â€“600 ms.
     "encoder_levels": [
         {"fps": 15, "bitrate_kbps": 400, "denoise": True},
         {"fps": 7.5, "bitrate_kbps": 300},

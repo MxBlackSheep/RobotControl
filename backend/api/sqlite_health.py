@@ -1,5 +1,4 @@
 """Local administrator review and repair of application SQLite storage."""
-import os
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -7,6 +6,7 @@ from pydantic import BaseModel, StrictBool
 
 from backend.api.dependencies import ConnectionContext, require_local_access
 from backend.api.scheduling import SafetyRoute
+from backend.services.auth_database import auth_database_path
 from backend.services.auth import get_current_user
 from backend.services.sqlite_health import SQLiteHealthService
 from backend.services.sqlite_safety import SafetyConflict
@@ -18,12 +18,12 @@ DatabaseKind = Literal['scheduling', 'authentication']
 
 
 def service(database):
-    name = 'robotcontrol_scheduling.db' if database == 'scheduling' else os.getenv('ROBOTCONTROL_AUTH_DB_FILENAME', 'robotcontrol_auth.db')
+    path = get_data_path() / 'robotcontrol_scheduling.db' if database == 'scheduling' else auth_database_path()
     storage_error = None
     if database == 'scheduling':
         from backend.services.scheduling import get_scheduling_database_manager
         storage_error = get_scheduling_database_manager().sqlite_db._upgrade_error
-    return SQLiteHealthService(get_data_path() / name, database, get_backups_path() / 'sqlite-safety', storage_error)
+    return SQLiteHealthService(path, database, get_backups_path() / 'sqlite-safety', storage_error)
 
 
 def administrator(user=Depends(get_current_user)):
