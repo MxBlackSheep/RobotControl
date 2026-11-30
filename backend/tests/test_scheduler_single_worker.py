@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import threading
 from types import SimpleNamespace
 import time
@@ -9,6 +10,10 @@ import pytest
 
 from backend.models import JobExecution, ManualRecoveryState, ScheduledExperiment, TimeoutConfig
 from backend.services.scheduling import scheduler_engine
+from backend.services.scheduling.database_manager import SchedulingDatabaseManager
+from backend.services.scheduling.run_log_monitor import RunLogMonitor
+from backend.services.scheduling.sqlite_database import SQLiteSchedulingDatabase
+from backend.tests.test_hxrun_maintenance_executor import StubPreExecutionPipeline
 from backend.services.scheduling.scheduler_engine import SchedulerConfig, SchedulerEngine
 import backend.services.scheduling.experiment_executor as executor_module
 
@@ -116,8 +121,6 @@ class FakeExecutor:
         try:
             time.sleep(0.05)
             FakeExecutor.call_order.append(experiment.schedule_id)
-            if timeout_context and timeout_context.get("terminate_schedule"):
-                execution.hamilton_command = f'HxRun.exe "{timeout_context["cleanup_experiment_path"]}" -t'
             return True
         finally:
             with self.lock:
@@ -247,19 +250,15 @@ def test_busy_hamilton_keeps_job_queued_until_available(monkeypatch, simulation_
     assert schedule.schedule_id not in engine._running_jobs
 
 
-def _timeout_cleanup_job(monkeypatch):
-    FakeExecutor.call_order = []
-    monkeypatch.setattr(scheduler_engine, "get_scheduling_database_manager", lambda: StubDBManager())
-    monkeypatch.setattr(scheduler_engine, "get_hamilton_process_monitor", lambda: StubMonitor())
-    monkeypatch.setattr(
-        scheduler_engine,
-        "get_hxrun_maintenance_service",
-        lambda: StubHxRunMaintenanceService(),
-    )
-    monkeypatch.setattr(executor_module, "ExperimentExecutor", FakeExecutor)
-
-    engine = SchedulerEngine(SchedulerConfig(enable_notifications=False, startup_delay_seconds=0, check_interval_seconds=1))
-    engine.db_manager.schedules = engine._active_schedules
+@pytest.fixture
+def timeout_cleanup_job(monkeypatch, tmp_path):
+    manager = SchedulingDatabaseManager.__new__(SchedulingDatabaseManager)
+    manager.sqlite_db = SQLiteSchedulingDatabase(str(tmp_path / "scheduling.db"))
+    manager.main_db_service = None
+    monkeypatch.setattr(scheduler_engine, "get_scheduling_database_manager", lambda: manager)
+    monkeypatch.setattr(scheduler_engine, "get_hamilton_process_monitor", StubMonitor)
+    monkeypatch.setattr(scheduler_engine, "get_hxrun_maintenance_service", StubHxRunMaintenanceService)
+    engine = SchedulerEngine(SchedulerConfig(enable_notifications=False))
     now = datetime.now()
     schedule = ScheduledExperiment(
         schedule_id="sched-timeout",
@@ -273,57 +272,92 @@ def _timeout_cleanup_job(monkeypatch):
             timeout_minutes=5,
             action="run_cleanup_and_terminate",
             cleanup_experiment_name="CleanupMethod",
-            cleanup_experiment_path=r"C:\\Hamilton\\Methods\\cleanup.med",
+            cleanup_experiment_path=str(tmp_path / "cleanup.med"),
         ),
     )
     execution = JobExecution(
         execution_id="exec-timeout",
         schedule_id=schedule.schedule_id,
-        status="pending",
+        status="running",
         start_time=now,
     )
 
-    engine._active_schedules[schedule.schedule_id] = schedule
+    assert manager.sqlite_db.create_schedule(schedule)
+    assert manager.store_job_execution(execution)
     return engine, schedule, execution
 
 
-def test_timeout_cleanup_action_disables_schedule(monkeypatch, simulation_config):
-    engine, schedule, execution = _timeout_cleanup_job(monkeypatch)
+def _assert_next_interval(saved, before):
+    interval = timedelta(hours=saved.interval_hours)
+    assert (before + interval).replace(second=0, microsecond=0) <= saved.start_time <= datetime.now() + interval
+
+
+@pytest.mark.parametrize("outcome", ["missing_method", "popen_error", "nonzero_exit"])
+def test_timeout_cleanup_launch(monkeypatch, simulation_config, timeout_cleanup_job, tmp_path, outcome):
+    engine, schedule, execution = timeout_cleanup_job
+    monkeypatch.setattr(executor_module, "get_scheduling_database_manager", lambda: engine.db_manager)
+    monkeypatch.setattr(executor_module, "PreExecutionPipeline", StubPreExecutionPipeline)
+    monkeypatch.setattr(engine, "launch_guard", lambda *args: nullcontext())
+    monitor = Mock()
+    monitor.snapshot.return_value = None
+    monkeypatch.setattr(engine, "run_log_monitor", monitor)
+    cleanup = tmp_path / "cleanup.med"
+    process = Mock(pid=123, returncode=7)
+    process.communicate.return_value = ("", "")
+    popen = Mock(return_value=process)
+    if outcome != "missing_method":
+        cleanup.touch()
+    if outcome == "popen_error":
+        popen.side_effect = OSError("launch failed")
+    monkeypatch.setattr(executor_module.subprocess, "Popen", popen)
+
+    before = datetime.now()
     engine._execute_job(schedule, execution)
 
-    assert schedule.is_active is False
+    assert execution.status == "failed"
+    if outcome == "missing_method":
+        popen.assert_not_called()
+        assert execution.error_message == f"Method file not found: {cleanup}"
+    else:
+        popen.assert_called_once()
+        assert popen.call_args.args[0] == [simulation_config.hxrun_path, str(cleanup), "-t"]
+        if outcome == "popen_error":
+            assert "launch failed" in execution.error_message
+        else:
+            process.communicate.assert_called_once_with()
+            assert "return code 7" in execution.error_message
+
+    saved = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
+    if outcome == "nonzero_exit":
+        assert saved.is_active is False
+    else:
+        assert saved.is_active is True
+        _assert_next_interval(saved, before)
 
 
-def test_refused_timeout_cleanup_advances_schedule(monkeypatch, simulation_config):
-    engine, schedule, execution = _timeout_cleanup_job(monkeypatch)
-
-    refuse = Mock(return_value=False)
-    monkeypatch.setattr(FakeExecutor, "execute_experiment", refuse)
-    interval = timedelta(hours=schedule.interval_hours)
-    earliest = (datetime.now() + interval).replace(second=0, microsecond=0)
-    engine._execute_job(schedule, execution)
-
-    refuse.assert_called_once()
-    assert refuse.call_args.kwargs["timeout_context"]["terminate_schedule"]
-    assert schedule.is_active is True
-    assert earliest <= schedule.start_time <= datetime.now() + interval
-
-
-@pytest.mark.parametrize("stored_status", ["running", "failed"])
-def test_recovery_keeps_schedule_active_after_refused_cleanup(monkeypatch, simulation_config, stored_status):
-    engine, schedule, execution = _timeout_cleanup_job(monkeypatch)
-    monitor = engine.run_log_monitor
-    store = Mock()
-    store.execution.return_value = Mock(status=stored_status) if stored_status == "running" else execution
-    monkeypatch.setattr(monitor, "_store", store)
+@pytest.mark.parametrize("launched", [False, True])
+def test_recovery_after_timeout_cleanup(timeout_cleanup_job, tmp_path, launched):
+    engine, schedule, execution = timeout_cleanup_job
     reader = Mock()
     reader.boundary.return_value = (None, "")
-    monkeypatch.setattr(monitor, "_reader", reader)
-
+    monitor = RunLogMonitor(engine.db_manager, reader=reader, directory=tmp_path)
     monitor.prepare(schedule, execution, schedule.timeout_config.cleanup_experiment_path, True)
+    if launched:
+        monitor.launched(execution.execution_id, 123)
     execution.status = "failed"
+    execution.end_time = datetime.now()
     monitor.process_finished(execution)
-    engine._evaluate_active_executions(datetime.now())
 
-    assert schedule.is_active is True
-    assert schedule.start_time > datetime.now()
+    engine.run_log_monitor = RunLogMonitor(engine.db_manager, reader=reader, directory=tmp_path)
+    observation, = engine.run_log_monitor.restore()
+    assert observation.launched is launched
+    before = datetime.now()
+    engine._evaluate_active_executions(before)
+
+    assert engine.run_log_monitor.store.execution(execution.execution_id).status == "failed"
+    saved = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
+    assert saved.is_active is (not launched)
+    if launched:
+        assert saved.start_time == schedule.start_time
+    else:
+        _assert_next_interval(saved, before)
