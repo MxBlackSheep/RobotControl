@@ -110,6 +110,12 @@ def resolve_timeout_context(experiment: ScheduledExperiment, current_time: datet
     }
 
 
+def record_cleanup_refusal(timeout_context, exc):
+    if timeout_context.get("terminate_schedule"):
+        reason = str(exc) or "Launch check failed"
+        timeout_context["cleanup_refusal"] = f"Late start, Cleanup could not start: {reason}"
+
+
 class ExperimentExecutor:
     """Service for executing scheduled experiments"""
     
@@ -188,8 +194,7 @@ class ExperimentExecutor:
                 else:
                     self.pre_execution.require_ready(experiment)
             except Exception as exc:
-                if effective_timeout_context.get("terminate_schedule"):
-                    effective_timeout_context["cleanup_refusal"] = str(exc)
+                record_cleanup_refusal(effective_timeout_context, exc)
                 logger.exception('Lab preparation failed for %s', experiment.schedule_id)
                 execution.error_message = str(exc)
                 return False

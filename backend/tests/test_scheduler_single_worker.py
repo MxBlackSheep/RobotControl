@@ -391,7 +391,7 @@ def refused_cleanup(timeout_cleanup_job, simulation_config, monkeypatch, tmp_pat
 
 
 @pytest.mark.parametrize("check", ["initial", "preparation", "final"])
-def test_refused_cleanup_survives_restart(refused_cleanup, monkeypatch, check):
+def test_refused_cleanup_stays_off_until_reenabled(refused_cleanup, monkeypatch, check):
     engine, schedule, execution, transport, popen = refused_cleanup
     reason = "Simulation Mode changed before launch"
     if check == "preparation":
@@ -410,6 +410,10 @@ def test_refused_cleanup_survives_restart(refused_cleanup, monkeypatch, check):
     alert = transport.schedule_alert.call_args.kwargs
     assert [c.contact_id for c in alert["contacts"]] == schedule.notification_contacts
     assert alert["context"]["error_message"] == message
+    saved.is_active = True
+    assert engine.update_schedule(saved)
+    for row in [engine.get_schedule(saved.schedule_id), db.get_schedule_by_id(saved.schedule_id)]:
+        assert row.is_active and row.to_dict()["inactive_reason"] is None
 
 
 def test_other_due_schedule_dispatches_after_cleanup_refusal(refused_cleanup, monkeypatch, tmp_path):
@@ -432,18 +436,6 @@ def test_other_due_schedule_dispatches_after_cleanup_refusal(refused_cleanup, mo
     engine._execute_job(ready, occurrence)
     popen.assert_called_once()
     assert popen.call_args.args[0][1] == other.experiment_path
-
-
-def test_reenable_clears_cleanup_refusal(refused_cleanup, monkeypatch):
-    engine, schedule, execution, _, _ = refused_cleanup
-    monkeypatch.setattr(engine, "_simulation_block_reason", lambda _: "Simulation Mode changed")
-    engine._execute_job(schedule, execution)
-    saved = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
-    assert saved.to_dict()["inactive_reason"]
-    saved.is_active = True
-    assert engine.update_schedule(saved)
-    for row in [engine.get_schedule(saved.schedule_id), engine.db_manager.get_schedule_by_id(saved.schedule_id)]:
-        assert row.is_active and row.to_dict()["inactive_reason"] is None
 
 
 @pytest.mark.parametrize("after_commit", [False, True])

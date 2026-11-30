@@ -983,16 +983,15 @@ class SchedulerEngine:
         pyhsl = execution.pyhsl is not None or experiment.runner == 'pyhsl'
         timeout_context = {}
 
-        @contextmanager
         def checked_launch(schedule, job):
-            with ExitStack() as stack:
-                try:
-                    stack.enter_context(self.launch_guard(schedule, job))
-                except Exception as exc:
-                    if timeout_context.get("terminate_schedule"):
-                        timeout_context["cleanup_refusal"] = str(exc)
-                    raise
-                yield
+            # Only guard entry can refuse launch. The caller holds the guard through Popen.
+            stack = ExitStack()
+            try:
+                stack.enter_context(self.launch_guard(schedule, job))
+            except Exception as exc:
+                record_cleanup_refusal(timeout_context, exc)
+                raise
+            return stack
 
         with self._jobs_lock:
             self._owned_execution_ids.add(execution.execution_id)
@@ -1000,7 +999,7 @@ class SchedulerEngine:
             if pyhsl:
                 self.pyhsl_runner.execute(experiment, execution)
             else:
-                from backend.services.scheduling.experiment_executor import ExperimentExecutor, resolve_timeout_context
+                from backend.services.scheduling.experiment_executor import ExperimentExecutor, record_cleanup_refusal, resolve_timeout_context
                 executor = ExperimentExecutor(self.run_log_monitor, checked_launch)
                 timeout_context = resolve_timeout_context(experiment, datetime.now())
                 execution.status = 'running'
@@ -1020,8 +1019,6 @@ class SchedulerEngine:
                 execution.end_time = datetime.now()
                 try:
                     cleanup_refusal = timeout_context.get("cleanup_refusal")
-                    if cleanup_refusal is not None:
-                        cleanup_refusal = f"Late start, Cleanup could not start: {cleanup_refusal or 'Launch check failed'}"
                     self.run_log_monitor.process_finished(execution, schedule=experiment, cleanup_refusal=cleanup_refusal)
                     cleanup_started = bool(timeout_context.get('terminate_schedule') and execution.hamilton_command)
                     self._finalize_execution(experiment, execution, cleanup_started, cleanup_refusal)
