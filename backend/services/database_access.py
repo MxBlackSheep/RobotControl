@@ -202,7 +202,7 @@ class DatabaseAccess:
         with administrator_connection(request, request.authority) as conn:
             try:
                 row = conn.execute("""
-                    SELECT TOP (1) name, is_disabled, LOGINPROPERTY(name, 'IsLocked'),
+                    SELECT TOP (1) name, is_disabled, CAST(LOGINPROPERTY(name, 'IsLocked') AS int),
                         CASE WHEN name = ? THEN 1 ELSE 0 END AS name_matches
                     FROM sys.server_principals WHERE name = ? OR name COLLATE Latin1_General_100_CI_AS = ?
                     ORDER BY name_matches DESC, name
