@@ -8,7 +8,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from backend.models import JobExecution, ManualRecoveryState, ScheduledExperiment, TimeoutConfig
+from backend.models import JobExecution, ManualRecoveryState, NotificationContact, ScheduledExperiment, TimeoutConfig
+from backend.services.notifications import ScheduleAlertResult
 from backend.services.scheduling import scheduler_engine
 from backend.services.scheduling.database_manager import SchedulingDatabaseManager
 from backend.services.scheduling.run_log_monitor import RunLogMonitor
@@ -361,3 +362,104 @@ def test_recovery_after_timeout_cleanup(timeout_cleanup_job, tmp_path, launched)
         assert saved.start_time == schedule.start_time
     else:
         _assert_next_interval(saved, before)
+
+
+@pytest.fixture
+def refused_cleanup(timeout_cleanup_job, simulation_config, monkeypatch, tmp_path):
+    engine, schedule, execution = timeout_cleanup_job
+    manager = engine.db_manager
+    contact = NotificationContact("lab", "Lab", "lab@example.org")
+    assert manager.create_notification_contact(contact)
+    schedule.notification_contacts = [contact.contact_id]
+    assert engine.update_schedule(schedule)
+    engine.refresh_notification_contacts()
+    transport = Mock()
+    transport.schedule_alert.return_value = ScheduleAlertResult(True, "Failed", "", [contact.email_address])
+    engine.config.enable_notifications = True
+    engine._notification_service = transport
+    reader = Mock()
+    reader.boundary.return_value = (None, "")
+    engine.run_log_monitor = RunLogMonitor(manager, reader=reader, directory=tmp_path)
+    monkeypatch.setattr(executor_module, "get_scheduling_database_manager", lambda: manager)
+    monkeypatch.setattr(executor_module, "PreExecutionPipeline", StubPreExecutionPipeline)
+    process = Mock(pid=123, returncode=7)
+    process.communicate.return_value = ("", "")
+    popen = Mock(return_value=process)
+    monkeypatch.setattr(executor_module.subprocess, "Popen", popen)
+    (tmp_path / "cleanup.med").touch()
+    return engine, schedule, execution, transport, popen
+
+
+@pytest.mark.parametrize("check", ["initial", "preparation", "final"])
+def test_refused_cleanup_survives_restart(refused_cleanup, monkeypatch, check):
+    engine, schedule, execution, transport, popen = refused_cleanup
+    reason = "Simulation Mode changed before launch"
+    if check == "preparation":
+        reason = "The saved database preparation step needs review"
+        monkeypatch.setattr(StubPreExecutionPipeline, "require_ready", Mock(side_effect=ValueError(reason)))
+    checks = [reason] if check == "initial" else [None, reason]
+    monkeypatch.setattr(engine, "_simulation_block_reason", Mock(side_effect=checks))
+    engine._execute_job(schedule, execution)
+    popen.assert_not_called()
+    db = SQLiteSchedulingDatabase(str(engine.db_manager.sqlite_db.db_path))
+    saved = db.get_schedule_by_id(schedule.schedule_id)
+    assert not saved.is_active
+    message = saved.to_dict()["inactive_reason"]
+    assert "late start, cleanup could not start" in message.lower() and reason in message
+    transport.schedule_alert.assert_called_once()
+    alert = transport.schedule_alert.call_args.kwargs
+    assert [c.contact_id for c in alert["contacts"]] == schedule.notification_contacts
+    assert alert["context"]["error_message"] == message
+
+
+def test_other_due_schedule_dispatches_after_cleanup_refusal(refused_cleanup, monkeypatch, tmp_path):
+    engine, schedule, execution, _, popen = refused_cleanup
+    # A refusal can include an abort description without indicating a robot abort.
+    monkeypatch.setattr(engine, "_simulation_block_reason", lambda row:
+                        "Manual abort review" if row.schedule_id == schedule.schedule_id else None)
+    engine._execute_job(schedule, execution)
+    state = engine.db_manager.get_manual_recovery_state()
+    assert not state.active and not state.resume_required
+    other = ScheduledExperiment("other", "Other", str(tmp_path / "other.med"), "once", start_time=datetime.now())
+    (tmp_path / "other.med").touch()
+    assert engine.db_manager.sqlite_db.create_schedule(other)
+    engine._active_schedules[other.schedule_id] = other
+    engine._running = True
+    engine._process_due_job(other, datetime.now())
+    queued, occurrence = engine._job_queue.get_nowait()
+    assert engine._resolve_dispatch_block_reason(queued) is None
+    ready = engine._wait_until_dispatch_ready(queued.schedule_id, occurrence)
+    engine._execute_job(ready, occurrence)
+    popen.assert_called_once()
+    assert popen.call_args.args[0][1] == other.experiment_path
+
+
+def test_reenable_clears_cleanup_refusal(refused_cleanup, monkeypatch):
+    engine, schedule, execution, _, _ = refused_cleanup
+    monkeypatch.setattr(engine, "_simulation_block_reason", lambda _: "Simulation Mode changed")
+    engine._execute_job(schedule, execution)
+    saved = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
+    assert saved.to_dict()["inactive_reason"]
+    saved.is_active = True
+    assert engine.update_schedule(saved)
+    for row in [engine.get_schedule(saved.schedule_id), engine.db_manager.get_schedule_by_id(saved.schedule_id)]:
+        assert row.is_active and row.to_dict()["inactive_reason"] is None
+
+
+@pytest.mark.parametrize("after_commit", [False, True])
+def test_restart_finishes_refused_cleanup(refused_cleanup, monkeypatch, tmp_path, after_commit):
+    engine, schedule, execution, transport, popen = refused_cleanup
+    reason = "Simulation Mode changed"
+    monkeypatch.setattr(engine, "_simulation_block_reason", Mock(side_effect=[None, reason]))
+    stage = "_notify_execution_event" if after_commit else "_finalize_execution"
+    with monkeypatch.context() as crash:
+        crash.setattr(engine, stage, Mock(side_effect=RuntimeError("interrupted")))
+        engine._execute_job(schedule, execution)
+    engine.run_log_monitor = RunLogMonitor(engine.db_manager, reader=Mock(), directory=tmp_path)
+    engine.run_log_monitor.restore()
+    engine._evaluate_active_executions(datetime.now())
+    engine._evaluate_active_executions(datetime.now())
+    saved = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
+    assert not saved.is_active and reason in saved.inactive_reason
+    popen.assert_not_called()
+    transport.schedule_alert.assert_called_once()

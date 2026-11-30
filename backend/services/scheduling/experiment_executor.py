@@ -188,6 +188,8 @@ class ExperimentExecutor:
                 else:
                     self.pre_execution.require_ready(experiment)
             except Exception as exc:
+                if effective_timeout_context.get("terminate_schedule"):
+                    effective_timeout_context["cleanup_refusal"] = str(exc)
                 logger.exception('Lab preparation failed for %s', experiment.schedule_id)
                 execution.error_message = str(exc)
                 return False
