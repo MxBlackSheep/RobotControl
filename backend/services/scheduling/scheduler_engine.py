@@ -1034,8 +1034,12 @@ class SchedulerEngine:
             schedule = self.db_manager.get_schedule_by_id(experiment.schedule_id) or experiment
             # On restart, experiment may already contain the edited runner.
             picked_runner = "pyhsl" if execution.pyhsl is not None else "venus"
-            launched = execution.pyhsl.get("run_id") if execution.pyhsl is not None else execution.hamilton_command
-            changed_before_launch = not launched and getattr(schedule, "runner", None) != picked_runner
+            launched = execution.hamilton_command or (execution.pyhsl or {}).get("run_id")
+            changed_before_launch = (getattr(schedule, "runner", None) != picked_runner
+                                     and not terminate_schedule and not launched)
+            if changed_before_launch:
+                observation = self.run_log_monitor.snapshot(execution.execution_id)
+                changed_before_launch = not (observation and (observation.launched or observation.process_id))
             if not isinstance(schedule, ScheduleReview) and not changed_before_launch:
                 if cleanup_refusal:
                     schedule.is_active = False
@@ -1109,7 +1113,7 @@ class SchedulerEngine:
     def _notify_execution_failure(self, experiment, execution, reason, *, retry_pending=False):
         context = {"error_message": reason or "Unknown error"}
         context["schedule_active"] = experiment.is_active
-        if experiment.is_active and experiment.start_time:
+        if experiment.is_active and not isinstance(experiment, ScheduleReview) and experiment.start_time:
             context["next_run_time"] = experiment.start_time.isoformat()
         self._notify_execution_event(experiment, execution, "execution_failed", context, retry_pending=retry_pending)
 

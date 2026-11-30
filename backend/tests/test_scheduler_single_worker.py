@@ -535,6 +535,58 @@ def test_runner_edit_after_venus_launch(refused_cleanup, tmp_path, cleanup):
     assert not saved.is_active
 
 
+@pytest.mark.parametrize("cleanup", [False, True], ids=["one_off", "late_cleanup"])
+def test_restart_after_venus_launch_and_runner_edit(refused_cleanup, tmp_path, cleanup):
+    engine, schedule, execution, _, _ = refused_cleanup
+    if not cleanup:
+        schedule.schedule_type = "once"
+        schedule.interval_hours = None
+        schedule.timeout_config = TimeoutConfig()
+        assert engine.update_schedule(schedule)
+    method = schedule.timeout_config.cleanup_experiment_path if cleanup else schedule.experiment_path
+    monitor = engine.run_log_monitor
+    monitor.prepare(schedule, execution, method, terminate_schedule=cleanup)
+    monitor.launched(execution.execution_id, 123)
+    assert not monitor.store.execution(execution.execution_id).hamilton_command
+
+    schedule.runner = "pyhsl"
+    schedule.timeout_config = TimeoutConfig()
+    assert engine.update_schedule(schedule)
+    monitor.reader.find.return_value = {
+        "guid": "fixture", "state": "Complete", "end_time": datetime.now().isoformat(),
+    }
+    engine.run_log_monitor = RunLogMonitor(engine.db_manager, reader=monitor.reader, directory=tmp_path)
+    engine.run_log_monitor.restore()
+    engine._evaluate_active_executions(datetime.now())
+
+    assert monitor.store.execution(execution.execution_id).status == "completed"
+    saved = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
+    assert saved.runner == "pyhsl" and not saved.is_active
+    assert saved.schedule_id not in {s.schedule_id for s in engine.db_manager.get_active_schedules()}
+    assert not monitor.store.restore()
+
+
+def test_failed_venus_observation_finishes_with_invalid_start_time(refused_cleanup):
+    engine, schedule, execution, transport, _ = refused_cleanup
+    monitor = engine.run_log_monitor
+    monitor.prepare(schedule, execution, schedule.experiment_path)
+    monitor.launched(execution.execution_id, 123)
+    execution.status = "failed"
+    execution.error_message = "Process exited with return code 7"
+    execution.end_time = datetime.now()
+    monitor.process_finished(execution)
+    with engine.db_manager.sqlite_db._get_connection() as conn:
+        conn.execute("UPDATE ScheduledExperiments SET start_time = 'invalid' WHERE schedule_id = ?",
+                     (schedule.schedule_id,))
+        conn.commit()
+
+    engine._evaluate_active_executions(datetime.now())
+    assert monitor.store.execution(execution.execution_id).status == "failed"
+    assert not monitor.store.restore()
+    transport.schedule_alert.assert_called_once()
+    assert "next_run_time" not in transport.schedule_alert.call_args.kwargs["context"]
+
+
 def assert_runner_edit_refusal(refused_cleanup, runner, saved_start, message):
     engine, schedule, execution, transport, _ = refused_cleanup
     saved = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
