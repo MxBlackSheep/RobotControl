@@ -127,7 +127,7 @@ def check(root, case, first=None):
             stack.enter_context(patch.object(psutil.Process, 'name', side_effect=psutil.AccessDenied()))
             if case in ('visibility', 'visibility_timeout'):
                 if case == 'visibility_timeout':
-                    stack.enter_context(patch.object(venus_start_lock, 'VISIBILITY_TIMEOUT_SECONDS', .35))
+                    stack.enter_context(patch.object(venus_start_lock, 'VISIBILITY_TIMEOUT_SECONDS', .35, create=True))
                     warning = stack.enter_context(patch.object(venus_start_lock.logger, 'warning'))
                 snapshot = venus_start_lock._kernel32.CreateToolhelp32Snapshot
                 def delayed_snapshot(flags, pid):

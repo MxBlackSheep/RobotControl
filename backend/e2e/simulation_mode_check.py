@@ -361,7 +361,9 @@ def run():
                 return original_read(path)
             values = []
             with patch.object(Path, 'read_bytes', slow_read):
-                thread = threading.Thread(target=lambda: values.append(engine._wait_until_dispatch_ready(real.schedule_id, Mock())))
+                start_lock = Mock()
+                start_lock.acquire.return_value = None
+                thread = threading.Thread(target=lambda: values.append(engine._wait_until_dispatch_ready(real.schedule_id, start_lock)))
                 thread.start()
                 try:
                     assert entered.wait(3)

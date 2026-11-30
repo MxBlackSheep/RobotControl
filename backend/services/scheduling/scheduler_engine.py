@@ -108,7 +108,6 @@ class SchedulerEngine:
         self.pyhsl_runner = PyHslRunner(self)
         self._owned_execution_ids: Set[str] = set()
         self._database_restore_active = False
-        self._pyhsl_unavailable_since: Dict[str, float] = {}
         
         logger.info("Scheduler engine initialized")
     
@@ -753,6 +752,7 @@ class SchedulerEngine:
                                    execution: Optional[JobExecution] = None) -> Optional[ScheduledExperiment]:
         """Block worker dispatch until all runtime gates are clear."""
         last_reason: Optional[str] = None
+        pyhsl_unavailable_since: Optional[float] = None
         wait_seconds = max(1.0, min(self.config.check_interval_seconds, 5.0))
 
         while self._running:
@@ -794,8 +794,6 @@ class SchedulerEngine:
                     or schedule.start_time != due_time):
                 start_lock.close()
                 continue
-            if not pyhsl_wait:
-                self._pyhsl_unavailable_since.pop(schedule_id, None)
             if reason is None:
                 if last_reason:
                     logger.info(
@@ -808,12 +806,16 @@ class SchedulerEngine:
 
             start_lock.close()
             if pyhsl_wait:
-                since = self._pyhsl_unavailable_since.setdefault(schedule_id, time.monotonic())
-                if execution and time.monotonic() - since >= 180:
+                now = time.monotonic()
+                if pyhsl_unavailable_since is None:
+                    pyhsl_unavailable_since = now
+                if execution and now - pyhsl_unavailable_since >= 180:
                     try:
                         self._notify_execution_event(schedule, execution, 'pyhsl_unavailable', {'note': reason})
                     except Exception:
                         logger.exception('PyHSL wait notification failed')
+            else:
+                pyhsl_unavailable_since = None
             if reason != last_reason:
                 logger.info("Queue wait for %s: %s", schedule.experiment_name, reason)
                 last_reason = reason
@@ -873,7 +875,6 @@ class SchedulerEngine:
 
                     ready_schedule = self._wait_until_dispatch_ready(schedule_id, start_lock, execution)
                     if ready_schedule is None:
-                        self._pyhsl_unavailable_since.pop(schedule_id, None)
                         wait_reason = self._get_queue_waiting_reason(schedule_id)
                         if wait_reason and wait_reason != "Scheduler stopping":
                             execution.status = "cancelled"
@@ -1377,7 +1378,7 @@ class SchedulerEngine:
                 context=context,
                 **({"trace_path": Path(observation.trace_path) if observation.trace_path else None,
                     "exact_trace": True} if observation else
-                   {"exact_trace": True} if event_type == "simulation_mode_mismatch" or execution.pyhsl is not None or experiment.runner == 'pyhsl' else {}),
+                   {"exact_trace": True} if event_type in ("simulation_mode_mismatch", "pyhsl_unavailable") or execution.pyhsl is not None or experiment.runner == 'pyhsl' else {}),
             )
             status = "sent" if result.sent else "partial" if result.delivery_status == "partial" else "error"
             self.db_manager.update_notification_log(

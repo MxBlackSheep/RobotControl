@@ -128,7 +128,9 @@ def test_enqueue_waits_for_atomic_change_and_uses_refreshed_cache(service, engin
     assert not failures and enqueued.is_set()
     engine._running = True; engine._resolve_dispatch_block_reason = lambda schedule: None
     monkeypatch.setattr("backend.services.scheduling.scheduler_engine.venus_dispatch_reason", lambda: None)
-    assert engine._wait_until_dispatch_ready(schedule.schedule_id, Mock()).experiment_path == target
+    start_lock = Mock()
+    start_lock.acquire.return_value = None
+    assert engine._wait_until_dispatch_ready(schedule.schedule_id, start_lock).experiment_path == target
 
 
 def test_path_api_selection_and_local_access(client, service, engine, change, monkeypatch):

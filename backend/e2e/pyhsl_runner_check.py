@@ -726,7 +726,8 @@ def saved_review_files():
 
 
 def gates_and_following():
-    with fixture(allow_venus=True) as f:
+    with fixture(allow_venus=True) as f, patch.object(se, 'time', wraps=time) as clock:
+        clock.monotonic.return_value = 1000
         s = schedule(f)
         for reading, expected in (
             (dict(state='not_running', run=None, reviews={}), 'PyHSL is not running'),
@@ -746,13 +747,16 @@ def gates_and_following():
         assert not f.launched and not f.server.posts and not f.prepared
         assert f.engine.run_log_monitor.store.execution(venus_id).status == 'pending'
         # The 180 seconds count from when Run Control went away, not from when the job was queued.
-        until(lambda: s.schedule_id in f.engine._pyhsl_unavailable_since)
+        clock.monotonic.return_value = 1179
         import sqlite3
         with patch.object(f.engine.pyhsl_runner, 'unfinished', side_effect=sqlite3.OperationalError('fixture locked')):
             until(lambda: f.engine._get_queue_waiting_reason(s.schedule_id) == 'Scheduler safety state unavailable')
             assert f.worker.is_alive()
-        until(lambda: s.schedule_id in f.engine._pyhsl_unavailable_since)
-        f.engine._pyhsl_unavailable_since[s.schedule_id] -= 181
+        until(lambda: f.engine._get_queue_waiting_reason(s.schedule_id) == 'PyHSL is not running')
+        clock.monotonic.return_value = 1358
+        time.sleep(1.1)
+        assert not f.sent, 'interrupted PyHSL wait alerted before another 180 seconds elapsed'
+        clock.monotonic.return_value = 1359
         until(lambda: any(x[0] == 'pyhsl_unavailable' for x in f.sent), timeout=3)
         time.sleep(1.1)
         assert [x[0] for x in f.sent].count('pyhsl_unavailable') == 1
