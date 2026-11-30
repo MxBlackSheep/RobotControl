@@ -501,31 +501,81 @@ def test_restart_between_notification_writes(refused_cleanup, monkeypatch, tmp_p
     assert sent.log_id == row.log_id and sent.status == "sent"
 
 
-def test_cleanup_refusal_after_runner_edit(refused_cleanup, monkeypatch):
-    engine, schedule, execution, transport, popen = refused_cleanup
+@pytest.mark.parametrize("cleanup", [False, True], ids=["one_off", "late_cleanup"])
+def test_runner_edit_after_venus_launch(refused_cleanup, tmp_path, cleanup):
+    engine, schedule, execution, _, popen = refused_cleanup
+    if not cleanup:
+        primary = tmp_path / "primary.med"
+        primary.touch()
+        schedule.experiment_path = str(primary)
+        schedule.schedule_type = "once"
+        schedule.interval_hours = None
+        schedule.timeout_config = TimeoutConfig()
+        assert engine.update_schedule(schedule)
+    method = schedule.timeout_config.cleanup_experiment_path if cleanup else schedule.experiment_path
+
+    def edit_during_run():
+        edited = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
+        edited.runner = "pyhsl"
+        edited.timeout_config = TimeoutConfig()
+        assert engine.update_schedule(edited)
+        return "", ""
+
+    popen.return_value.communicate.side_effect = edit_during_run
+    popen.return_value.returncode = 0
+    engine.run_log_monitor.reader.find.return_value = {
+        "guid": "fixture", "state": "Complete", "end_time": datetime.now().isoformat(),
+    }
+    engine._execute_job(schedule, execution)
+
+    assert popen.call_args.args[0][1] == method
+    assert execution.status == "completed"
+    saved = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
+    assert saved.runner == "pyhsl"
+    assert not saved.is_active
+
+
+def assert_runner_edit_refusal(refused_cleanup, runner, saved_start, message):
+    engine, schedule, execution, transport, _ = refused_cleanup
+    saved = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
+    assert saved.runner == runner and saved.is_active and saved.inactive_reason is None
+    assert saved.start_time == saved_start
+    recorded = engine.run_log_monitor.store.execution(execution.execution_id)
+    assert recorded.status == "failed" and recorded.error_message == message
+    recovery = engine.db_manager.get_manual_recovery_state()
+    assert not saved.recovery_required and not recovery.active and not recovery.resume_required
+    transport.schedule_alert.assert_called_once()
+    context = transport.schedule_alert.call_args.kwargs["context"]
+    assert context["schedule_active"] and context["next_run_time"] == saved_start.isoformat()
+
+
+@pytest.mark.parametrize("schedule_type", ["once", "interval"])
+def test_cleanup_refusal_after_runner_edit(refused_cleanup, monkeypatch, schedule_type):
+    engine, schedule, execution, _, popen = refused_cleanup
+    saved_start = schedule.start_time + timedelta(minutes=1)
 
     def edit_runner(*args):
         edited = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
         edited.runner = "pyhsl"
+        edited.schedule_type = schedule_type
+        edited.interval_hours = 6 if schedule_type == "interval" else None
+        edited.start_time = saved_start
         edited.timeout_config = TimeoutConfig()
         assert engine.update_schedule(edited)
 
     monkeypatch.setattr(StubPreExecutionPipeline, "require_ready", edit_runner)
     engine._execute_job(schedule, execution)
     popen.assert_not_called()
-    saved = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
-    assert saved.runner == "pyhsl" and saved.is_active and saved.inactive_reason is None
-    recorded = engine.run_log_monitor.store.execution(execution.execution_id)
-    assert recorded.status == "failed"
-    assert recorded.error_message == "The schedule was changed to PyHSL while it was starting; it did not run"
-    recovery = engine.db_manager.get_manual_recovery_state()
-    assert not saved.recovery_required and not recovery.active and not recovery.resume_required
-    transport.schedule_alert.assert_called_once()
-    assert transport.schedule_alert.call_args.kwargs["context"]["schedule_active"]
+    assert_runner_edit_refusal(refused_cleanup, "pyhsl", saved_start,
+                              "The schedule was changed to PyHSL while it was starting; it did not run")
 
 
-def test_pyhsl_refusal_after_runner_edit(refused_cleanup, monkeypatch):
+@pytest.mark.parametrize("schedule_type", ["once", "interval"])
+def test_pyhsl_refusal_after_runner_edit(refused_cleanup, monkeypatch, schedule_type):
     engine, schedule, execution, _, _ = refused_cleanup
+    schedule.schedule_type = schedule_type
+    schedule.interval_hours = 6 if schedule_type == "interval" else None
+    saved_start = schedule.start_time + timedelta(minutes=1)
     schedule.runner = "pyhsl"
     schedule.timeout_config = TimeoutConfig()
     assert engine.update_schedule(schedule)
@@ -536,6 +586,7 @@ def test_pyhsl_refusal_after_runner_edit(refused_cleanup, monkeypatch):
     def edit_runner(*args):
         edited = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
         edited.runner = "venus"
+        edited.start_time = saved_start
         assert engine.update_schedule(edited)
 
     pipeline.return_value.prepare.side_effect = edit_runner
@@ -547,13 +598,8 @@ def test_pyhsl_refusal_after_runner_edit(refused_cleanup, monkeypatch):
     engine._execute_job(schedule, execution)
 
     assert [call.args[0] for call in client.post.call_args_list] == ["/validate"]
-    recorded = engine.run_log_monitor.store.execution(execution.execution_id)
-    assert recorded.status == "failed"
-    assert recorded.error_message == "The schedule was changed to VENUS while it was starting; it did not run"
-    saved = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
-    recovery = engine.db_manager.get_manual_recovery_state()
-    assert saved.runner == "venus" and saved.is_active and not saved.recovery_required
-    assert not recovery.active and not recovery.resume_required
+    assert_runner_edit_refusal(refused_cleanup, "venus", saved_start,
+                              "The schedule was changed to VENUS while it was starting; it did not run")
 
 
 def test_interval_tick_preserves_cleanup_selection(refused_cleanup):

@@ -1032,8 +1032,12 @@ class SchedulerEngine:
         # Serialize the reload and commit with edits, preserving changes made during the run.
         with self._schedules_lock:
             schedule = self.db_manager.get_schedule_by_id(experiment.schedule_id) or experiment
-            if not isinstance(schedule, ScheduleReview):
-                if cleanup_refusal and schedule.runner == "venus":
+            # On restart, experiment may already contain the edited runner.
+            picked_runner = "pyhsl" if execution.pyhsl is not None else "venus"
+            launched = execution.pyhsl.get("run_id") if execution.pyhsl is not None else execution.hamilton_command
+            changed_before_launch = not launched and getattr(schedule, "runner", None) != picked_runner
+            if not isinstance(schedule, ScheduleReview) and not changed_before_launch:
+                if cleanup_refusal:
                     schedule.is_active = False
                     schedule.inactive_reason = cleanup_refusal
                 elif terminate_schedule:
@@ -1049,7 +1053,7 @@ class SchedulerEngine:
             if committed and not isinstance(schedule, ScheduleReview) and schedule.schedule_id in self._active_schedules:
                 self._active_schedules[schedule.schedule_id] = schedule
         if cleanup_refusal:
-            reason = cleanup_refusal if schedule.runner == "venus" else execution.error_message
+            reason = execution.error_message if changed_before_launch else cleanup_refusal
             self._notify_execution_failure(schedule, execution, reason, retry_pending=True)
         elif execution.status == "failed" and execution.pyhsl is None:
             self._handle_failed_execution(schedule, execution)
@@ -1105,7 +1109,7 @@ class SchedulerEngine:
     def _notify_execution_failure(self, experiment, execution, reason, *, retry_pending=False):
         context = {"error_message": reason or "Unknown error"}
         context["schedule_active"] = experiment.is_active
-        if experiment.is_active and self._resolve_interval_hours(experiment):
+        if experiment.is_active and experiment.start_time:
             context["next_run_time"] = experiment.start_time.isoformat()
         self._notify_execution_event(experiment, execution, "execution_failed", context, retry_pending=retry_pending)
 

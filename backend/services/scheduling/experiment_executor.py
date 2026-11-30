@@ -324,8 +324,6 @@ class ExperimentExecutor:
                 error_message=error_msg
             )
             
-        except ScheduleRunnerChanged as exc:
-            return ExecutionResult(False, -1, "", "", time.time() - start_time, "", str(exc))
         except FileNotFoundError:
             execution_time = time.time() - start_time
             return ExecutionResult(
@@ -340,6 +338,7 @@ class ExperimentExecutor:
         
         except Exception as e:
             execution_time = time.time() - start_time
+            error_message = str(e) if isinstance(e, ScheduleRunnerChanged) else f"Process execution error: {e}"
             return ExecutionResult(
                 success=False,
                 return_code=-1,
@@ -347,5 +346,5 @@ class ExperimentExecutor:
                 stderr="",
                 execution_time_seconds=execution_time,
                 command_executed="",
-                error_message=f"Process execution error: {str(e)}"
+                error_message=error_message
             )

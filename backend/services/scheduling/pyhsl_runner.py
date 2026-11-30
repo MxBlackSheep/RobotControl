@@ -165,10 +165,9 @@ class PyHslRunner:
             logger.info("%s PyHSL run: %s | pyhsl_run=%s", "Following" if resumed else "Starting",
                         schedule.experiment_name, execution.pyhsl["run_id"])
             self._follow(schedule, execution)
-        except ScheduleRunnerChanged as exc:
-            self._finish(schedule, execution, 'failed', str(exc), 'execution_failed')
         except (PyHslError, SafetyConflict) as exc:
-            self._finish(schedule, execution, 'failed', str(exc), 'execution_failed', hold=True)
+            self._finish(schedule, execution, 'failed', str(exc), 'execution_failed',
+                         hold=not isinstance(exc, ScheduleRunnerChanged))
 
     def _wait(self):
         return self.engine._stop_event.wait(self.poll_seconds)
@@ -281,7 +280,12 @@ class PyHslRunner:
             current = self.engine.db_manager.get_schedule_by_id(schedule.schedule_id)
             if not current or not current.recovery_required:
                 self.engine._apply_manual_recovery(schedule, note, actor='scheduler')
-        if trigger:
+        current = None
+        if trigger == 'execution_failed' and not hold and not execution.pyhsl.get('run_id'):
+            current = self.engine.db_manager.get_schedule_by_id(schedule.schedule_id)
+        if current and current.runner != 'pyhsl':
+            self.engine._notify_execution_failure(current, execution, note)
+        elif trigger:
             context = {'error_message': note, 'schedule_active': False if hold else bool(self.engine._resolve_interval_hours(schedule))}
             if hold:
                 context['note'] = note
