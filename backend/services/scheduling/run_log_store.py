@@ -19,7 +19,7 @@ class RunLogStore:
         with self.database._get_connection() as conn:
             rows = conn.execute("SELECT data FROM ExecutionMonitoring WHERE finished = 0").fetchall()
             # A crash may have happened between SMTP acceptance and recording success.
-            conn.execute("UPDATE NotificationLog SET status = 'unknown', error_message = 'Delivery was interrupted; check recipients before resending.' WHERE status = 'sending' AND event_type IN (?, ?)", MONITOR_EVENTS)
+            conn.execute("UPDATE NotificationLog SET status = 'unknown', error_message = 'Delivery was interrupted; check recipients before resending.' WHERE status = 'sending' AND event_type IN (?, ?, 'execution_failed')", MONITOR_EVENTS)
             conn.execute("""
                 UPDATE NotificationLog SET status = 'cancelled', processed_at = ?
                 WHERE event_type IN (?, ?) AND status IN ('pending', 'error')
@@ -69,6 +69,14 @@ class RunLogStore:
             """, MONITOR_EVENTS).fetchall()
             return [dict(row) for row in rows]
 
+    def pending_alert_id(self, execution_id, event_type):
+        with self.database._get_connection() as conn:
+            row = conn.execute("""
+                SELECT log_id FROM NotificationLog
+                WHERE execution_id = ? AND event_type = ? AND status = 'pending'
+            """, (execution_id, event_type)).fetchone()
+            return row["log_id"] if row else None
+
     def claim_alert(self, log_id):
         with self.database._get_connection() as conn:
             count = conn.execute("""
@@ -97,6 +105,13 @@ class RunLogStore:
             # Do not overwrite settings or contacts edited while the method was running.
             if not isinstance(schedule, ScheduleReview):
                 updated_at = utc_now_as_local_naive() if touch_updated_at else schedule.updated_at
+                # The execution UPDATE already holds the write lock. Compare parsed revisions
+                # so SQLite defaults and editor timestamps retain their full precision.
+                row = conn.execute("SELECT updated_at FROM ScheduledExperiments WHERE schedule_id = ?",
+                                   (schedule.schedule_id,)).fetchone()
+                expected_revision = None
+                if row and self.database._parse_timestamp(row["updated_at"]) == schedule.updated_at:
+                    expected_revision = row["updated_at"]
                 updated = conn.execute("""
                     UPDATE ScheduledExperiments SET
                         is_active = CASE WHEN is_active = 0 OR recovery_required = 1 OR archived = 1 THEN 0 ELSE ? END,
@@ -105,7 +120,7 @@ class RunLogStore:
                 """,
                              (int(schedule.is_active), schedule.inactive_reason, schedule.start_time.isoformat() if schedule.start_time else None,
                               self.database._serialize_timestamp(updated_at), schedule.schedule_id,
-                              self.database._serialize_timestamp(schedule.updated_at)))
+                              expected_revision))
                 if schedule.inactive_reason and not updated.rowcount:
                     raise RuntimeError("Schedule changed during finalization; retry with its latest state")
             conn.commit()
