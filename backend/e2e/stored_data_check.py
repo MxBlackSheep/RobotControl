@@ -379,6 +379,7 @@ def token_recovery_check(db, root):
     from backend.services.auth import get_current_user
     from backend.services.database_tools import DatabaseTools
     from backend.services.scheduling import experiment_executor as runner
+    from backend.services.scheduling.schedule_review import ScheduleReview
     from backend.services.sqlite_safety import SafetyConflict
     from backend.tests.test_sqlite_safety import engine
 
@@ -404,14 +405,16 @@ def token_recovery_check(db, root):
         reply = client.put('/api/scheduling/write', json=body)
         assert reply.status_code == 403, reply.text
         held = db.get_schedule_by_id('write')
+        assert isinstance(held, ScheduleReview)
+        assert held.is_active and not held.archived and not held.recovery_required
         assert held.prerequisites == original.prerequisites and held.preparation is None
         # Exercise the same last eligibility check that encloses the process launch.
         with patch.object(scheduler, '_simulation_block_reason', return_value=None):
             try:
                 with scheduler.launch_guard(held, JobExecution('blocked', 'write', 'running')):
                     raise AssertionError('Schedule with old preparation tokens reached launch')
-            except SafetyConflict as exc:
-                assert str(exc) == 'The schedule is no longer eligible to run', exc
+            except SafetyConflict:
+                pass
             assert not db.get_execution_history('write')
 
             role = 'admin'

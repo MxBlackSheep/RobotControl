@@ -426,7 +426,8 @@ their saved paths.
   backend/tests/test_notification_responsiveness.py backend/tests/test_sqlite_safety.py`.
   They use temporary SQLite files, fake SQL, fake SMTP and a controllable clock; none launches
   Hamilton software.
-- Run `.venv/Scripts/python.exe -m backend.e2e.stored_data_check` for retired-token refusal and
+- Stage the starter packages with `python build_scripts/starter_packages.py`, then run
+  `.venv/Scripts/python.exe -m backend.e2e.stored_data_check` for retired-token refusal and
   administrator recovery with disposable SQLite. Run `backend.e2e.preparation_step_check` with
   the same command for generic preparation steps against disposable SQL Server databases.
   The EvoYeast SQL flag check is `checks/scheduling_lab_check.py` in `ShouLab-RC-Packages`.
