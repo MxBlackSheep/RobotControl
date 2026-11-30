@@ -11,6 +11,7 @@ import pytest
 from backend.models import JobExecution, ManualRecoveryState, NotificationContact, ScheduledExperiment, TimeoutConfig
 from backend.services.notifications import ScheduleAlertResult
 from backend.services.scheduling import scheduler_engine
+from backend.services.scheduling import pyhsl_runner
 from backend.services.scheduling.database_manager import SchedulingDatabaseManager
 from backend.services.scheduling.run_log_monitor import RunLogMonitor
 from backend.services.scheduling.sqlite_database import SQLiteSchedulingDatabase
@@ -509,15 +510,50 @@ def test_cleanup_refusal_after_runner_edit(refused_cleanup, monkeypatch):
         edited.timeout_config = TimeoutConfig()
         assert engine.update_schedule(edited)
 
-    monkeypatch.setattr(engine, "_simulation_block_reason", Mock(side_effect=[None, "Simulation Mode changed"]))
     monkeypatch.setattr(StubPreExecutionPipeline, "require_ready", edit_runner)
     engine._execute_job(schedule, execution)
+    popen.assert_not_called()
     saved = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
     assert saved.runner == "pyhsl" and saved.is_active and saved.inactive_reason is None
-    assert engine.run_log_monitor.store.execution(execution.execution_id).status == "failed"
+    recorded = engine.run_log_monitor.store.execution(execution.execution_id)
+    assert recorded.status == "failed"
+    assert recorded.error_message == "The schedule was changed to PyHSL while it was starting; it did not run"
+    recovery = engine.db_manager.get_manual_recovery_state()
+    assert not saved.recovery_required and not recovery.active and not recovery.resume_required
     transport.schedule_alert.assert_called_once()
     assert transport.schedule_alert.call_args.kwargs["context"]["schedule_active"]
-    popen.assert_not_called()
+
+
+def test_pyhsl_refusal_after_runner_edit(refused_cleanup, monkeypatch):
+    engine, schedule, execution, _, _ = refused_cleanup
+    schedule.runner = "pyhsl"
+    schedule.timeout_config = TimeoutConfig()
+    assert engine.update_schedule(schedule)
+    execution.status = "pending"
+    engine._running = True
+    pipeline = Mock()
+
+    def edit_runner(*args):
+        edited = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
+        edited.runner = "venus"
+        assert engine.update_schedule(edited)
+
+    pipeline.return_value.prepare.side_effect = edit_runner
+    monkeypatch.setattr(pyhsl_runner, "PreExecutionPipeline", pipeline)
+    client = Mock()
+    client.post.side_effect = [{"protocol": {"revision": schedule.protocol_revision}}, {"run_id": "fixture"}]
+    monkeypatch.setattr(engine.pyhsl_runner, "client", client)
+    monkeypatch.setattr(engine.pyhsl_runner, "_follow", Mock())
+    engine._execute_job(schedule, execution)
+
+    assert [call.args[0] for call in client.post.call_args_list] == ["/validate"]
+    recorded = engine.run_log_monitor.store.execution(execution.execution_id)
+    assert recorded.status == "failed"
+    assert recorded.error_message == "The schedule was changed to VENUS while it was starting; it did not run"
+    saved = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
+    recovery = engine.db_manager.get_manual_recovery_state()
+    assert saved.runner == "venus" and saved.is_active and not saved.recovery_required
+    assert not recovery.active and not recovery.resume_required
 
 
 def test_interval_tick_preserves_cleanup_selection(refused_cleanup):

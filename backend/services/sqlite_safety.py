@@ -6,6 +6,10 @@ class SafetyConflict(ValueError):
     """The requested change conflicts with current, authoritative state."""
 
 
+class ScheduleRunnerChanged(SafetyConflict):
+    """The saved schedule now selects a different runner from the picked occurrence."""
+
+
 class StorageUnavailable(RuntimeError):
     """A storage failure must never be interpreted as an empty database."""
 

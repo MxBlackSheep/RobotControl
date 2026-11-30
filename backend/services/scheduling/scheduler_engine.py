@@ -18,7 +18,7 @@ import sqlite3
 from contextlib import contextmanager
 from copy import copy
 from backend.utils.logging_setup import run_log_context
-from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
+from backend.services.sqlite_safety import SafetyConflict, ScheduleRunnerChanged, StorageUnavailable
 import threading
 import time
 from datetime import datetime, timedelta
@@ -638,6 +638,9 @@ class SchedulerEngine:
                 current = self.db_manager.get_schedule_by_id(execution.schedule_id)
                 if not current or isinstance(current, ScheduleReview) or not current.is_active or current.archived or current.recovery_required:
                     raise SafetyConflict('The schedule is no longer eligible to run')
+                if experiment is not None and experiment.runner != current.runner:
+                    runner = "PyHSL" if current.runner == "pyhsl" else "VENUS"
+                    raise ScheduleRunnerChanged(f"The schedule was changed to {runner} while it was starting; it did not run")
                 reason = self._simulation_block_reason(current)
                 if reason:
                     raise SafetyConflict(reason)

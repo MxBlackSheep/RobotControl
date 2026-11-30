@@ -15,7 +15,7 @@ from backend.models import JobExecution
 from backend.services.pyhsl_client import PyHslError, PyHslUnavailable, PyHslTimeout, PyHslRefusal
 from backend.services.pyhsl_monitor import TERMINAL_STATUSES
 from backend.services.scheduling.pre_execution import PreExecutionPipeline
-from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
+from backend.services.sqlite_safety import SafetyConflict, ScheduleRunnerChanged, StorageUnavailable
 from backend.utils.datetime import parse_iso_datetime_to_local
 
 logger = logging.getLogger(__name__)
@@ -165,6 +165,8 @@ class PyHslRunner:
             logger.info("%s PyHSL run: %s | pyhsl_run=%s", "Following" if resumed else "Starting",
                         schedule.experiment_name, execution.pyhsl["run_id"])
             self._follow(schedule, execution)
+        except ScheduleRunnerChanged as exc:
+            self._finish(schedule, execution, 'failed', str(exc), 'execution_failed')
         except (PyHslError, SafetyConflict) as exc:
             self._finish(schedule, execution, 'failed', str(exc), 'execution_failed', hold=True)
 

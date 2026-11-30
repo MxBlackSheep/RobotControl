@@ -164,7 +164,7 @@ def run():
             # Keep this check out of Hamilton SQL and trace folders while exercising real persistence.
             engine.run_log_monitor = SimpleNamespace(snapshots=lambda: [], snapshot=lambda _: None,
                 prepare=lambda *args: None, launched=lambda *args: None, check=lambda _: SimpleNamespace(run_state='Complete'),
-                process_finished=lambda _: None, finish=lambda _: None)
+                process_finished=lambda execution, *, schedule=None, cleanup_refusal=None: None, finish=lambda _: None)
             contact = storage.create_notification_contact(NotificationContact('', 'Fixture', 'fixture@example.invalid'))
             engine._notification_contacts[contact.contact_id] = contact
             launched, prepared = [], []

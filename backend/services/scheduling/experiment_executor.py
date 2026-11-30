@@ -24,6 +24,7 @@ from backend.services.scheduling.database_manager import get_scheduling_database
 from backend.services.scheduling.experiment_discovery import get_experiment_discovery_service
 from backend.services.scheduling.pre_execution import PreExecutionPipeline
 from backend.services.scheduling.run_log_monitor import NOT_REPORTED_COMPLETE, TERMINAL_STATES
+from backend.services.sqlite_safety import ScheduleRunnerChanged
 
 logger = logging.getLogger(__name__)
 
@@ -323,6 +324,8 @@ class ExperimentExecutor:
                 error_message=error_msg
             )
             
+        except ScheduleRunnerChanged as exc:
+            return ExecutionResult(False, -1, "", "", time.time() - start_time, "", str(exc))
         except FileNotFoundError:
             execution_time = time.time() - start_time
             return ExecutionResult(
