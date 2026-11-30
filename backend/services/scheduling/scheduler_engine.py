@@ -16,6 +16,7 @@ Features:
 import logging
 import sqlite3
 from contextlib import contextmanager
+from copy import copy
 from backend.utils.logging_setup import run_log_context
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
 import threading
@@ -791,7 +792,8 @@ class SchedulerEngine:
                         schedule.experiment_name,
                     )
                 self._set_queue_waiting_reason(schedule_id, None)
-                return schedule
+                # The interval tick may advance the cached schedule as soon as this job is running.
+                return copy(schedule)
 
             if reason != last_reason:
                 logger.info("Queue wait for %s: %s", schedule.experiment_name, reason)

@@ -519,3 +519,13 @@ def test_cleanup_refusal_after_runner_edit(refused_cleanup, monkeypatch):
     assert transport.schedule_alert.call_args.kwargs["context"]["schedule_active"]
     popen.assert_not_called()
 
+
+def test_interval_tick_preserves_cleanup_selection(refused_cleanup):
+    engine, schedule, execution, _, popen = refused_cleanup
+    engine._running = True
+    occurrence = engine._wait_until_dispatch_ready(schedule.schedule_id, execution)
+    engine._running_jobs.add(schedule.schedule_id)
+    engine._update_interval_schedules(datetime.now())
+    engine._execute_job(occurrence, execution)
+    popen.assert_called_once()
+    assert popen.call_args.args[0][1] == schedule.timeout_config.cleanup_experiment_path
