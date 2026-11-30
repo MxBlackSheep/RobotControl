@@ -16,6 +16,10 @@ from backend.utils.odbc_driver import pyodbc
 from backend.utils.secret_cipher import encrypt_secret, decrypt_secret
 
 
+class ExcessPermissions(PackageError):
+    pass
+
+
 class SignInRefused(PackageError):
     pass
 
@@ -75,11 +79,11 @@ def _check_database_permissions(cursor, allowed):
     permissions = {r[0] for r in cursor.execute("SELECT permission_name FROM sys.fn_my_permissions(NULL, 'DATABASE')").fetchall()}
     denied = permissions - allowed['DATABASE']
     if denied:
-        raise PackageError(f'Report account has database permission {sorted(denied)[0]}. Use a dedicated SELECT-only account.')
+        raise ExcessPermissions(f'Report account has database permission {sorted(denied)[0]}. Use a dedicated SELECT-only account.')
     # Per-user IMPERSONATE and other securables are outside database/object grants.
     extra = cursor.execute("SELECT TOP 1 permission_name FROM sys.database_permissions WHERE grantee_principal_id IN (SELECT principal_id FROM sys.user_token) AND state IN ('G','W') AND class NOT IN (0,1,3)").fetchone()
     if extra:
-        raise PackageError(f'Report account has additional permission {extra[0]}. Use a dedicated SELECT-only account.')
+        raise ExcessPermissions(f'Report account has additional permission {extra[0]}. Use a dedicated SELECT-only account.')
     for scope, objects in (
         # SQL Server's guest owns an empty guest schema in system databases.
         # It has no CREATE TABLE permission; ignore that empty placeholder only.
@@ -88,10 +92,10 @@ def _check_database_permissions(cursor, allowed):
     ):
         denied = cursor.execute(f"SELECT TOP 1 securable, permission_name FROM ({objects}) AS objects CROSS APPLY sys.fn_my_permissions(securable, '{scope}') AS permissions WHERE permission_name NOT IN ('SELECT','VIEW DEFINITION')").fetchone()
         if denied:
-            raise PackageError(f'Report account has {denied[1]} on {denied[0]}. Use SELECT-only access.')
+            raise ExcessPermissions(f'Report account has {denied[1]} on {denied[0]}. Use SELECT-only access.')
 
 
-def assert_read_only(conn):
+def assert_read_only(cursor, *, mapped_databases=()):
     """Conservatively reject effective grants beyond reading, at every SQL scope.
 
     No probe writes or permission changes. Called for each opened connection, so
@@ -105,26 +109,25 @@ def assert_read_only(conn):
         'SCHEMA': {'SELECT', 'VIEW DEFINITION'},
         'OBJECT': {'SELECT', 'VIEW DEFINITION'},
     }
-    with conn.cursor() as cursor:
-        permissions = {r[0] for r in cursor.execute("SELECT permission_name FROM sys.fn_my_permissions(NULL, 'SERVER')").fetchall()}
-        denied = permissions - allowed['SERVER']
-        if denied:
-            raise PackageError(f'Report account has server permission {sorted(denied)[0]}. Use a dedicated SELECT-only account.')
-        if 'VIEW ANY DATABASE' not in permissions:
-            raise PackageError('Report account needs VIEW ANY DATABASE so access to other databases can be checked.')
-        extra = cursor.execute("SELECT TOP 1 permission_name FROM sys.server_permissions WHERE grantee_principal_id IN (SELECT principal_id FROM sys.login_token) AND state IN ('G','W') AND class<>100 AND NOT (class=105 AND permission_name='CONNECT')").fetchone()
-        if extra:
-            raise PackageError(f'Report account has additional server permission {extra[0]}. Use a dedicated SELECT-only account.')
-        original = cursor.execute('SELECT DB_NAME()').fetchone()[0]
-        # Check all accessible user databases, including permissions reached by
-        # three-part table names. System temp objects are outside report data.
-        names = [r[0] for r in cursor.execute("SELECT name FROM sys.databases WHERE database_id<>2 AND HAS_DBACCESS(name)=1").fetchall()]
-        try:
-            for name in set(names + [original]):
-                cursor.execute('USE [' + name.replace(']', ']]') + ']')
-                _check_database_permissions(cursor, allowed)
-        finally:
-            cursor.execute('USE [' + original.replace(']', ']]') + ']')
+    permissions = {r[0] for r in cursor.execute("SELECT permission_name FROM sys.fn_my_permissions(NULL, 'SERVER')").fetchall()}
+    denied = permissions - allowed['SERVER']
+    if denied:
+        raise ExcessPermissions(f'Report account has server permission {sorted(denied)[0]}. Use a dedicated SELECT-only account.')
+    if 'VIEW ANY DATABASE' not in permissions:
+        raise PackageError('Report account needs VIEW ANY DATABASE so access to other databases can be checked.')
+    extra = cursor.execute("SELECT TOP 1 permission_name FROM sys.server_permissions WHERE grantee_principal_id IN (SELECT principal_id FROM sys.login_token) AND state IN ('G','W') AND class<>100 AND NOT (class=105 AND permission_name='CONNECT')").fetchone()
+    if extra:
+        raise ExcessPermissions(f'Report account has additional server permission {extra[0]}. Use a dedicated SELECT-only account.')
+    original = cursor.execute('SELECT DB_NAME()').fetchone()[0]
+    # Check all accessible user databases, including permissions reached by
+    # three-part table names. System temp objects are outside report data.
+    names = [r[0] for r in cursor.execute("SELECT name FROM sys.databases WHERE database_id<>2 AND HAS_DBACCESS(name)=1").fetchall()]
+    try:
+        for name in set(names + [original]).union(mapped_databases):
+            cursor.execute('USE [' + name.replace(']', ']]') + ']')
+            _check_database_permissions(cursor, allowed)
+    finally:
+        cursor.execute('USE [' + original.replace(']', ']]') + ']')
 
 
 def _upgrade_sources(state):
@@ -295,7 +298,8 @@ class ReportSources:
             conn = pyodbc.connect(odbc_connection_string(config), timeout=8)
             conn.timeout = 30
             if source['access'] == 'read':
-                assert_read_only(conn)
+                with conn.cursor() as cursor:
+                    assert_read_only(cursor)
             else:
                 conn.execute('SELECT DB_NAME()').fetchone()
             yield conn
