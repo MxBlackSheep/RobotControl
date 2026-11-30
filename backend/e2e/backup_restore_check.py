@@ -75,7 +75,7 @@ def session_alive(connection):
 
 
 def run():
-    server = backup_module.settings.DB_CONFIG_PRIMARY["server"]
+    server = r'LOCALHOST\HAMILTON'
     database = f'RC_BackupCheck_{uuid.uuid4().hex[:8]}'
     checks, commands, created = [], [], []
     held = None
@@ -92,9 +92,8 @@ def run():
     def access():
         return sql(server, f"SELECT user_access_desc FROM sys.databases WHERE name = N'{database}'")
 
-    service = backup_module.BackupService()
-    service.database_name = database
-    service._sql_executor = backup_module.SqlCommandExecutor(server, database)
+    with patch.object(backup_module.settings, 'DB_CONFIG_PRIMARY', {'server': server, 'database': database}):
+        service = backup_module.BackupService()
     execute = service._sql_executor.execute
     def recording_execute(command, *, timeout=backup_module.BACKUP_TIMEOUT):
         commands.append((command, timeout))
