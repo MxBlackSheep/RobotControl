@@ -26,7 +26,7 @@ import bcrypt
 
 from backend.services.auth_database import get_auth_database, AuthDatabase
 from backend.services.sqlite_safety import StorageUnavailable
-from backend.utils.filesystem import publish_new_file
+from backend.utils.filesystem import keep_pre_upgrade_file, publish_new_file
 from backend.utils.data_paths import get_path_manager
 from backend.utils.record_check import CheckError
 
@@ -51,7 +51,14 @@ _token_secrets: Optional[Tuple[str, str]] = None
 def _key_file(imported: Optional[Tuple[str, str]] = None) -> Tuple[str, str]:
     path = get_path_manager().config_path / "token-secrets.json"
     try:
-        if not path.exists():
+        if path.exists() and imported:
+            try:
+                keys = json.loads(path.read_text(encoding="utf-8"))
+            except ValueError:
+                keys = None
+            if isinstance(keys, dict) and (keys.get("access"), keys.get("refresh")) == imported:
+                return imported
+        if imported or not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             # Publish the flushed file only if this process wins first creation.
             temp = None
@@ -62,7 +69,12 @@ def _key_file(imported: Optional[Tuple[str, str]] = None) -> Tuple[str, str]:
                     json.dump({"access": access, "refresh": refresh}, file)
                     file.flush()
                     os.fsync(file.fileno())
-                if publish_new_file(temp, path) and imported:
+                if imported and path.exists():
+                    keep_pre_upgrade_file(path)
+                published = publish_new_file(temp, path)
+                if imported and not published:
+                    raise RuntimeError("The signing keys changed during migration; restart RobotControl")
+                if imported:
                     logger.info("Migrated ROBOTCONTROL_ACCESS_TOKEN_SECRET and ROBOTCONTROL_REFRESH_TOKEN_SECRET")
             finally:
                 if temp is not None:

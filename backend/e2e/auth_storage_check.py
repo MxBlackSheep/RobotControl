@@ -110,6 +110,15 @@ def upgrade_checks(check):
         db = AuthDatabase(str(old))
         if existing:
             hashed = seed_admin(db, 'installed', 'stored-password', 'installed@localhost')
+            default = root / 'robotcontrol_auth.db'
+            seed_admin(AuthDatabase(str(default)), 'retired', 'previous-password')
+            config.mkdir()
+            keys = config / 'token-secrets.json'
+            previous = '{"access":"previous-access","refresh":"previous-refresh"}'
+            keys.write_text(previous, encoding='utf-8')
+            with patch.object(auth_module, 'get_auth_database', return_value=db), \
+                    patch.object(auth_module, '_token_secrets', ('process-access', 'file-refresh')):
+                tokens = auth_module.AuthService().login('installed', 'stored-password')
         with patch.object(get_path_manager(), 'data_path', root), \
                 patch.object(get_path_manager(), 'config_path', config), \
                 patch.object(legacy_settings, 'ENV_FILE', env_file), \
@@ -123,6 +132,18 @@ def upgrade_checks(check):
             check('account store and health use the copied database', old.is_file()
                   and service.db.db_path == health('authentication').path == root / 'robotcontrol_auth.db')
             if existing:
+                backup = default.with_suffix('.db.pre-upgrade')
+                with patch.object(auth_module, '_token_secrets', None):
+                    check('old refresh token renews after upgrade',
+                          service.refresh_access_token(tokens['refresh_token']) is not None)
+                    check('override administrator signs in and displaced default is backed up',
+                          service.login('installed', 'stored-password') is not None
+                          and service.login('retired', 'previous-password') is None
+                          and backup.is_file()
+                          and AuthDatabase(str(backup)).get_user_by_username('retired') is not None)
+                    check('old access token verifies and displaced key file is backed up',
+                          service.verify_token(tokens['access_token']) is not None
+                          and keys.with_suffix('.json.pre-upgrade').read_text(encoding='utf-8') == previous)
                 check('keeps only the installed administrator and its hash', len(rows) == 1
                       and rows[0]['username'] == 'installed' and rows[0]['password_hash'] == hashed)
             else:

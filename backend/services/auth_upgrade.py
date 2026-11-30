@@ -10,17 +10,18 @@ from backend.services.auth import (
     AuthService, DEFAULT_ADMIN_PASSWORD, DEFAULT_ADMIN_USERNAME, _key_file,
 )
 from backend.services.auth_database import AuthDatabase, auth_database_path
-from backend.utils.filesystem import publish_new_file
+from backend.utils.filesystem import keep_pre_upgrade_file, publish_new_file
 from backend.utils.data_paths import get_path_manager
 
 logger = logging.getLogger(__name__)
 
 
 def _copy_auth_database(filename, target):
-    if not filename or target.exists():
+    if not filename:
         return
     source = target.parent / filename
-    if source == target:
+    if source.resolve() == target.resolve() or (target.exists() and
+            (not source.exists() or source.samefile(target))):
         return
     # SQLite backup includes committed WAL pages and leaves the old installation intact.
     def check_lock(status, remaining, total):
@@ -35,7 +36,16 @@ def _copy_auth_database(filename, target):
                 old.backup(new, progress=check_lock)
                 if new.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                     raise RuntimeError("The legacy account database failed its integrity check")
-            if publish_new_file(temp, target):
+            backup = None
+            if target.exists():
+                if any(Path(str(target) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
+                    raise RuntimeError("Close and recover the default account database before migration")
+                backup = keep_pre_upgrade_file(target)
+            if not publish_new_file(temp, target):
+                raise RuntimeError("The account database changed during migration; restart RobotControl")
+            if backup:
+                logger.info("Migrated ROBOTCONTROL_AUTH_DB_FILENAME; previous database: %s", backup.name)
+            else:
                 logger.info("Migrated ROBOTCONTROL_AUTH_DB_FILENAME")
         finally:
             temp.unlink(missing_ok=True)

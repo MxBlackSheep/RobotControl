@@ -32,6 +32,18 @@ def publish_new_file(source: Path, target: Path) -> bool:
     return True
 
 
+def keep_pre_upgrade_file(path: Path) -> Path:
+    """Move a displaced file aside, keeping any backups from earlier attempts."""
+    backup = path.with_name(path.name + ".pre-upgrade")
+    number = 1
+    while not publish_new_file(path, backup):
+        number += 1
+        backup = path.with_name(f"{path.name}.pre-upgrade-{number}")
+    if sys.platform != "win32":  # publish_new_file created a hard link.
+        path.unlink()
+    return backup
+
+
 def replace_file(source: Path, target: Path) -> None:
     """Atomically replace target with source, like os.replace.
 

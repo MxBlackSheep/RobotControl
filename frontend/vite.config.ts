@@ -26,15 +26,12 @@ export default defineConfig(({ mode }) => ({
     open: true,
     cors: true,
     proxy: {
+      // ws: the camera stream is a WebSocket under /api.
       '/api': {
         target: 'http://localhost:8005',
-        changeOrigin: true,
-        secure: false,
-      },
-      '/ws': {
-        target: 'ws://localhost:8005',
         ws: true,
         changeOrigin: true,
+        secure: false,
       },
     },
   },

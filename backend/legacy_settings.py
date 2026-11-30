@@ -3,7 +3,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
-from dotenv.main import DotEnv
+from dotenv.main import DotEnv, _load_dotenv_disabled
 
 ENV_FILE = Path(__file__).with_name(".env")
 LAB_SETTINGS = (
@@ -18,7 +18,10 @@ LAB_SETTINGS = (
 
 def _file_values():
     # Match the old loader's process-over-file precedence during interpolation.
-    return DotEnv(ENV_FILE, override=False).dict()
+    if _load_dotenv_disabled():
+        return {}
+    values = DotEnv(ENV_FILE, override=False).dict()
+    return {key.upper(): value for key, value in values.items()} if os.name == "nt" else values
 
 
 def legacy_values(*names):
