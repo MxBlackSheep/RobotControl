@@ -19,7 +19,6 @@ import os
 import secrets
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -60,8 +59,7 @@ def request(path, body=None, token=None, method=None):
         return json.loads(data) if 'application/json' in response.headers.get('Content-Type','') else data
 
 
-with (tempfile.TemporaryDirectory(prefix='relocated-viewer-',dir=ROOT/'test-output') as temp,
-      packaged_app.isolated_install(candidate, Path(temp)/'different application folder') as (relocated, target)):
+with packaged_app.isolated_install(candidate, 'relocated-viewer-', 'different application folder') as (relocated, target):
     # This orphan must predate launch to exercise startup cleanup.
     orphan=relocated/'data/temp/log-readers/reader-process-2147483647-fixture'
     orphan.mkdir(parents=True)

@@ -16,7 +16,6 @@ import secrets
 import shutil
 import subprocess
 import sys
-import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -47,8 +46,7 @@ def request(path, body=None, token=None):
 
 
 summary = dict(candidate=str(candidate), automation_disabled=True)
-with (tempfile.TemporaryDirectory(prefix='relocated-walkthrough-', dir=ROOT / 'test-output') as temp,
-      packaged_app.isolated_install(candidate, Path(temp) / 'RobotControl') as (relocated, target)):
+with packaged_app.isolated_install(candidate, 'relocated-walkthrough-', 'RobotControl') as (relocated, target):
     summary.update(sql_server=target["server"], database=target["database"])
     password = secrets.token_urlsafe(24)
     environment = {**os.environ, 'ROBOTCONTROL_AUTO_RECORDING_ENABLED': 'false',

@@ -18,10 +18,12 @@ from contextlib import contextmanager
 from http.cookies import SimpleCookie
 import json
 import os
+from pathlib import Path
 import secrets
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
 import urllib.request
 
@@ -29,10 +31,12 @@ import psutil
 
 
 @contextmanager
-def isolated_install(candidate, relocated):
+def isolated_install(candidate, prefix, folder_name):
     """Keep the test SQL port exclusively bound, without a listener, through shutdown."""
-    shutil.copytree(candidate, relocated, ignore=shutil.ignore_patterns('data'))
-    with socket.socket() as reservation:
+    output = Path(__file__).resolve().parents[2] / 'test-output'
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=output) as temp, socket.socket() as reservation:
+        relocated = Path(temp) / folder_name
+        shutil.copytree(candidate, relocated, ignore=shutil.ignore_patterns('data'))
         reservation.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         reservation.bind(('127.0.0.1', 0))
         target = dict(server=f'127.0.0.1,{reservation.getsockname()[1]}',

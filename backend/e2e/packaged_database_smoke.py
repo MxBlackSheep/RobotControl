@@ -215,8 +215,7 @@ def run(candidate, report_package=None, evidence=ROOT/'test-output/database-veri
         with urllib.request.urlopen(req,timeout=40) as response:
             data=response.read()
             return json.loads(data) if 'application/json' in response.headers.get('Content-Type','') else data
-    with (tempfile.TemporaryDirectory(prefix='relocated-database-',dir=ROOT/'test-output') as temp,
-          packaged_app.isolated_install(candidate, Path(temp)/'Application in another folder') as (relocated, target)):
+    with packaged_app.isolated_install(candidate, 'relocated-database-', 'Application in another folder') as (relocated, target):
         password=secrets.token_urlsafe(24)
         environment={key:value for key,value in os.environ.items() if key not in {'PYTHONPATH','PYTHONHOME','VIRTUAL_ENV','UV_PROJECT_ENVIRONMENT'}}
         environment.update(PATH=str(Path(os.environ['SystemRoot'])/'System32'), ROBOTCONTROL_AUTO_RECORDING_ENABLED='false',
