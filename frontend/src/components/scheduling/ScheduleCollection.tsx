@@ -90,6 +90,9 @@ export default function ScheduleCollection({ title, statusFilter, schedules, sel
               {schedule.review_reason
                 ? <ReviewReason reason={schedule.review_reason} />
                 : <Typography sx={{ fontFamily: fontMono, fontSize: 12, lineHeight: '16px', color: 'text.secondary', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{scheduleTarget(schedule).split(/[\\/]/).pop()}</Typography>}
+              {!schedule.is_active && schedule.inactive_reason && <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+                {schedule.inactive_reason}
+              </Typography>}
               {preparationBlocked && <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
                 The next run will not start. {schedule.preparation_review_reason ?? preparationState[schedule.preparation_state!].label}
               </Typography>}

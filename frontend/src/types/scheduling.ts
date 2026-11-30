@@ -60,6 +60,8 @@ export interface ScheduledExperiment {
   preparation_state?: PreparationState;
   preparation_review_reason?: string | null;
   notification_contacts: string[];
+  /** Why RobotControl switched the schedule off; cleared when it is switched on again. */
+  inactive_reason?: string | null;
   recovery_required: boolean;
   recovery_note?: string | null;
   recovery_marked_at?: string | null;
