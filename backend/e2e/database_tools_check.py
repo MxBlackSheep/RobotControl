@@ -44,6 +44,7 @@ import argparse
 import hashlib
 import io
 import json
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -352,10 +353,48 @@ def experiment_package_checks(client, service, folder):
     assert upload({**legacy, 'contract_version': 2}).status_code == 400
 
 
+def damaged_stage_check(folder, consumer):
+    from build_scripts import starter_packages
+    from backend.services import database_tools
+    from backend.utils import data_paths
+
+    stage = folder / 'starter-packages'
+    shutil.copytree(STARTER_PACKAGES, stage)
+    shutil.copyfile(STARTER_PACKAGES.with_suffix('.sha256.json'), stage.with_suffix('.sha256.json'))
+    if consumer == 'build':
+        for package in stage.iterdir():
+            if package.is_dir():
+                shutil.rmtree(package)
+        with patch.object(starter_packages, 'STARTER_PACKAGES', stage):
+            try:
+                starter_packages.staged_packages()
+            except ValueError as error:
+                assert 'missing' in str(error).lower(), error
+            else:
+                raise AssertionError('Build accepted a marker-only stage')
+    else:
+        changed = stage / 'culture-history' / 'culture_history.py'
+        changed.write_bytes(changed.read_bytes() + b'\n# changed\n')
+        with (patch.object(database_tools, '_instance', None),
+              patch.object(database_tools, 'get_path_manager', return_value=SimpleNamespace(data_path=folder)),
+              patch.object(database_tools, 'STARTER_PACKAGES', stage),
+              patch.object(data_paths, 'STARTER_PACKAGES', stage)):
+            try:
+                database_tools.get_database_tools()
+            except ValueError as error:
+                assert changed.name in str(error) and 'build_scripts/starter_packages.py' in str(error), error
+            else:
+                database_tools.close_database_tools()
+                raise AssertionError('Fresh source catalogue accepted a changed starter')
+            assert not (folder / 'database-tools/packages/installed.json').exists()
+
+
 def run(evidence=ROOT/'test-output/database-verification'):
     evidence.mkdir(parents=True, exist_ok=True)
     checks = []
     with tempfile.TemporaryDirectory(prefix='rc-database-') as temp:
+        for consumer in ('build', 'source'):
+            damaged_stage_check(Path(temp) / consumer, consumer)
         database = DatabaseFixture(temp)
         service = DatabaseTools(Path(temp)/'tools', STARTER_PACKAGES, guard=database.guard)
         configure_fixture_report_sources(service, database)

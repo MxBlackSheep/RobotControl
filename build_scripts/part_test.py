@@ -23,7 +23,8 @@ def area(paths, *, e2e="", units="", browser="", vitest=""):
 
 AREAS = {
     "Packaging": (
-        "starter_packages.tag build_scripts/starter_packages.py database_packages/* build_scripts/pyinstaller_build.py build_scripts/database_package.py "
+        "starter_packages.tag build_scripts/starter_packages.py backend/utils/data_paths.py backend/utils/starter_packages.py "
+        "database_packages/* build_scripts/pyinstaller_build.py build_scripts/database_package.py "
         "build_scripts/embed_resources.py build_scripts/fetch_ffmpeg.py build_scripts/icon/* "
         "build_scripts/notices/* backend/services/embedded_resources.py backend/version.py "
         "pyproject.toml uv.lock .python-version frontend/package*.json".split(),
