@@ -62,13 +62,12 @@ def venus_dispatch_reason():
     try:
         path = directory / 'sessions' / 'app' / 'requires_review.json'
         document = json.loads(path.read_text(encoding='utf-8'))
-        if not isinstance(document['open'], dict) or not isinstance(document['cleared'], list):
-            raise ValueError
-        if document['open']:
-            return 'Waiting for a PyHSL run or review'
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        return 'PyHSL review list cannot be read'
-    return None
+    except (OSError, ValueError, RecursionError):
+        document = None
+    match document:
+        case {'open': dict() as open_reviews, 'cleared': list()}:
+            return 'Waiting for a PyHSL run or review' if open_reviews else None
+    return 'PyHSL review list cannot be read'
 
 
 def require_no_active_run():

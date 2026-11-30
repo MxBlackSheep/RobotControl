@@ -60,22 +60,19 @@ def holder(name, ready, release):
 
 
 def peer(name, executable, ready, start, launched):
-    with fixture_processes(executable):
-        peer_start(name, executable, ready, start, launched)
-
-
-def peer_start(name, executable, ready, start, launched):
     handle = _winapi.CreateMutexW(0, False, name)
     ready.set()
     try:
         assert start.wait(10)
         assert _winapi.WaitForSingleObject(handle, 3000) in (0, 128)
         try:
-            if HamiltonProcessMonitor().is_hamilton_running():
-                return
-            child = subprocess.Popen([executable, '-c', 'import time; time.sleep(1.5)'], stdout=subprocess.DEVNULL)
-            launched.set()
-            assert child.pid in [p.process_id for p in HamiltonProcessMonitor().get_hamilton_processes()]
+            with fixture_processes(executable):
+                monitor = HamiltonProcessMonitor()
+                if monitor.is_hamilton_running():
+                    return
+                child = subprocess.Popen([executable, '-c', 'import time; time.sleep(1.5)'], stdout=subprocess.DEVNULL)
+                launched.set()
+                assert child.pid in [p.process_id for p in monitor.get_hamilton_processes()]
         finally:
             _winapi.ReleaseMutex(handle)
         child.wait(10)

@@ -122,7 +122,6 @@ class RunControl(BaseHTTPRequestHandler):
                 created_at=v['created_at'], status=v['status'], origin='machine', mode='simulation',
                 error=v['error'], completed_count=0) for k, v in s.runs.items()]})
         if self.path == '/api/v1/reviews':
-            s.review_reads += 1
             return self.reply(200, s.reviews)
         if self.path.endswith('/report'):
             return self.reply(200, s.report)
@@ -187,7 +186,6 @@ def fixture(*, allow_venus=False):
         server.runs, server.posts = {}, []
         server.catalog = []
         server.reviews = dict(cases=[], blocked=False, active=False)
-        server.review_reads = 0
         server.delay, server.lose_reply, server.unreachable = 0, False, False
         server.timeout_reply = server.run_refused = False
         server.report = b'<html><script>alert(1)</script>FIXTURE-MACHINE-TOKEN</html>'
@@ -683,7 +681,6 @@ def saved_review_files():
         install = f.root / 'install'
         manifest = install / 'current.json'
         review_file = f.app_dir / 'requires_review.json'
-        review_file.write_text('{"open": {}, "cleared": []}')
         assert venus_dispatch_reason() is None
         with patch.dict(os.environ, ROBOTCONTROL_PYHSL_DATA_DIR=str(f.root / 'absent')):
             assert venus_dispatch_reason() == unreadable
