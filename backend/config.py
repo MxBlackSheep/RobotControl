@@ -30,11 +30,9 @@ def _built_in_target(folder: Path) -> dict:
                 raise ValueError(f"{key} contains an unsupported character")
             target[key] = value.strip()
         return target
-    except OSError as exc:
-        if not isinstance(exc, FileNotFoundError):
-            logging.getLogger(__name__).warning("Cannot read %s; using the default SQL target: %s", path, exc)
+    except FileNotFoundError:
         return {"server": r"LOCALHOST\HAMILTON", "database": "EvoYeast"}
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         error = f"Invalid {path.name}: {exc}"
         logging.getLogger(__name__).error(error)
         return {"server": None, "database": None, "error": error}

@@ -1,7 +1,7 @@
 """Check the built-in target through the monitoring route without opening SQL Server.
 
-Failure cases: missing/unreadable config loses the install default, a configured target is
-ignored, or malformed config opens SQL or fails without giving the operator a reason.
+Failure cases: missing config loses the install default, a configured target is ignored,
+or unreadable or malformed config opens SQL or fails without giving the operator a reason.
 Run: .venv/Scripts/python.exe -m backend.e2e.built_in_connection_check
 """
 import json
@@ -46,7 +46,7 @@ def check(case):
         response.raise_for_status()
         entry = response.json()["data"]["built_in"]
         assert entry["id"] == "built-in" and entry["state"] == "failed", entry
-        if case in {"malformed", "incomplete"}:
+        if case in {"unreadable", "malformed", "incomplete"}:
             connect.assert_not_called()
             assert path.name in entry["message"], entry
         else:

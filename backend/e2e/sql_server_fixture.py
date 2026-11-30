@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE = '/api/database/tools'
 
 
-FIXTURE_LOGIN = r"rc_report_check_[0-9a-fA-F]{12}"
+FIXTURE_LOGIN = r"rc_report_check_[0-9a-f]{12}"
 DATABASE_NAME = re.compile(f"({FIXTURE_LOGIN})_[ab]")
 LOGIN_NAME = re.compile(f"({FIXTURE_LOGIN})(?:_[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*)?")
 
