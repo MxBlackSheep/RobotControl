@@ -38,10 +38,10 @@ versions, bundled tool details and authoring steps are owned by
   journal, under `data/database-tools/report-drafts`. `tool_definition.py` reads `TOOL`.
 - `api/database_tools.py`: every `/api/database/tools` route.
 - `build_scripts/database_package.py`: `create` and `build` for authors; neither runs package code.
-- `ShouLab-RC-Packages` holds the five starter packages and their checks. Its
+- `ShouLab-RC-Packages` holds the five packages and their checks. Its
   `checks/plate_export_check.py` compares Plate data export with the upstream desktop tool.
-  RobotControl stages the pinned sources in `build/starter-packages` with
-  `build_scripts/starter_packages.py`. Each `CHANGELOG.md` section is the default history message
+  RobotControl stages the pinned sources in `build/shoulab-rc-packages` with
+  `build_scripts/shoulab_rc_packages.py`. Each `CHANGELOG.md` section is the default history message
   for its version and the import review's suggested note (`changelog_note` in
   `database_packages.py`). Publishing a draft adds its change note as the new version's
   section (`changelog_with_note`, called from `ReportAuthoring.archive(note=…)`) when
@@ -336,8 +336,8 @@ Database settings > Package connections > Experiments > Assign selects the share
 operation connection. The reserved binding ID `experiments` uses the existing
 `/packages/experiments/sources` routes; no installed package may use that ID. All
 experiment types use this writer, regardless of package. Import the release's
-`starter-packages/champions-experiment.zip` through Manage packages on existing installs;
-only a fresh catalogue seeds starter packages automatically.
+`shoulab-rc-packages/champions-experiment.zip` through Manage packages on existing installs;
+only a fresh catalogue seeds ShouLab-RC-Packages automatically.
 
 `DatabaseTools.register_experiment` owns the scheduler guard, source lock and durable
 owner-bound receipt. `_operation_transaction` owns XACT_ABORT, SERIALIZABLE, rollback

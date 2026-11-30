@@ -3,7 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
-PIN = Path(__file__).resolve().parents[2] / 'starter_packages.tag'
+PIN = Path(__file__).resolve().parents[2] / 'shoulab_rc_packages.tag'
 
 
 def verify_stage(stage, expected=None):
@@ -14,7 +14,7 @@ def verify_stage(stage, expected=None):
             raise ValueError(f'Missing or outdated file hashes for {PIN.read_text().strip()}')
         folders = {p.split('/')[0] for p in expected if p.count('/') == 1 and p.endswith('/manifest.json')}
         if len(folders) != 5:
-            raise ValueError('Expected five starter package manifests in the file hashes')
+            raise ValueError('Expected five manifests from ShouLab-RC-Packages in the file hashes')
         actual_folders = {p.name for p in stage.iterdir() if p.is_dir()}
         files = {p.relative_to(stage).as_posix(): p for p in stage.rglob('*') if p.is_file()}
         for kind, names in [('Missing folders', folders - actual_folders),
@@ -27,4 +27,4 @@ def verify_stage(stage, expected=None):
             if hashlib.sha256(path.read_bytes()).hexdigest() != expected[name]:
                 raise ValueError(f'Changed file: {name}')
     except (OSError, ValueError) as error:
-        raise ValueError(f'{stage}: {error}. Run build_scripts/starter_packages.py with a clean stage.') from error
+        raise ValueError(f'{stage}: {error}. Run build_scripts/shoulab_rc_packages.py with a clean stage.') from error

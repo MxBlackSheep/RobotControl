@@ -5,7 +5,7 @@ Uses the disposable SQL adapter, never the laboratory database or hardware.
 
 Failure cases: Culture history and Delete Experiment each import as one Python file
 and update their existing identity. Conversion retains report downloads, deletion parameters, preview and typed confirmation. Changing
-bundled defaults must not overwrite existing installations.
+ShouLab-RC-Packages must not overwrite existing installations.
 """
 from contextlib import closing
 import hashlib
@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 from backend.api.database_tools import router
 from backend.version import __version__
 from backend.services.auth import get_current_user
-from backend.utils.data_paths import STARTER_PACKAGES
+from backend.utils.data_paths import SHOULAB_RC_PACKAGES
 from backend.services.database_tools import DatabaseTools, get_database_tools
 from backend.e2e.database_fixture import DatabaseFixture, configure_fixture_report_sources
 
@@ -31,7 +31,7 @@ BASELINE = '5e9b4ff'
 BASE = '/api/database/tools'
 
 
-def run(packages=STARTER_PACKAGES, compare_workbooks=None):
+def run(packages=SHOULAB_RC_PACKAGES, compare_workbooks=None):
     evidence = ROOT/'test-output/bundled-tools-verification'
     evidence.mkdir(parents=True, exist_ok=True)
     result = dict(command='.venv/Scripts/python.exe -m backend.e2e.bundled_tools_check', baseline=BASELINE,

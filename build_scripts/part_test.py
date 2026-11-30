@@ -23,7 +23,7 @@ def area(paths, *, e2e="", units="", browser="", vitest=""):
 
 AREAS = {
     "Packaging": (
-        "starter_packages.tag build_scripts/starter_packages.py backend/utils/data_paths.py backend/utils/starter_packages.py "
+        "shoulab_rc_packages.tag build_scripts/shoulab_rc_packages.py backend/utils/data_paths.py backend/utils/shoulab_rc_packages.py "
         "database_packages/* build_scripts/pyinstaller_build.py build_scripts/database_package.py "
         "build_scripts/embed_resources.py build_scripts/fetch_ffmpeg.py build_scripts/icon/* "
         "build_scripts/notices/* backend/services/embedded_resources.py backend/version.py "
@@ -55,7 +55,7 @@ AREAS = {
         e2e="database_tools database_settings_upgrade bundled_tools draft_replace tool_authoring package_upgrade "
             "experiment_registration preparation_step database_workspace",
         browser="database-tools database-workspace experiments scheduling-lab"),
-    "Bundled tools": area("backend/e2e/culture_history_upstream.py",
+    "ShouLab-RC-Packages": area("backend/e2e/culture_history_upstream.py",
                          e2e="bundled_tools database_tools", browser="database-tools"),
     "Experiment registration": area(
         "backend/api/experiments.py backend/services/experiments.py",
@@ -213,10 +213,10 @@ def plan(paths):
     print("\nPowerShell 7 (repository root)")
     if checks or units or full or package_checks:
         print("$env:PYTHONPATH = (Get-Location).Path")
-    starter_checks = {"database_tools", "database_workspace", "draft_replace", "experiment_registration",
+    shoulab_rc_packages_checks = {"database_tools", "database_workspace", "draft_replace", "experiment_registration",
                       "package_upgrade", "stored_data", "tool_authoring", "bundled_tools"}
-    if full or specs or package_checks or any(Path(p).stem.removesuffix("_check") in starter_checks for p in checks):
-        print(f"{UV} build_scripts/starter_packages.py")
+    if full or specs or package_checks or any(Path(p).stem.removesuffix("_check") in shoulab_rc_packages_checks for p in checks):
+        print(f"{UV} build_scripts/shoulab_rc_packages.py")
     if full or "backend/tests/test_h264_encoder.py" in units or "backend/e2e/clip_transcode_check.py" in checks:
         print(f"{UV} build_scripts/fetch_ffmpeg.py")
     if full or units:

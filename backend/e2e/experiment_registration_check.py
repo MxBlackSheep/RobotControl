@@ -39,7 +39,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 from backend.api.database_tools import router
 from backend.services.auth import get_current_user
-from backend.utils.data_paths import STARTER_PACKAGES
+from backend.utils.data_paths import SHOULAB_RC_PACKAGES
 from backend.services.database_tools import DatabaseTools, get_database_tools
 from backend.services.database_packages import PackageCatalogue, PackageError, inspect_archive
 
@@ -59,7 +59,7 @@ LAYOUT = [('A1', 'MediaCtrl'), ('A2', 'Cells'), ('B2', 'Cells')]
 
 
 def manifest():
-    return json.loads((STARTER_PACKAGES / 'champions-experiment/manifest.json').read_text(encoding='utf-8'))
+    return json.loads((SHOULAB_RC_PACKAGES / 'champions-experiment/manifest.json').read_text(encoding='utf-8'))
 
 
 def incubation_manifest():
@@ -79,10 +79,10 @@ def archive(value):
 def package_checks(temporary):
     # Exercise the release's real ZIP builder and first-start catalogue path.
     sys.path.insert(0, str(ROOT / 'build_scripts'))
-    from pyinstaller_build import _write_starter_packages
-    defaults = STARTER_PACKAGES
-    release = temporary / 'starter-packages'
-    _write_starter_packages(defaults, release)
+    from pyinstaller_build import _write_shoulab_rc_packages
+    defaults = SHOULAB_RC_PACKAGES
+    release = temporary / 'shoulab-rc-packages'
+    _write_shoulab_rc_packages(defaults, release)
     content = (release / 'champions-experiment.zip').read_bytes()
     installed, payloads = inspect_archive(content)
     assert set(payloads) == {'manifest.json'}
@@ -101,7 +101,7 @@ def package_checks(temporary):
     assert PackageCatalogue(existing.root, defaults).tools('experiment') == []
     existing.install(content)
     assert len(existing.tools('experiment')) == 1
-    print('ok   starter ZIP, fresh-only seeding, import/export/history/removal and explicit reimport')
+    print('ok   ShouLab-RC-Packages ZIP, fresh-only seeding, import/export/history/removal and explicit reimport')
 
 
 def connect(database=DB):
@@ -219,7 +219,7 @@ def handoff_checks(client, service):
     assert client.get(path).status_code == 404
     output = io.BytesIO()
     with zipfile.ZipFile(output, 'w') as zipped:
-        for file in (STARTER_PACKAGES / 'evoyeast-experiment').glob('*'):
+        for file in (SHOULAB_RC_PACKAGES / 'evoyeast-experiment').glob('*'):
             if file.is_file():
                 zipped.write(file, file.name)
     service.catalogue.install(output.getvalue())

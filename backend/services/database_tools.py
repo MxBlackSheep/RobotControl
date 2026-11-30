@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from backend.services.database_packages import PackageCatalogue, PackageError
 from backend.services.report_sources import ReportSources, lookup_rows, validate_choices
 from backend.utils.audit import log_action
-from backend.utils.data_paths import STARTER_PACKAGES, get_path_manager
+from backend.utils.data_paths import SHOULAB_RC_PACKAGES, get_path_manager
 
 logger = logging.getLogger(__name__)
 REPORT_TIMEOUT_SECONDS = 300
@@ -707,7 +707,7 @@ def get_database_tools():
     global _instance
     with _instance_lock:
         if _instance is None:
-            _instance = DatabaseTools(get_path_manager().data_path / 'database-tools', STARTER_PACKAGES)
+            _instance = DatabaseTools(get_path_manager().data_path / 'database-tools', SHOULAB_RC_PACKAGES)
         return _instance
 
 

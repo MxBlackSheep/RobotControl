@@ -55,7 +55,7 @@ then report what is missing, and local sign-in keeps working.
 ## Installing
 
 RobotControl ships as a folder containing `RobotControl.exe`, `_internal`, `ffmpeg.exe`,
-the starter database packages and the licence notices. Older pre-release builds are on the
+the ShouLab-RC-Packages and the licence notices. Older pre-release builds are on the
 [Releases page](https://github.com/MxBlackSheep/RobotControl/releases); to get the current
 code, build it yourself (see [Building the Windows package](#building-the-windows-package)).
 
@@ -99,7 +99,7 @@ installing them, then run these from the repository root:
 
 ```powershell
 uv sync --locked
-uv run --locked python build_scripts/starter_packages.py
+uv run --locked python build_scripts/shoulab_rc_packages.py
 npm --prefix frontend ci
 npm --prefix frontend run build
 uv run --locked python build_scripts/fetch_ffmpeg.py
@@ -110,9 +110,9 @@ need a separate Python install. The last command downloads the pinned LGPL build
 `ffmpeg.exe` into `build/vendor`, which live view and clip storage use. It is checked against
 its SHA-256 and is not committed.
 
-The starter command reads the tag in `starter_packages.tag` from a sibling
+The staging command reads the tag in `shoulab_rc_packages.tag` from a sibling
 `ShouLab-RC-Packages` checkout. If it is elsewhere, pass its path as the command's
-argument. When changing tags, clear the generated `build/starter-packages` folder
+argument. When changing tags, clear the generated `build/shoulab-rc-packages` folder
 before preparing the new set.
 
 Start the backend, which also serves the built frontend:
@@ -157,7 +157,7 @@ migration.
 ```powershell
 npm --prefix frontend run build
 uv run --locked python build_scripts/embed_resources.py
-uv run --locked python build_scripts/starter_packages.py
+uv run --locked python build_scripts/shoulab_rc_packages.py
 uv run --locked --group build python build_scripts/pyinstaller_build.py --output-dir dist/<name>
 ```
 

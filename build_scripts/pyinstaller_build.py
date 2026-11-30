@@ -15,7 +15,7 @@ import logging
 from types import SimpleNamespace
 
 from database_package import build as build_package_zip
-from starter_packages import staged_packages
+from shoulab_rc_packages import staged_packages
 from fetch_ffmpeg import ARCHIVE as FFMPEG_ARCHIVE, RELEASE as FFMPEG_RELEASE, SOURCE_URL as FFMPEG_SOURCE, URL as FFMPEG_URL, ensure_ffmpeg
 
 # Configure logging
@@ -54,8 +54,8 @@ def _install_ffmpeg(ffmpeg_dir: Path, exe_dir: Path, notices: Path) -> None:
     logger.info("Installed %s and its notices in %s", FFMPEG_ARCHIVE, exe_dir)
 
 
-def _write_starter_packages(packages: Path, target: Path) -> None:
-    """Importable ZIPs of the starter packages beside RobotControl.exe. New installations seed
+def _write_shoulab_rc_packages(packages: Path, target: Path) -> None:
+    """Importable ZIPs of the packages from ShouLab-RC-Packages beside RobotControl.exe. New installations seed
     them; an existing installation imports one (e.g. evoyeast-experiment) without Python."""
     for folder in sorted(packages.iterdir()):
         if (folder / "manifest.json").exists():
@@ -67,7 +67,7 @@ def build_with_pyinstaller(layout: str = "onedir", console: bool = False, output
     """Build RobotControl with PyInstaller."""
     project_root = Path(__file__).resolve().parent.parent
     try:
-        starters = staged_packages()
+        shoulab_rc_packages = staged_packages()
     except ValueError as exc:
         logger.error("%s", exc)
         return False
@@ -166,7 +166,7 @@ def build_with_pyinstaller(layout: str = "onedir", console: bool = False, output
         "--hidden-import", "pandas",
         "--hidden-import", "openpyxl",
         "--add-data", f"{project_root / 'database_packages' / 'examples'};database_packages/examples",
-        "--add-data", f"{starters};starter-packages",
+        "--add-data", f"{shoulab_rc_packages};shoulab-rc-packages",
         # The tray draws its status dot on this icon (backend/utils/system_tray.py).
         "--add-data", f"{icon};build_scripts/icon",
         "--hidden-import", "bcrypt",
@@ -242,7 +242,7 @@ def build_with_pyinstaller(layout: str = "onedir", console: bool = False, output
                     return False
 
             _install_ffmpeg(ffmpeg_dir, exe_path.parent, project_root / "build_scripts" / "notices")
-            _write_starter_packages(starters, exe_path.parent / "starter-packages")
+            _write_shoulab_rc_packages(shoulab_rc_packages, exe_path.parent / "shoulab-rc-packages")
 
             # Restore preserved backups into the newly built dist directory
             if preserved_backups and preserved_backups.exists():

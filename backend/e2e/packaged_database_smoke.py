@@ -17,7 +17,7 @@ Failure cases:
 - The relocated executable, with Python/UV absent from PATH, does not load both packages.
 - An uploaded package is not usable without restart/recompile: its report does not
   run through the assigned connection.
-- A report ZIP (--report-package) does not replace the bundled version.
+- A report ZIP (--report-package) does not replace the version from ShouLab-RC-Packages.
 - The installed culture-history report cannot read through the read-only connection,
   or its Excel output (bundled pandas/openpyxl) is wrong.
 - Removing a package leaves it listed, or data is not kept beside the relocated copy.
@@ -232,12 +232,12 @@ def run(candidate, report_package=None, evidence=ROOT/'test-output/database-veri
             request('/api/auth/change-password',dict(current_password=password,new_password=secrets.token_urlsafe(24)),token)
             packages=request('/api/database/tools/packages',token=token)
             assert {p['id'] for p in packages}=={'champions-experiment','culture-history','delete-experiment','evoyeast-experiment','plate-data-export'}
-            assert {f.name for f in (candidate/'starter-packages').iterdir()}=={'champions-experiment.zip','culture-history.zip','delete-experiment.zip','evoyeast-experiment.zip','plate-data-export.zip'}
+            assert {f.name for f in (candidate/'shoulab-rc-packages').iterdir()}=={'champions-experiment.zip','culture-history.zip','delete-experiment.zip','evoyeast-experiment.zip','plate-data-export.zip'}
             types=request('/api/database/tools/experiments/types',token=token)
             assert [t['id'] for t in types]==['champions-experiment']
             assert len(types[0]['parameters'])==8
             assert 'BackgroundOD' not in {p['name'] for p in types[0]['parameters']}
-            result['checks'].append('Relocated executable loads five starter packages with Python/UV absent from PATH; their ZIPs ship beside it and Champions exposes eight parameters')
+            result['checks'].append('Relocated executable loads five packages from ShouLab-RC-Packages with Python/UV absent from PATH; their ZIPs ship beside it and Champions exposes eight parameters')
             if authoring:
                 authoring_check(request, token, result, evidence)
                 return
@@ -275,7 +275,7 @@ def run(candidate, report_package=None, evidence=ROOT/'test-output/database-veri
                 if report_package:
                     inspected=request('/api/database/tools/packages/inspect',token=token,upload=report_package.read_bytes())
                     request('/api/database/tools/packages',token=token,upload=report_package.read_bytes())
-                    result['checks'].append('Report ZIP replaces bundled version without rebuilding the executable: '+inspected['package']['version'])
+                    result['checks'].append('Report ZIP replaces version from ShouLab-RC-Packages without rebuilding the executable: '+inspected['package']['version'])
                     result['package_sha256']=hashlib.sha256(report_package.read_bytes()).hexdigest()
                 request('/api/database/tools/packages/culture-history/sources',{'mappings':{'primary':'primary'}},token,method='PUT')
                 content=report('culture-history',{'experiment_id':42})

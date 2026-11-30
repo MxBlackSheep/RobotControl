@@ -177,9 +177,9 @@ Set-Location ..
 
 Run only the rows that match the change. The workbook comparison runs
 `backend/e2e/culture_history_upstream.py`, the unmodified revision named in
-`build/starter-packages/culture-history/UPSTREAM.txt`. The starter sources and package-owned
+`build/shoulab-rc-packages/culture-history/UPSTREAM.txt`. The ShouLab-RC-Packages sources and package-owned
 checks live in `ShouLab-RC-Packages`. RobotControl stages the pinned copy with
-`build_scripts/starter_packages.py`. The workbook comparison checks selection and output against
+`build_scripts/shoulab_rc_packages.py`. The workbook comparison checks selection and output against
 that script with legacy pandas string inference, including culture 98500000 on plate
 985. `--evidence` keeps an earlier release's results; `packaged_database_smoke
 --report-package ZIP` checks a package-only correction against an existing executable
@@ -216,5 +216,5 @@ It writes `test-output/status-stall-evidence.json`. For remote-path timing, run
 version/hash and a returned numeric ExperimentID; auth fixtures still use `user_id`.
 It also covers active lookup states and a draft-only Scheduling handoff with setup
 failure recovery. The backend registration check owns binding/SQL validation.
-`packaged_database_smoke.py` expects five starter packages and checks the types route;
+`packaged_database_smoke.py` expects five packages from ShouLab-RC-Packages and checks the types route;
 packaged/browser checks must run only after coordination with the PM.

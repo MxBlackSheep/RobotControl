@@ -62,7 +62,7 @@ from fastapi.testclient import TestClient
 from backend.api.database_tools import router
 from backend.api.database import router as legacy_router
 from backend.services.auth import get_current_user
-from backend.utils.data_paths import STARTER_PACKAGES
+from backend.utils.data_paths import SHOULAB_RC_PACKAGES
 from backend.services.database_tools import DatabaseTools, get_database_tools
 from backend.e2e.database_fixture import DatabaseFixture, package_zip, configure_fixture_report_sources
 
@@ -204,7 +204,7 @@ def undeclared_package_checks(client, service):
     try:
         for key in packages:
             response = client.post(BASE + '/packages', files={'file': (
-                'undeclared.zip', package_zip(STARTER_PACKAGES / key,
+                'undeclared.zip', package_zip(SHOULAB_RC_PACKAGES / key,
                                              {'min_robotcontrol_version': None}), 'application/zip')})
             assert response.status_code == 200, response.text
         listed = {p['id']: p for p in client.get(BASE + '/packages').json()}
@@ -354,20 +354,20 @@ def experiment_package_checks(client, service, folder):
 
 
 def damaged_stage_check(folder, consumer):
-    from build_scripts import starter_packages
+    from build_scripts import shoulab_rc_packages
     from backend.services import database_tools
     from backend.utils import data_paths
 
-    stage = folder / 'starter-packages'
-    shutil.copytree(STARTER_PACKAGES, stage)
-    shutil.copyfile(STARTER_PACKAGES.with_suffix('.sha256.json'), stage.with_suffix('.sha256.json'))
+    stage = folder / 'shoulab-rc-packages'
+    shutil.copytree(SHOULAB_RC_PACKAGES, stage)
+    shutil.copyfile(SHOULAB_RC_PACKAGES.with_suffix('.sha256.json'), stage.with_suffix('.sha256.json'))
     if consumer == 'build':
         for package in stage.iterdir():
             if package.is_dir():
                 shutil.rmtree(package)
-        with patch.object(starter_packages, 'STARTER_PACKAGES', stage):
+        with patch.object(shoulab_rc_packages, 'SHOULAB_RC_PACKAGES', stage):
             try:
-                starter_packages.staged_packages()
+                shoulab_rc_packages.staged_packages()
             except ValueError as error:
                 assert 'Missing folders' in str(error), error
             else:
@@ -377,15 +377,15 @@ def damaged_stage_check(folder, consumer):
         changed.write_bytes(changed.read_bytes() + b'\n# changed\n')
         with (patch.object(database_tools, '_instance', None),
               patch.object(database_tools, 'get_path_manager', return_value=SimpleNamespace(data_path=folder)),
-              patch.object(database_tools, 'STARTER_PACKAGES', stage),
-              patch.object(data_paths, 'STARTER_PACKAGES', stage)):
+              patch.object(database_tools, 'SHOULAB_RC_PACKAGES', stage),
+              patch.object(data_paths, 'SHOULAB_RC_PACKAGES', stage)):
             try:
                 database_tools.get_database_tools()
             except ValueError as error:
-                assert changed.name in str(error) and 'build_scripts/starter_packages.py' in str(error), error
+                assert changed.name in str(error) and 'build_scripts/shoulab_rc_packages.py' in str(error), error
             else:
                 database_tools.close_database_tools()
-                raise AssertionError('Fresh source catalogue accepted a changed starter')
+                raise AssertionError('Fresh source catalogue accepted a changed ShouLab-RC-Packages package')
             assert not (folder / 'database-tools/packages/installed.json').exists()
 
 
@@ -396,7 +396,7 @@ def run(evidence=ROOT/'test-output/database-verification'):
         for consumer in ('build', 'source'):
             damaged_stage_check(Path(temp) / consumer, consumer)
         database = DatabaseFixture(temp)
-        service = DatabaseTools(Path(temp)/'tools', STARTER_PACKAGES, guard=database.guard)
+        service = DatabaseTools(Path(temp)/'tools', SHOULAB_RC_PACKAGES, guard=database.guard)
         configure_fixture_report_sources(service, database)
         from backend.services.scheduling.scheduler_engine import SchedulerEngine
         engine = SchedulerEngine.__new__(SchedulerEngine)
@@ -463,7 +463,7 @@ def run(evidence=ROOT/'test-output/database-verification'):
                 checks.append('Version 3 manifest-only experiment catalogue, strict definitions, reserved ID and reservation protection: passed')
                 # Exercise the author's actual CLI, then upload its output through HTTP.
                 project = Path(temp)/'author-report'
-                original = STARTER_PACKAGES / 'culture-history/culture_history.py'
+                original = SHOULAB_RC_PACKAGES / 'culture-history/culture_history.py'
                 def helper(*args):
                     return subprocess.run([sys.executable, str(ROOT/'build_scripts/database_package.py'), *map(str,args)],
                         cwd=ROOT, capture_output=True, text=True, encoding='utf-8')
@@ -477,7 +477,7 @@ def run(evidence=ROOT/'test-output/database-verification'):
                 assert built.returncode == 0, built.stderr
                 authored = (Path(temp)/'culture-history-9.0.0.zip').read_bytes()
                 reviewed = client.post(BASE+'/packages/inspect', files={'file': ('report.zip', authored)}).json()
-                assert reviewed['current_version'] == json.loads((STARTER_PACKAGES / 'culture-history/manifest.json').read_text())['version'] and reviewed['package']['version'] == '9.0.0'
+                assert reviewed['current_version'] == json.loads((SHOULAB_RC_PACKAGES / 'culture-history/manifest.json').read_text())['version'] and reviewed['package']['version'] == '9.0.0'
                 fields = dict(expected_current=reviewed['current_sha256'], expected_package='culture-history')
                 assert client.post(BASE+'/packages', files={'file': ('report.zip', authored)}, data={**fields,'expected_package':'wrong-package'}).status_code == 409
                 assert client.post(BASE+'/packages', files={'file': ('report.zip', authored)}, data=fields).status_code == 200
@@ -492,10 +492,10 @@ def run(evidence=ROOT/'test-output/database-verification'):
                 # Neither inspection nor installation imports package Python in the server
                 # (10bf346): imports happen only in the report process, so an import failure
                 # is reported by that run and a following good update works again.
-                poisoned = package_zip(STARTER_PACKAGES / 'culture-history', {'version':'9.0.1'},
+                poisoned = package_zip(SHOULAB_RC_PACKAGES / 'culture-history', {'version':'9.0.1'},
                     extras={'probe.py': 'raise RuntimeError("inspection executed code")'})
                 assert client.post(BASE+'/packages/inspect', files={'file': ('probe.zip', poisoned)}).status_code == 200
-                broken = package_zip(STARTER_PACKAGES / 'culture-history', {'version':'9.0.1','tools':[
+                broken = package_zip(SHOULAB_RC_PACKAGES / 'culture-history', {'version':'9.0.1','tools':[
                     {**reviewed['package']['tools'][0], 'entrypoint':'broken:run'}]},
                     extras={'broken.py':'raise RuntimeError("import failure")\ndef run(context, inputs):\n    pass\n'})
                 broken_review = client.post(BASE+'/packages/inspect', files={'file': ('broken.zip', broken)})
@@ -526,7 +526,7 @@ def run(evidence=ROOT/'test-output/database-verification'):
                 assert restored['status']=='ready' and restored['package_version']=='9.0.2', restored
                 checks.append('Author CLI, non-executing inspection, reviewed update; stale/wrong updates rejected; failed activation keeps 9.0.0; '
                               'import failure stays in the report process and a good update restores reports: passed')
-                folder = STARTER_PACKAGES / 'delete-experiment'
+                folder = SHOULAB_RC_PACKAGES / 'delete-experiment'
                 def upload(content): return client.post(BASE+'/packages', files={'file': ('package.zip', content, 'application/zip')})
                 for content in [package_zip(folder, extras={'../escape.py':'bad'}), package_zip(folder, extras={'binary.exe':'bad'}),
                                 package_zip(folder, {'libraries':['not-bundled']}), package_zip(folder, {'contract_version':99}),
@@ -589,7 +589,7 @@ def run(evidence=ROOT/'test-output/database-verification'):
                 checks.append('Real scheduler guard blocks recovery/storage faults and serializes launch with delete: passed')
                 assert execute(token).json()['status']=='succeeded'
                 original = service.catalogue.export('delete-experiment')[0]
-                service.catalogue.install(package_zip(STARTER_PACKAGES / 'delete-experiment', {'min_robotcontrol_version': None}))
+                service.catalogue.install(package_zip(SHOULAB_RC_PACKAGES / 'delete-experiment', {'min_robotcontrol_version': None}))
                 assert execute(token).json() == results[0].json()
                 service.catalogue.install(original)
                 checks.append('A receipt for an operation made earlier still replays while its package is Needs review')
@@ -689,7 +689,7 @@ def run(evidence=ROOT/'test-output/database-verification'):
 
                 assert client.delete(BASE+'/packages/delete-experiment').status_code==200
             service.close()
-            service=DatabaseTools(Path(temp)/'tools', STARTER_PACKAGES, guard=database.guard)
+            service=DatabaseTools(Path(temp)/'tools', SHOULAB_RC_PACKAGES, guard=database.guard)
             configure_fixture_report_sources(service, database)
             assert not service.catalogue.tools('operation')
             checks.append('Removal persists across restart: passed')
@@ -699,7 +699,7 @@ def run(evidence=ROOT/'test-output/database-verification'):
     (evidence/'http-results.json').write_text(json.dumps(checks, indent=2))
     (evidence/'fixture-manifest.json').write_text(json.dumps({'fixture':'backend/e2e/database_fixture.py',
         'fixture_sha256':hashlib.sha256((ROOT/'backend/e2e/database_fixture.py').read_bytes()).hexdigest(),
-        'upstream':(STARTER_PACKAGES / 'culture-history/UPSTREAM.txt').read_text()},indent=2))
+        'upstream':(SHOULAB_RC_PACKAGES / 'culture-history/UPSTREAM.txt').read_text()},indent=2))
     print('\n'.join(checks))
 
 

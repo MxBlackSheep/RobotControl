@@ -288,7 +288,7 @@ API. Missing preparation or unmatched connections show setup errors without open
 saving or launching. The preparation package needs both reader and writer bound to the
 registration database. Package/connection changes are checked again by normal save.
 
-Existing installations import `starter-packages/champions-experiment.zip` under Manage
+Existing installations import `shoulab-rc-packages/champions-experiment.zip` under Manage
 packages and assign the shared Experiments writing connection in Database settings.
 The preparation package is separate (`evoyeast-experiment.zip`). Neither experiment
 definitions nor preparation steps have a Python editor in this page. Excel layout import
