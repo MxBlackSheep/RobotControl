@@ -97,10 +97,17 @@ class RunLogStore:
             # Do not overwrite settings or contacts edited while the method was running.
             if not isinstance(schedule, ScheduleReview):
                 updated_at = utc_now_as_local_naive() if touch_updated_at else schedule.updated_at
-                conn.execute("UPDATE ScheduledExperiments SET is_active = CASE WHEN is_active = 0 OR recovery_required = 1 OR archived = 1 THEN 0 ELSE ? END, start_time = ?, updated_at = ? WHERE schedule_id = ? AND updated_at = ?",
-                             (int(schedule.is_active), schedule.start_time.isoformat() if schedule.start_time else None,
+                updated = conn.execute("""
+                    UPDATE ScheduledExperiments SET
+                        is_active = CASE WHEN is_active = 0 OR recovery_required = 1 OR archived = 1 THEN 0 ELSE ? END,
+                        inactive_reason = ?, start_time = ?, updated_at = ?
+                    WHERE schedule_id = ? AND updated_at = ?
+                """,
+                             (int(schedule.is_active), schedule.inactive_reason, schedule.start_time.isoformat() if schedule.start_time else None,
                               self.database._serialize_timestamp(updated_at), schedule.schedule_id,
                               self.database._serialize_timestamp(schedule.updated_at)))
+                if schedule.inactive_reason and not updated.rowcount:
+                    raise RuntimeError("Schedule changed during finalization; retry with its latest state")
             conn.commit()
             if not isinstance(schedule, ScheduleReview):
                 schedule.updated_at = updated_at

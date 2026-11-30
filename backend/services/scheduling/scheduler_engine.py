@@ -15,7 +15,7 @@ Features:
 
 import logging
 import sqlite3
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from backend.utils.logging_setup import run_log_context
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
 import threading
@@ -982,6 +982,18 @@ class SchedulerEngine:
         """Run one method and share completion handling with restart reconciliation."""
         pyhsl = execution.pyhsl is not None or experiment.runner == 'pyhsl'
         timeout_context = {}
+
+        @contextmanager
+        def checked_launch(schedule, job):
+            with ExitStack() as stack:
+                try:
+                    stack.enter_context(self.launch_guard(schedule, job))
+                except Exception as exc:
+                    if timeout_context.get("terminate_schedule"):
+                        timeout_context["cleanup_refusal"] = str(exc)
+                    raise
+                yield
+
         with self._jobs_lock:
             self._owned_execution_ids.add(execution.execution_id)
         try:
@@ -989,11 +1001,11 @@ class SchedulerEngine:
                 self.pyhsl_runner.execute(experiment, execution)
             else:
                 from backend.services.scheduling.experiment_executor import ExperimentExecutor, resolve_timeout_context
-                executor = ExperimentExecutor(self.run_log_monitor, self.launch_guard)
+                executor = ExperimentExecutor(self.run_log_monitor, checked_launch)
                 timeout_context = resolve_timeout_context(experiment, datetime.now())
                 execution.status = 'running'
                 execution.start_time = datetime.now()
-                with self.launch_guard(experiment, execution):
+                with checked_launch(experiment, execution):
                     pass
                 success = executor.execute_experiment(experiment, execution, timeout_context=timeout_context)
                 execution.status = 'completed' if success else 'failed'
@@ -1007,22 +1019,28 @@ class SchedulerEngine:
             if not pyhsl:
                 execution.end_time = datetime.now()
                 try:
-                    self.run_log_monitor.process_finished(execution)
+                    cleanup_refusal = timeout_context.get("cleanup_refusal")
+                    if cleanup_refusal is not None:
+                        cleanup_refusal = f"Late start, Cleanup could not start: {cleanup_refusal or 'Launch check failed'}"
+                    self.run_log_monitor.process_finished(execution, schedule=experiment, cleanup_refusal=cleanup_refusal)
                     cleanup_started = bool(timeout_context.get('terminate_schedule') and execution.hamilton_command)
-                    self._finalize_execution(experiment, execution, cleanup_started)
+                    self._finalize_execution(experiment, execution, cleanup_started, cleanup_refusal)
                 except Exception:
                     logger.exception('Could not finalize execution %s', execution.execution_id)
             with self._jobs_lock:
                 self._owned_execution_ids.discard(execution.execution_id)
 
-    def _finalize_execution(self, experiment, execution, terminate_schedule=False):
+    def _finalize_execution(self, experiment, execution, terminate_schedule=False, cleanup_refusal=None):
         if execution.start_time and execution.end_time:
             execution.duration_minutes = int((execution.end_time - execution.start_time).total_seconds() / 60)
         # Serialize the reload and commit with edits, preserving changes made during the run.
         with self._schedules_lock:
             schedule = self.db_manager.get_schedule_by_id(experiment.schedule_id) or experiment
             if not isinstance(schedule, ScheduleReview):
-                if terminate_schedule:
+                if cleanup_refusal:
+                    schedule.is_active = False
+                    schedule.inactive_reason = cleanup_refusal
+                elif terminate_schedule:
                     schedule.is_active = False
                 elif execution.status in {'completed', 'failed'}:
                     if self._resolve_interval_hours(schedule):
@@ -1034,7 +1052,10 @@ class SchedulerEngine:
                 touch_updated_at=terminate_schedule or execution.status in {'completed', 'failed'})
             if committed and not isinstance(schedule, ScheduleReview) and schedule.schedule_id in self._active_schedules:
                 self._active_schedules[schedule.schedule_id] = schedule
-        if execution.status == "failed" and execution.pyhsl is None:
+        if cleanup_refusal:
+            self._notify_execution_event(schedule, execution, "execution_failed",
+                                         {"error_message": cleanup_refusal, "schedule_active": False})
+        elif execution.status == "failed" and execution.pyhsl is None:
             self._handle_failed_execution(schedule, execution)
         self.run_log_monitor.finish(execution.execution_id)
         with self._jobs_lock:
@@ -1225,9 +1246,9 @@ class SchedulerEngine:
                     if owned or not state:
                         continue
                     execution = self.run_log_monitor.store.execution(state.execution_id)
-                    if execution and execution.status in {"completed", "failed", "cancelled"}:
-                        self._finalize_execution(self.db_manager.get_schedule_by_id(state.schedule_id) or ScheduledExperiment.from_dict(state.schedule), execution, state.terminate_schedule and state.launched)
-                    elif state.state == "terminal":
+                    if not (execution and execution.status in {"completed", "failed", "cancelled"}):
+                        if state.state != "terminal":
+                            continue
                         if state.process_finished:
                             execution = JobExecution.from_dict(state.execution)
                         else:
@@ -1236,7 +1257,8 @@ class SchedulerEngine:
                             execution.end_time = self._ensure_naive_datetime(datetime.fromisoformat(state.end_time)) if state.end_time else current_time
                             if execution.status == "failed":
                                 execution.error_message = f"Hamilton reported run {state.run_guid} as {state.run_state}"
-                        self._finalize_execution(self.db_manager.get_schedule_by_id(state.schedule_id) or ScheduledExperiment.from_dict(state.schedule), execution, state.terminate_schedule and state.launched)
+                    schedule = self.db_manager.get_schedule_by_id(state.schedule_id) or ScheduledExperiment.from_dict(state.schedule)
+                    self._finalize_execution(schedule, execution, state.terminate_schedule and state.launched, state.cleanup_refusal)
                 except Exception:
                     logger.exception("Failed to observe execution %s", observation.execution_id)
 
