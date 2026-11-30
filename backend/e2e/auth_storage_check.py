@@ -91,6 +91,7 @@ PAGE = {'X-Requested-With': 'RobotControl'}
 
 
 def upgrade_checks(check):
+    from backend.e2e.auth_fixture import seed_admin
     from backend import legacy_settings
     from backend.api.sqlite_health import service as health
     from backend.services import auth_upgrade
@@ -108,8 +109,7 @@ def upgrade_checks(check):
             'ROBOTCONTROL_AUTH_DB_FILENAME=accounts.db\n', encoding='utf-8')
         db = AuthDatabase(str(old))
         if existing:
-            hashed = auth_module.AuthService.get_password_hash('stored-password')
-            db.ensure_admin('installed', 'installed@localhost', hashed)
+            hashed = seed_admin(db, 'installed', 'stored-password', 'installed@localhost')
         with patch.object(get_path_manager(), 'data_path', root), \
                 patch.object(get_path_manager(), 'config_path', config), \
                 patch.object(legacy_settings, 'ENV_FILE', env_file), \

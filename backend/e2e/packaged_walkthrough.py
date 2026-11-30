@@ -49,7 +49,7 @@ summary = dict(candidate=str(candidate), automation_disabled=True)
 with packaged_app.isolated_install(candidate, 'relocated-walkthrough-', 'RobotControl') as (relocated, target):
     summary.update(sql_server=target["server"], database=target["database"])
     password = secrets.token_urlsafe(24)
-    packaged_app.seed_admin(relocated, "walkthrough", password)
+    packaged_app.seed_auth_storage(relocated, "walkthrough", password)
     environment = {**os.environ, 'ROBOTCONTROL_AUTO_RECORDING_ENABLED': 'false',
                    'ROBOTCONTROL_SCHEDULER_AUTOSTART_DELAY_SECONDS': 'disabled',
                    'PACKAGED_E2E_PORT': str(PORT)}

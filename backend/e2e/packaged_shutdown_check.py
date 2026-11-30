@@ -26,7 +26,7 @@ def run(candidate):
         number=packaged_app.port(8037)
         assert not packaged_app._listeners(number),"Choose a free PACKAGED_E2E_PORT"
         password=secrets.token_urlsafe(24)
-        packaged_app.seed_admin(root, "admin", password)
+        packaged_app.seed_auth_storage(root, "admin", password)
         env={**os.environ,
              "ROBOTCONTROL_SCHEDULER_AUTOSTART_DELAY_SECONDS":"disabled",
              "ROBOTCONTROL_AUTO_RECORDING_ENABLED":"false"}

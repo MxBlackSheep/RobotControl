@@ -16,19 +16,20 @@ LAB_SETTINGS = (
 )
 
 
-def _file_values(names):
-    # Interpolation uses the same process-over-file precedence as the old loader.
-    values = DotEnv(ENV_FILE, override=False).dict()
-    return {name: values.get(name) for name in names}
+def _file_values():
+    # Match the old loader's process-over-file precedence during interpolation.
+    return DotEnv(ENV_FILE, override=False).dict()
 
 
-def legacy_values(names):
-    return {name: os.environ.get(name, value) for name, value in _file_values(names).items()}
+def legacy_values(*names):
+    values = _file_values()
+    return tuple(os.environ.get(name, values.get(name)) for name in names)
 
 
 @lru_cache(maxsize=1)
 def _lab_defaults():
-    return _file_values(LAB_SETTINGS)
+    values = _file_values()
+    return {name: values.get(name) for name in LAB_SETTINGS}
 
 
 def lab_setting(name, default=None):

@@ -46,23 +46,20 @@ def upgrade_auth_settings():
     done = config / "auth-settings-migrated"
     if done.exists():
         return
-    values = legacy_values((
+    username_key, password_key = "ROBOTCONTROL_ADMIN_USERNAME", "ROBOTCONTROL_ADMIN_PASSWORD"
+    filename, access, refresh, username, password = legacy_values(
         "ROBOTCONTROL_AUTH_DB_FILENAME", "ROBOTCONTROL_ACCESS_TOKEN_SECRET",
-        "ROBOTCONTROL_REFRESH_TOKEN_SECRET", "ROBOTCONTROL_ADMIN_USERNAME", "ROBOTCONTROL_ADMIN_PASSWORD",
-    ))
+        "ROBOTCONTROL_REFRESH_TOKEN_SECRET", username_key, password_key,
+    )
     target = auth_database_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    _copy_auth_database(values["ROBOTCONTROL_AUTH_DB_FILENAME"], target)
-    pair = values["ROBOTCONTROL_ACCESS_TOKEN_SECRET"], values["ROBOTCONTROL_REFRESH_TOKEN_SECRET"]
-    _key_file(pair if all(pair) else None)
-    username, password = values["ROBOTCONTROL_ADMIN_USERNAME"], values["ROBOTCONTROL_ADMIN_PASSWORD"]
-    if username is not None or password is not None:
-        if AuthService.bootstrap_admin(
-            AuthDatabase(),
-            username if username is not None else DEFAULT_ADMIN_USERNAME,
-            password if password is not None else DEFAULT_ADMIN_PASSWORD,
-        ):
-            logger.info("Migrated administrator identity (%s)", ", ".join(
-                name for name in ("ROBOTCONTROL_ADMIN_USERNAME", "ROBOTCONTROL_ADMIN_PASSWORD")
-                if values[name] is not None))
+    _copy_auth_database(filename, target)
+    _key_file((access, refresh) if access and refresh else None)
+    identity = {name: value for name, value in ((username_key, username), (password_key, password))
+                if value is not None}
+    if identity and AuthService.bootstrap_admin(
+        AuthDatabase(), identity.get(username_key, DEFAULT_ADMIN_USERNAME),
+        identity.get(password_key, DEFAULT_ADMIN_PASSWORD),
+    ):
+        logger.info("Migrated administrator identity (%s)", ", ".join(identity))
     done.touch()

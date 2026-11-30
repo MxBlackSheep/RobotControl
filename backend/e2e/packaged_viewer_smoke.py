@@ -65,7 +65,7 @@ with packaged_app.isolated_install(candidate, 'relocated-viewer-', 'different ap
     orphan.mkdir(parents=True)
     (orphan/'partial.txt').write_text('Disposable orphaned reading copy')
     password=secrets.token_urlsafe(24)
-    packaged_app.seed_admin(relocated, "viewer-smoke", password)
+    packaged_app.seed_auth_storage(relocated, "viewer-smoke", password)
     environment={**os.environ,'ROBOTCONTROL_AUTO_RECORDING_ENABLED':'false',
         'ROBOTCONTROL_SCHEDULER_AUTOSTART_DELAY_SECONDS':'disabled',
         'PACKAGED_E2E_PORT':str(PORT)}
@@ -92,7 +92,7 @@ with packaged_app.isolated_install(candidate, 'relocated-viewer-', 'different ap
         request('/api/auth/change-password',dict(current_password=password,new_password=secrets.token_urlsafe(24)),token)
         history=relocated/'data/logs/history'
         history.mkdir(parents=True, exist_ok=True)
-        expected=('Packaged archive verification Î±Î²Î³\r\n'*50000).encode()
+        expected=('Packaged archive verification αβγ\r\n'*50000).encode()
         (history/'packaged-check.log.gz').write_bytes(gzip.compress(expected))
         sources=request('/api/logfiles/sources',token=token)['data']
         root=Path(next(s['path'] for s in sources if s['id']=='robotcontrol_logs'))

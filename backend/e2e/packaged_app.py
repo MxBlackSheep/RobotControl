@@ -26,6 +26,7 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+from unittest.mock import patch
 
 import psutil
 
@@ -47,18 +48,16 @@ def isolated_install(candidate, prefix, folder_name):
         yield relocated, target
 
 
-def seed_admin(relocated, username, password):
-    from backend.services.auth import AuthService
+def seed_auth_storage(relocated, username, password):
+    from backend.e2e.auth_fixture import seed_admin
+    from backend.services.auth import _key_file
     from backend.services.auth_database import AuthDatabase
+    from backend.utils.data_paths import get_path_manager
 
     data = relocated / "data"
-    db = AuthDatabase(str(data / "robotcontrol_auth.db"))
-    if not AuthService.bootstrap_admin(db, username, password):
-        raise AssertionError("The disposable account store already has a bootstrap account")
-    config = data / "config"
-    config.mkdir(exist_ok=True)
-    keys = {name: secrets.token_urlsafe(48) for name in ("access", "refresh")}
-    (config / "token-secrets.json").write_text(json.dumps(keys), encoding="utf-8")
+    with patch.multiple(get_path_manager(), data_path=data, config_path=data / "config"):
+        seed_admin(AuthDatabase(), username, password)
+        _key_file()
 
 
 def check_sql_target(request, token, target):
