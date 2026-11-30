@@ -30,6 +30,8 @@ export default defineConfig(({ mode }) => ({
         target: 'http://localhost:8005',
         changeOrigin: true,
         secure: false,
+        // Pass the browser's own address, so a visitor from another computer is not taken for the lab PC.
+        xfwd: true,
       },
       '/ws': {
         target: 'ws://localhost:8005',
