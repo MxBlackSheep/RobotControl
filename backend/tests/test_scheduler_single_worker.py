@@ -3,6 +3,9 @@ from types import SimpleNamespace
 import time
 from datetime import datetime, timedelta
 from typing import List, Optional
+from unittest.mock import Mock
+
+import pytest
 
 from backend.models import JobExecution, ManualRecoveryState, ScheduledExperiment, TimeoutConfig
 from backend.services.scheduling import scheduler_engine
@@ -113,6 +116,8 @@ class FakeExecutor:
         try:
             time.sleep(0.05)
             FakeExecutor.call_order.append(experiment.schedule_id)
+            if timeout_context and timeout_context.get("terminate_schedule"):
+                execution.hamilton_command = f'HxRun.exe "{timeout_context["cleanup_experiment_path"]}" -t'
             return True
         finally:
             with self.lock:
@@ -242,7 +247,7 @@ def test_busy_hamilton_keeps_job_queued_until_available(monkeypatch, simulation_
     assert schedule.schedule_id not in engine._running_jobs
 
 
-def test_timeout_cleanup_action_disables_schedule(monkeypatch, simulation_config):
+def _timeout_cleanup_job(monkeypatch):
     FakeExecutor.call_order = []
     monkeypatch.setattr(scheduler_engine, "get_scheduling_database_manager", lambda: StubDBManager())
     monkeypatch.setattr(scheduler_engine, "get_hamilton_process_monitor", lambda: StubMonitor())
@@ -279,6 +284,46 @@ def test_timeout_cleanup_action_disables_schedule(monkeypatch, simulation_config
     )
 
     engine._active_schedules[schedule.schedule_id] = schedule
+    return engine, schedule, execution
+
+
+def test_timeout_cleanup_action_disables_schedule(monkeypatch, simulation_config):
+    engine, schedule, execution = _timeout_cleanup_job(monkeypatch)
     engine._execute_job(schedule, execution)
 
     assert schedule.is_active is False
+
+
+def test_refused_timeout_cleanup_advances_schedule(monkeypatch, simulation_config):
+    engine, schedule, execution = _timeout_cleanup_job(monkeypatch)
+
+    refuse = Mock(return_value=False)
+    monkeypatch.setattr(FakeExecutor, "execute_experiment", refuse)
+    interval = timedelta(hours=schedule.interval_hours)
+    earliest = (datetime.now() + interval).replace(second=0, microsecond=0)
+    engine._execute_job(schedule, execution)
+
+    refuse.assert_called_once()
+    assert refuse.call_args.kwargs["timeout_context"]["terminate_schedule"]
+    assert schedule.is_active is True
+    assert earliest <= schedule.start_time <= datetime.now() + interval
+
+
+@pytest.mark.parametrize("stored_status", ["running", "failed"])
+def test_recovery_keeps_schedule_active_after_refused_cleanup(monkeypatch, simulation_config, stored_status):
+    engine, schedule, execution = _timeout_cleanup_job(monkeypatch)
+    monitor = engine.run_log_monitor
+    store = Mock()
+    store.execution.return_value = Mock(status=stored_status) if stored_status == "running" else execution
+    monkeypatch.setattr(monitor, "_store", store)
+    reader = Mock()
+    reader.boundary.return_value = (None, "")
+    monkeypatch.setattr(monitor, "_reader", reader)
+
+    monitor.prepare(schedule, execution, schedule.timeout_config.cleanup_experiment_path, True)
+    execution.status = "failed"
+    monitor.process_finished(execution)
+    engine._evaluate_active_executions(datetime.now())
+
+    assert schedule.is_active is True
+    assert schedule.start_time > datetime.now()

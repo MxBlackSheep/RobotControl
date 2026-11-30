@@ -215,8 +215,6 @@ class ExperimentExecutor:
                     else:
                         result.error_message = NOT_REPORTED_COMPLETE
 
-            execution.hamilton_command = result.command_executed
-
             if result.success:
                 logger.info("Experiment completed successfully: %s", run_target.experiment_name)
                 execution.error_message = None
@@ -292,6 +290,7 @@ class ExperimentExecutor:
                     text=True,
                     creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
                 )
+                execution.hamilton_command = command_str
             
             try:
                 self.run_log_monitor.launched(execution.execution_id, process.pid)

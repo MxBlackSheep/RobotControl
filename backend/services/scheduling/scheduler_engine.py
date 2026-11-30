@@ -1008,7 +1008,8 @@ class SchedulerEngine:
                 execution.end_time = datetime.now()
                 try:
                     self.run_log_monitor.process_finished(execution)
-                    self._finalize_execution(experiment, execution, bool(timeout_context.get('terminate_schedule')))
+                    cleanup_started = bool(timeout_context.get('terminate_schedule') and execution.hamilton_command)
+                    self._finalize_execution(experiment, execution, cleanup_started)
                 except Exception:
                     logger.exception('Could not finalize execution %s', execution.execution_id)
             with self._jobs_lock:
@@ -1225,7 +1226,7 @@ class SchedulerEngine:
                         continue
                     execution = self.run_log_monitor.store.execution(state.execution_id)
                     if execution and execution.status in {"completed", "failed", "cancelled"}:
-                        self._finalize_execution(self.db_manager.get_schedule_by_id(state.schedule_id) or ScheduledExperiment.from_dict(state.schedule), execution, state.terminate_schedule)
+                        self._finalize_execution(self.db_manager.get_schedule_by_id(state.schedule_id) or ScheduledExperiment.from_dict(state.schedule), execution, state.terminate_schedule and state.launched)
                     elif state.state == "terminal":
                         if state.process_finished:
                             execution = JobExecution.from_dict(state.execution)
@@ -1235,7 +1236,7 @@ class SchedulerEngine:
                             execution.end_time = self._ensure_naive_datetime(datetime.fromisoformat(state.end_time)) if state.end_time else current_time
                             if execution.status == "failed":
                                 execution.error_message = f"Hamilton reported run {state.run_guid} as {state.run_state}"
-                        self._finalize_execution(self.db_manager.get_schedule_by_id(state.schedule_id) or ScheduledExperiment.from_dict(state.schedule), execution, state.terminate_schedule)
+                        self._finalize_execution(self.db_manager.get_schedule_by_id(state.schedule_id) or ScheduledExperiment.from_dict(state.schedule), execution, state.terminate_schedule and state.launched)
                 except Exception:
                     logger.exception("Failed to observe execution %s", observation.execution_id)
 
