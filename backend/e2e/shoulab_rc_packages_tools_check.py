@@ -1,6 +1,6 @@
 """Convert existing tools over HTTP; compare output with the pinned prior sources.
 
-Run: .venv/Scripts/python.exe -m backend.e2e.bundled_tools_check
+Run: .venv/Scripts/python.exe -m backend.e2e.shoulab_rc_packages_tools_check
 Uses the disposable SQL adapter, never the laboratory database or hardware.
 
 Failure cases: Culture history and Delete Experiment each import as one Python file
@@ -32,16 +32,16 @@ BASE = '/api/database/tools'
 
 
 def run(packages=SHOULAB_RC_PACKAGES, compare_workbooks=None):
-    evidence = ROOT/'test-output/bundled-tools-verification'
+    evidence = ROOT/'test-output/shoulab-rc-packages-tools-verification'
     evidence.mkdir(parents=True, exist_ok=True)
-    result = dict(command='.venv/Scripts/python.exe -m backend.e2e.bundled_tools_check', baseline=BASELINE,
+    result = dict(command='.venv/Scripts/python.exe -m backend.e2e.shoulab_rc_packages_tools_check', baseline=BASELINE,
                   fixture='backend/e2e/database_fixture.py: disposable SQLite adapter, experiments 42 and 43', checks=[], passed=False)
     sources = {
         'culture-history': packages / 'culture-history/culture_history.py',
         'delete-experiment': packages / 'delete-experiment/delete_experiment.py',
     }
     try:
-        with tempfile.TemporaryDirectory(prefix='rc-bundled-tools-') as temp:
+        with tempfile.TemporaryDirectory(prefix='rc-shoulab-rc-packages-tools-') as temp:
             temp = Path(temp); defaults = temp/'defaults'
             for slug in sources:
                 folder=defaults/slug; folder.mkdir(parents=True)

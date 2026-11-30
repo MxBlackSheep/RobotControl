@@ -52,11 +52,11 @@ AREAS = {
         "backend/services/report_*.py backend/services/tool_definition.py frontend/src/components/DatabaseTools.tsx "
         "frontend/src/components/DatabasePackages.tsx frontend/src/components/ToolAuthoring.tsx "
         "frontend/src/components/Report*.tsx frontend/src/pages/DatabasePage.tsx database_packages/examples/*",
-        e2e="database_tools database_settings_upgrade bundled_tools draft_replace tool_authoring package_upgrade "
+        e2e="database_tools database_settings_upgrade shoulab_rc_packages_tools draft_replace tool_authoring package_upgrade "
             "experiment_registration preparation_step database_workspace",
         browser="database-tools database-workspace experiments scheduling-lab"),
     "ShouLab-RC-Packages": area("backend/e2e/culture_history_upstream.py",
-                         e2e="bundled_tools database_tools", browser="database-tools"),
+                         e2e="shoulab_rc_packages_tools database_tools", browser="database-tools"),
     "Experiment registration": area(
         "backend/api/experiments.py backend/services/experiments.py",
         e2e="experiment_registration service_unavailable package_upgrade", browser="experiments system-pages"),
@@ -214,7 +214,7 @@ def plan(paths):
     if checks or units or full or package_checks:
         print("$env:PYTHONPATH = (Get-Location).Path")
     shoulab_rc_packages_checks = {"database_tools", "database_workspace", "draft_replace", "experiment_registration",
-                      "package_upgrade", "stored_data", "tool_authoring", "bundled_tools"}
+                      "package_upgrade", "stored_data", "tool_authoring", "shoulab_rc_packages_tools"}
     if full or specs or package_checks or any(Path(p).stem.removesuffix("_check") in shoulab_rc_packages_checks for p in checks):
         print(f"{UV} build_scripts/shoulab_rc_packages.py")
     if full or "backend/tests/test_h264_encoder.py" in units or "backend/e2e/clip_transcode_check.py" in checks:

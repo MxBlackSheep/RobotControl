@@ -6,7 +6,7 @@ database operations). The screens are described in
 [the frontend database guide](../frontend/database-frontend-maintenance-guide.md).
 How scheduling prepares laboratory data is in
 [the scheduling guide](scheduling-maintenance-guide.md). The package format, contract
-versions, bundled tool details and authoring steps are owned by
+versions, ShouLab-RC-Packages tool details and authoring steps are owned by
 [database_packages/CONTRACT.md](../../../database_packages/CONTRACT.md) and
 [database_packages/README.md](../../../database_packages/README.md).
 
@@ -272,8 +272,8 @@ failure cases in its header:
 - `backend.e2e.database_tools_check`: operations, receipts, scheduler guard, workbook parity.
 - `backend.e2e.database_workspace_check`: viewer, account creation and rollback, operation
   connection revisions.
-- `backend.e2e.tool_authoring_check`, `bundled_tools_check`: real SQL permissions, lookup
-  order, authoring, publication and bundled tool updates. They and the other SQL checks take
+- `backend.e2e.tool_authoring_check`, `shoulab_rc_packages_tools_check`: real SQL permissions, lookup
+  order, authoring, publication and ShouLab-RC-Packages tool updates. They and the other SQL checks take
   their disposable databases from `backend/e2e/sql_server_fixture.py`.
 - `backend.e2e.packaged_database_smoke`: the same boundary in a relocated executable.
 - `backend.e2e.draft_replace_check [--stress N]`: draft writes while another program has the
