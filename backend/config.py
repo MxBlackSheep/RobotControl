@@ -2,32 +2,55 @@
 Simplified Configuration Management for RobotControl Backend
 """
 
+import json
+import logging
 import os
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 from backend.utils.data_paths import get_path_manager
 
-
-from dotenv import load_dotenv
 load_dotenv(Path(__file__).with_name(".env"))
+
+
+def _built_in_target(folder: Path) -> dict:
+    path = folder / "built-in-connection.json"
+    try:
+        target = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(target, dict) or target.keys() != {"server", "database"}:
+            raise ValueError("expected an object with server and database")
+        for key, value in target.items():
+            if not isinstance(value, str) or not value.strip() or not value.isprintable():
+                raise ValueError(f"{key} must be a non-empty, printable string")
+            # Both values enter ODBC attributes. The database also names a backup file
+            # and a bracketed SQL identifier in backup/restore scripts.
+            forbidden = ";{}" if key == "server" else ';{}<>:"/\\|?*]'
+            if any(char in value for char in forbidden) or (key == "database" and "$(" in value):
+                raise ValueError(f"{key} contains an unsupported character")
+            target[key] = value.strip()
+        return target
+    except OSError as exc:
+        if not isinstance(exc, FileNotFoundError):
+            logging.getLogger(__name__).warning("Cannot read %s; using the default SQL target: %s", path, exc)
+        return {"server": r"LOCALHOST\HAMILTON", "database": "EvoYeast"}
+    except ValueError as exc:
+        error = f"Invalid {path.name}: {exc}"
+        logging.getLogger(__name__).error(error)
+        return {"server": None, "database": None, "error": error}
+
 
 class Settings:
     """Simplified settings configuration"""
-    
-    # Database configuration - easily configurable via environment variables
-    # Development VM SQL Server
-    VM_SQL_SERVER: str = os.getenv("VM_SQL_SERVER", "192.168.3.21,50131")
-    VM_SQL_USER: str = os.getenv("VM_SQL_USER", "Hamilton") 
-    VM_SQL_PASSWORD: str = os.getenv("VM_SQL_PASSWORD", "mkdpw:V43")
     
     # Backup folder, relative to the app root unless absolute. SQL Server writes
     # the .bak to this same path, so it must be reachable under this name by both.
     LOCAL_BACKUP_PATH: str = os.getenv("LOCAL_BACKUP_PATH", "data/backups")
     
+    _path_manager = get_path_manager()
     DB_CONFIG_PRIMARY = {
         "driver": "{ODBC Driver 11 for SQL Server}",
-        "server": "LOCALHOST\\HAMILTON",
-        "database": "EvoYeast",
+        **_built_in_target(_path_manager.config_path),
         "user": "Hamilton",
         "password": "mkdpw:V43",
         "trust_connection": "no",
@@ -35,7 +58,6 @@ class Settings:
     }
     
     # File paths
-    _path_manager = get_path_manager()
     VIDEO_PATH: Path = _path_manager.videos_path
 
 # Camera system configuration

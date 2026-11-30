@@ -14,15 +14,44 @@ identity, and no production route is added for tests. Failure cases:
 Each caller stops only the process it started (in its finally block); nothing here stops
 or calls a shutdown route on a server it did not start.
 """
+from contextlib import contextmanager
 from http.cookies import SimpleCookie
 import json
 import os
+import secrets
+import shutil
 import socket
 import subprocess
 import time
 import urllib.request
 
 import psutil
+
+
+@contextmanager
+def isolated_install(candidate, relocated):
+    """Keep the test SQL port exclusively bound, without a listener, through shutdown."""
+    shutil.copytree(candidate, relocated, ignore=shutil.ignore_patterns('data'))
+    with socket.socket() as reservation:
+        reservation.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        reservation.bind(('127.0.0.1', 0))
+        target = dict(server=f'127.0.0.1,{reservation.getsockname()[1]}',
+                      database='rc_packaged_' + secrets.token_hex(12))
+        folder = relocated / 'data/config'
+        folder.mkdir(parents=True)
+        (folder / 'built-in-connection.json').write_text(json.dumps(target), encoding='utf-8')
+        yield relocated, target
+
+
+def check_sql_target(request, token, target):
+    failure = "the app's built-in SQL target is not the test target"
+    try:
+        entry = request('/api/monitoring/databases', token=token)['data']['built_in']
+        observed = {key: entry[key] for key in ('id', 'server', 'database', 'state')}
+    except Exception as error:
+        raise AssertionError(f'{failure}: {error}') from error
+    if observed != dict(target, id='built-in', state='failed'):
+        raise AssertionError(f'{failure}: expected {target} to be disconnected, got {observed}')
 
 
 def port(default):

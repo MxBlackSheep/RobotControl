@@ -67,6 +67,8 @@ class DatabaseService:
     # ------------------------------------------------------------------
     def _open_connection(self) -> Tuple[pyodbc.Connection, str]:
         config = self._primary_config
+        if config.get("error"):
+            raise DatabaseConnectionError(config["error"])
         conn_str = build_connection_string(config)
         timeout = config.get("timeout", 5)
 

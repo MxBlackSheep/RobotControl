@@ -17,7 +17,6 @@ import hashlib
 import json
 import os
 import secrets
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -61,26 +60,24 @@ def request(path, body=None, token=None, method=None):
         return json.loads(data) if 'application/json' in response.headers.get('Content-Type','') else data
 
 
-with tempfile.TemporaryDirectory(prefix='relocated-viewer-',dir=ROOT/'test-output') as temp:
-    relocated=Path(temp)/'different application folder'
-    shutil.copytree(candidate,relocated,ignore=shutil.ignore_patterns('data'))
-    history=relocated/'data/logs/history'
-    history.mkdir(parents=True)
+with (tempfile.TemporaryDirectory(prefix='relocated-viewer-',dir=ROOT/'test-output') as temp,
+      packaged_app.isolated_install(candidate, Path(temp)/'different application folder') as (relocated, target)):
+    # This orphan must predate launch to exercise startup cleanup.
     orphan=relocated/'data/temp/log-readers/reader-process-2147483647-fixture'
     orphan.mkdir(parents=True)
     (orphan/'partial.txt').write_text('Disposable orphaned reading copy')
-    expected=('Packaged archive verification αβγ\r\n'*50000).encode()
-    (history/'packaged-check.log.gz').write_bytes(gzip.compress(expected))
     password=secrets.token_urlsafe(24)
     environment={**os.environ,'ROBOTCONTROL_AUTO_RECORDING_ENABLED':'false',
         'ROBOTCONTROL_SCHEDULER_AUTOSTART_DELAY_SECONDS':'disabled',
         'ROBOTCONTROL_ADMIN_USERNAME':'viewer-smoke','ROBOTCONTROL_ADMIN_PASSWORD':password,
         'ROBOTCONTROL_ACCESS_TOKEN_SECRET':secrets.token_urlsafe(32),
         'ROBOTCONTROL_REFRESH_TOKEN_SECRET':secrets.token_urlsafe(32),
-        'VM_SQL_SERVER':'127.0.0.1,1','PACKAGED_E2E_PORT':str(PORT)}
+        'PACKAGED_E2E_PORT':str(PORT)}
     proc=packaged_app.launch(relocated,environment,PORT)
     try:
         packaged_app.wait_until_serving(proc,PORT,lambda:request('/health'))
+        token=packaged_app.sign_in(PORT,'viewer-smoke',password)
+        packaged_app.check_sql_target(request, token, target)
         result['checks'].append('packaged health')
         assert not orphan.exists()
         result['checks'].append('startup removes orphaned reading copies')
@@ -96,8 +93,11 @@ with tempfile.TemporaryDirectory(prefix='relocated-viewer-',dir=ROOT/'test-outpu
                 assert error.code==404,(hidden,error.code)
         assert 'assets/' in request('/scheduling').decode()
         result['checks'].append('no API docs, source maps or bundle report; missing assets 404, page routes serve the app')
-        token=packaged_app.sign_in(PORT,'viewer-smoke',password)
         request('/api/auth/change-password',dict(current_password=password,new_password=secrets.token_urlsafe(24)),token)
+        history=relocated/'data/logs/history'
+        history.mkdir(parents=True, exist_ok=True)
+        expected=('Packaged archive verification αβγ\r\n'*50000).encode()
+        (history/'packaged-check.log.gz').write_bytes(gzip.compress(expected))
         sources=request('/api/logfiles/sources',token=token)['data']
         root=Path(next(s['path'] for s in sources if s['id']=='robotcontrol_logs'))
         assert root.resolve()==(relocated/'data/logs').resolve()
