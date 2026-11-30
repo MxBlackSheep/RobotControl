@@ -339,8 +339,10 @@ def schedule_upgrade_checks(root):
     from backend.services.scheduling.schedule_check import check_schedule
     with patch.object(module, 'get_data_path', return_value=root):
         db = module.SQLiteSchedulingDatabase('old-schedules.db')
+        method = root / 'fixture.med'
+        method.touch()
         for key in ('hourly', 'cron', 'noop', 'write', 'cleanup'):
-            assert db.create_schedule(ScheduledExperiment(key, key, 'fixture.med', 'once'))
+            assert db.create_schedule(ScheduledExperiment(key, key, str(method), 'once'))
         with db._get_connection() as conn:
             conn.execute('DELETE FROM SchemaMigrations WHERE version > 2')
             conn.execute("UPDATE ScheduledExperiments SET schedule_type=schedule_id WHERE schedule_id IN ('hourly', 'cron')")
@@ -356,6 +358,7 @@ def schedule_upgrade_checks(root):
         for key in ('cron', 'write', 'cleanup'):
             assert db.get_schedule_by_id(key).review_reason
         assert db.get_schedule_by_id('write').prerequisites == ['ScheduledToRun', 'EvoYeastExperiment:42|set']
+        token_recovery_check(db, root)
         for kind in ('cron', 'hourly'):
             try:
                 check_schedule({**hourly.to_dict(), 'schedule_type': kind})
@@ -364,6 +367,74 @@ def schedule_upgrade_checks(root):
             else:
                 raise AssertionError(f'{kind} must no longer be accepted')
     print('PASS: hourly upgrade, no-write token upgrade and cron/write-token/cleanup review')
+
+
+def token_recovery_check(db, root):
+    from unittest.mock import Mock
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from backend.api import scheduling as api
+    from backend.e2e.preparation_step_check import PACKAGE, package
+    from backend.models import JobExecution
+    from backend.services.auth import get_current_user
+    from backend.services.database_tools import DatabaseTools
+    from backend.services.scheduling import experiment_executor as runner
+    from backend.services.sqlite_safety import SafetyConflict
+    from backend.tests.test_sqlite_safety import engine
+
+    scheduler = engine(db)
+    manager = scheduler.db_manager
+    original = db.get_schedule_by_id('write')
+    defaults = root / 'no-defaults'
+    defaults.mkdir()
+    service = DatabaseTools(root / 'token-tools', defaults)
+    service.catalogue.install(package('1.0.0'))
+    target = dict(id='writer', server='fixture', database='fixture')
+    app = FastAPI()
+    app.include_router(api.router)
+    role = 'user'
+    app.dependency_overrides[get_current_user] = lambda: dict(username=role, role=role)
+    inputs = dict(mode='ok')
+    body = dict(preparation=dict(tool_id=PACKAGE, inputs=inputs), expected_updated_at=original.updated_at.isoformat())
+    with (patch.object(api, 'get_services', return_value=(scheduler, manager, None)),
+          patch.object(api, 'log_action'),
+          patch('backend.services.database_tools.get_database_tools', return_value=service),
+          patch.object(service.sources, 'operation_target', return_value=target),
+          TestClient(app, client=('127.0.0.1', 1)) as client):
+        reply = client.put('/api/scheduling/write', json=body)
+        assert reply.status_code == 403, reply.text
+        held = db.get_schedule_by_id('write')
+        assert held.prerequisites == original.prerequisites and held.preparation is None
+        # Exercise the same last eligibility check that encloses the process launch.
+        with patch.object(scheduler, '_simulation_block_reason', return_value=None):
+            try:
+                with scheduler.launch_guard(held, JobExecution('blocked', 'write', 'running')):
+                    raise AssertionError('Schedule with old preparation tokens reached launch')
+            except SafetyConflict as exc:
+                assert str(exc) == 'The schedule is no longer eligible to run', exc
+            assert not db.get_execution_history('write')
+
+            role = 'admin'
+            reply = client.put('/api/scheduling/write', json=body)
+            assert reply.status_code == 200, reply.text
+            saved = db.get_schedule_by_id('write')
+            assert saved.prerequisites == [] and saved.preparation['inputs'] == inputs
+            assert service.preparation_state(saved.preparation) == 'ready'
+            execution = JobExecution('repaired', 'write', 'running')
+            monitor = Mock()
+            monitor.check.return_value.run_state = 'Complete'
+            with (patch.object(runner, 'get_scheduling_database_manager', return_value=manager),
+                  patch.object(runner, 'get_experiment_discovery_service'),
+                  patch.object(service, 'prepare_for_run', return_value='prepared') as prepare,
+                  patch.object(runner.subprocess, 'Popen') as launch):
+                launch.return_value.communicate.return_value = ('', '')
+                launch.return_value.returncode = 0
+                executor = runner.ExperimentExecutor(monitor, scheduler.launch_guard, runner.ExecutionConfig(hxrun_path='fixture.exe'))
+                assert executor.execute_experiment(saved, execution), execution.error_message
+                prepare.assert_called_once()
+                assert prepare.call_args.args[0] == saved.preparation
+                launch.assert_called_once()
+    print('PASS: stored preparation tokens block launch until an administrator saves a replacement and runs it')
 
 
 def route_error_checks():

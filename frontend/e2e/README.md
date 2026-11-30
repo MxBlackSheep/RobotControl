@@ -177,7 +177,9 @@ Set-Location ..
 
 Run only the rows that match the change. The workbook comparison runs
 `backend/e2e/culture_history_upstream.py`, the unmodified revision named in
-`database_packages/culture-history/UPSTREAM.txt`; it checks selection and output against
+`build/starter-packages/culture-history/UPSTREAM.txt`. The starter sources and package-owned
+checks live in `ShouLab-RC-Packages`. RobotControl stages the pinned copy with
+`build_scripts/starter_packages.py`. The workbook comparison checks selection and output against
 that script with legacy pandas string inference, including culture 98500000 on plate
 985. `--evidence` keeps an earlier release's results; `packaged_database_smoke
 --report-package ZIP` checks a package-only correction against an existing executable

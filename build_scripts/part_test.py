@@ -63,7 +63,7 @@ AREAS = {
     "Run execution": area(
         "backend/services/scheduling/experiment_executor.py backend/services/scheduling/pre_execution.py",
         units="hxrun_maintenance_executor scheduler_single_worker run_log_monitor",
-        e2e="failed_occurrence package_upgrade preparation_step pyhsl_runner restore_guard simulation_mode"),
+        e2e="failed_occurrence package_upgrade preparation_step pyhsl_runner restore_guard simulation_mode stored_data"),
     "Method library": area(
         "backend/services/scheduling/method_library.py backend/services/scheduling/experiment_discovery.py",
         units="method_import method_library method_path_change", browser="operations",

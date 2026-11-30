@@ -38,9 +38,10 @@ versions, bundled tool details and authoring steps are owned by
   journal, under `data/database-tools/report-drafts`. `tool_definition.py` reads `TOOL`.
 - `api/database_tools.py`: every `/api/database/tools` route.
 - `build_scripts/database_package.py`: `create` and `build` for authors; neither runs package code.
-- `database_packages/`: bundled starter packages Culture history, Delete Experiment and Select
-  EvoYeast experiment (1.0.1), Champions experiment (1.0.1), and Plate data export (1.1.0; upstream code vendored as helper
-  modules, compared with the desktop tool by `backend/e2e/plate_export_check.py`). Each `CHANGELOG.md` section is the default history message
+- `ShouLab-RC-Packages` holds the five starter packages and their checks. Its
+  `checks/plate_export_check.py` compares Plate data export with the upstream desktop tool.
+  RobotControl stages the pinned sources in `build/starter-packages` with
+  `build_scripts/starter_packages.py`. Each `CHANGELOG.md` section is the default history message
   for its version and the import review's suggested note (`changelog_note` in
   `database_packages.py`). Publishing a draft adds its change note as the new version's
   section (`changelog_with_note`, called from `ReportAuthoring.archive(note=…)`) when
