@@ -1,4 +1,4 @@
-"""Compatibility with backend/.env for the six lab settings awaiting admin Settings."""
+"""Compatibility with backend/.env for the five lab settings awaiting admin Settings."""
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -11,7 +11,6 @@ LAB_SETTINGS = (
     "ROBOTCONTROL_AUTO_RECORDING_ENABLED",
     "ROBOTCONTROL_SCHEDULER_AUTOSTART_DELAY_SECONDS",
     "ROBOTCONTROL_LABWARE_DATABASE",
-    "ROBOTCONTROL_PYHSL_DATA_DIR",
     "ROBOTCONTROL_HAMILTON_LOG_PATH",
 )
 
