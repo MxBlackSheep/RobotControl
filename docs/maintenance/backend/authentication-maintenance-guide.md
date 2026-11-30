@@ -89,7 +89,7 @@ This guide walks through the authentication stack so you always know **which fil
 
 - **Login / Register UI**  
   - `frontend/src/pages/LoginPage.tsx` uses `AuthContext.login`.  
-  - Registration UI (if enabled) calls `authAPI.register`.
+  - Accounts are created only at the lab PC: `POST /api/auth/register` answers 403 "Accounts are created at the lab PC." to any connection that is not local (same rule as the default-password refusal), and the sign-in page shows "Need an account? Register now" only when the public `GET /api/auth/sign-up` answers `allowed: true`. Check: `backend/tests/test_auth.py`.
 
 - **Session awareness**  
   - `AuthContext` asks `/api/auth/me` on every page load; the cookies themselves are invisible to page code.

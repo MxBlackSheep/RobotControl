@@ -109,6 +109,31 @@ def test_api_registration_and_login():
     assert login_response.cookies.get("rc_access") and login_response.cookies.get("rc_refresh")
 
 
+@pytest.mark.parametrize(("peer", "headers"), [
+    ("192.168.1.50", {}),
+    ("127.0.0.1", {"cf-connecting-ip": "203.0.113.5"}),
+], ids=["lan", "tunnel"])
+def test_remote_registration_refused(peer, headers):
+    remote = TestClient(app, client=(peer, 50000), headers={"X-Requested-With": "RobotControl", **headers})
+    payload = {"username": "visitor", "email": "visitor@example.com", "password": "SecurePass!1"}
+    response = remote.post("/api/auth/register", json=payload)
+    assert response.status_code == 403
+    assert response.json()["message"] == "Accounts are created at the lab PC."
+    assert get_service().db.get_user_by_username("visitor") is None
+
+
+@pytest.mark.parametrize(("peer", "headers", "allowed"), [
+    ("127.0.0.1", {}, True),
+    ("192.168.1.50", {}, False),
+    ("127.0.0.1", {"cf-connecting-ip": "203.0.113.5"}, False),
+], ids=["local", "lan", "tunnel"])
+def test_public_sign_up_availability(peer, headers, allowed):
+    visitor = TestClient(app, client=(peer, 50000), headers=headers)
+    response = visitor.get("/api/auth/sign-up")
+    assert response.status_code == 200
+    assert response.json() == {"success": True, "message": "Success", "data": {"allowed": allowed}}
+
+
 def test_api_change_password_and_refresh():
     register_response = client.post(
         "/api/auth/register",

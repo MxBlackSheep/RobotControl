@@ -113,6 +113,8 @@ export const authAPI = {
   register: (username: string, email: string, password: string) =>
     api.post('/api/auth/register', { username, email, password }),
 
+  signUp: () => api.get('/api/auth/sign-up'),
+
   requestPasswordReset: (payload: { username?: string; email?: string; note?: string }) =>
     api.post('/api/auth/password-reset/request', payload),
 
