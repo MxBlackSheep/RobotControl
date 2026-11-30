@@ -9,6 +9,7 @@ or review appearing during acquisition must leave the same occurrence pending.
 """
 import _winapi
 from contextlib import ExitStack
+import json
 import multiprocessing as mp
 import os
 from pathlib import Path
@@ -60,6 +61,8 @@ def holder(name, ready, release):
 
 
 def peer(name, executable, ready, start, launched):
+    # Resolve Windows platform information before timing the short-lived child.
+    assert platform.system() == 'Windows'
     handle = _winapi.CreateMutexW(0, False, name)
     ready.set()
     try:
@@ -118,11 +121,14 @@ def check(root, case, first=None):
         execution_id = history()[0]['execution_id']
         process = None
         acquire = se.VenusStartLock.acquire
-        if case in ('visibility', 'access_denied'):
+        if case in ('visibility', 'visibility_timeout', 'access_denied'):
             # The broad scan omits the child and per-process name lookups are denied.
             stack.enter_context(patch.object(HamiltonProcessMonitor, 'get_hamilton_processes', return_value=[]))
             stack.enter_context(patch.object(psutil.Process, 'name', side_effect=psutil.AccessDenied()))
-            if case == 'visibility':
+            if case in ('visibility', 'visibility_timeout'):
+                if case == 'visibility_timeout':
+                    stack.enter_context(patch.object(venus_start_lock, 'VISIBILITY_TIMEOUT_SECONDS', .35))
+                    warning = stack.enter_context(patch.object(venus_start_lock.logger, 'warning'))
                 snapshot = venus_start_lock._kernel32.CreateToolhelp32Snapshot
                 def delayed_snapshot(flags, pid):
                     return snapshot(flags, pid) if release.is_set() else _winapi.INVALID_HANDLE_VALUE
@@ -136,7 +142,9 @@ def check(root, case, first=None):
                 ready.set()
                 return acquire(lock)
             stack.enter_context(patch.object(se.VenusStartLock, 'acquire', acquiring))
-            stack.enter_context(patch.dict(os.environ, ROBOTCONTROL_PYHSL_DATA_DIR=str(root)))
+            install = root / 'install'
+            install.mkdir()
+            (install / 'current.json').write_text(json.dumps({'data': str(root)}))
         elif case == 'race':
             process = mp.Process(target=peer, args=(name, executable, ready, release, peer_launched))
             def synchronize(lock):
@@ -178,6 +186,7 @@ def check(root, case, first=None):
                 assert not fixture.prepared and not started.is_set(), 'prepared or launched while peer held mutex'
                 assert [(r['execution_id'], r['status']) for r in history()] == [(execution_id, 'pending')]
                 if case == 'held':
+                    assert engine._get_queue_waiting_reason(schedule.schedule_id) == 'PyHSL is starting a run'
                     release.set()
                 else:
                     process.kill()
@@ -195,12 +204,15 @@ def check(root, case, first=None):
                     assert started.is_set() == (first == 'worker')
             elif case != 'failed':
                 assert started.wait(10)
-                if case == 'visibility':
+                if case in ('visibility', 'visibility_timeout'):
                     assert _winapi.WaitForSingleObject(handle, 150) == _winapi.WAIT_TIMEOUT, 'released before visibility'
-                    release.set()
+                    if case == 'visibility':
+                        release.set()
                 assert _winapi.WaitForSingleObject(handle, 1000) == 0, 'running method holds mutex'
                 _winapi.ReleaseMutex(handle)
                 assert child.poll() is None, 'mutex release waited for child exit'
+                if case == 'visibility_timeout':
+                    warning.assert_called_once()
             if case != 'race' or started.is_set():
                 eventually(lambda: history()[0]['status'] in ('completed', 'failed'), 'execution did not finish')
                 assert history()[0]['status'] == ('failed' if case == 'failed' else 'completed')
@@ -222,7 +234,7 @@ def check(root, case, first=None):
 
 
 if __name__ == '__main__':
-    for case in ('access_denied', 'visibility', 'review', 'unreadable', 'held', 'abandoned', 'failed'):
+    for case in ('access_denied', 'visibility', 'visibility_timeout', 'review', 'unreadable', 'held', 'abandoned', 'failed'):
         with tempfile.TemporaryDirectory() as folder:
             check(Path(folder), case)
     for first in ['worker', 'peer'] + [None] * 10:

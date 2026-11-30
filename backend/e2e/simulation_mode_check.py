@@ -56,8 +56,7 @@ def cfg_bytes(section, key, value, *, version=3, encoding=1):
 @contextmanager
 def absent_run_control(root):
     """Isolate install discovery from the workstation."""
-    with (patch('backend.services.pyhsl_client.PYHSL_INSTALL', Path(root) / 'install'),
-          patch.dict('os.environ', ROBOTCONTROL_PYHSL_DATA_DIR='')):
+    with patch('backend.services.pyhsl_client.PYHSL_INSTALL', Path(root) / 'install'):
         yield
 
 

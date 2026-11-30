@@ -7,16 +7,14 @@ only its stored result. It never waits for the service or takes a scheduler lock
 Scheduled runs use `scheduling/pyhsl_runner.py`. No Stop, Pause or
 Resume route is called, and RobotControl never opens Run Control itself.
 
-Set `ROBOTCONTROL_PYHSL_DATA_DIR` to the PyHSL data folder. Otherwise discovery
-uses the `data` field in the install base's `current.json`, falling back to its
-`data` folder. The default install base is `C:\PyHSL`.
+Run Control discovery uses the `data` field in `C:\PyHSL\current.json`.
 
-Scheduled VENUS methods read `sessions/app/requires_review.json` under the shared
-VENUS start mutex, using the environment override or the manifest's `data` folder.
+Before starting a scheduled VENUS method, RobotControl holds the shared VENUS start
+mutex while it reads `sessions/app/requires_review.json` from that data folder.
 PyHSL creates the list during installation, opens an entry before starting each run,
 and keeps it open while the run needs review. An empty `open` object permits dispatch.
 Any open entry, a missing or unreadable list, or a damaged manifest holds the occurrence.
-With neither an override nor a manifest, the queue can proceed.
+Only an absent install folder permits dispatch without a readable install record.
 
 Each request rereads discovery, verifies the health response's instance ID, then
 reads the machine token. Use only that token; never access or use the bootstrap

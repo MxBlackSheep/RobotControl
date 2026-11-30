@@ -640,7 +640,9 @@ def change_during_queue_read(stop):
 
 
 def saved_review_gate():
-    with fixture(allow_venus=True) as f, patch.object(PyHslClient, '_request') as request:
+    with (fixture(allow_venus=True) as f, patch.object(PyHslClient, '_request') as request,
+          patch.object(se, 'time', wraps=time) as clock):
+        clock.monotonic.return_value = 1000
         f.returncode, f.stderr, f.sql_state = 0, '', 'Complete'
         review_file = f.app_dir / 'requires_review.json'
         open_review = json.dumps({'open': {'a' * 32: None}, 'cleared': []})
@@ -653,10 +655,17 @@ def saved_review_gate():
             assert f.engine.run_log_monitor.store.execution(eid).status == 'pending'
         waiting('Waiting for a PyHSL run or review')
         (f.app_dir / 'instance.json').unlink()
+        clock.monotonic.return_value = 1179
         review_file.write_text('{bad')
         waiting('PyHSL review list cannot be read')
+        assert not f.sent, 'short VENUS hold sent an alert'
+        clock.monotonic.return_value = 1180
+        until(lambda: any(trigger == 'pyhsl_unavailable' for trigger, _, _ in f.sent))
+        assert f.sent[0][1]['note'] == 'PyHSL review list cannot be read'
+        assert 'PyHSL review list cannot be read' in f.sent[0][2].text()
         review_file.write_text(open_review)
         waiting('Waiting for a PyHSL run or review')
+        assert [trigger for trigger, _, _ in f.sent] == ['pyhsl_unavailable']
         review_file.write_text('{"open": {}, "cleared": []}')
         assert finished(f, eid).status == 'completed'
         assert f.prepared == [eid] and len(f.launched) == 1
@@ -673,6 +682,17 @@ def saved_review_gate():
         request.assert_not_called()
 
 
+def pinned_review_file():
+    with fixture() as f:
+        alternate = f.root / 'install' / 'data'
+        app = alternate / 'sessions' / 'app'
+        app.mkdir(parents=True)
+        (app / 'requires_review.json').write_text('{"open": {}, "cleared": []}')
+        (f.app_dir / 'requires_review.json').write_text('{"open": {"run": {}}, "cleared": []}')
+        with patch.object(os.environ, 'get', return_value=str(alternate)):
+            assert venus_dispatch_reason() == 'Waiting for a PyHSL run or review'
+
+
 def saved_review_files():
     unreadable = 'PyHSL review list cannot be read'
     with fixture(allow_venus=True) as f:
@@ -682,8 +702,6 @@ def saved_review_files():
         manifest = install / 'current.json'
         review_file = f.app_dir / 'requires_review.json'
         assert venus_dispatch_reason() is None
-        with patch.dict(os.environ, ROBOTCONTROL_PYHSL_DATA_DIR=str(f.root / 'absent')):
-            assert venus_dispatch_reason() == unreadable
         review_file.unlink()
         assert venus_dispatch_reason() == unreadable
         for raw in ('{"open":{},"cleared":null}', '', '{bad', '[]', '{}', '{"open":{},"cleared":{}}',
@@ -700,8 +718,8 @@ def saved_review_files():
         manifest.mkdir()
         assert venus_dispatch_reason() == 'PyHSL install record cannot be read'
         manifest.rmdir()
-        # A bare fallback folder does not establish an install.
-        (install / 'data').mkdir()
+        assert venus_dispatch_reason() == 'PyHSL install record cannot be read'
+        install.rmdir()
         assert venus_dispatch_reason() is None
         f.returncode, f.stderr, f.sql_state = 0, '', 'Complete'
         assert finished(f, dispatch(f, venus)).status == 'completed' and len(f.launched) == 1
@@ -1009,7 +1027,7 @@ def run():
     try:
         change_during_queue_read(stop=False)
         change_during_queue_read(stop=True)
-        for check in (saved_review_gate, saved_review_files, interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
+        for check in (pinned_review_file, saved_review_gate, saved_review_files, interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
             check()
             print(f'PASS {check.__name__}', flush=True)
         assert TOKEN not in logs.getvalue()

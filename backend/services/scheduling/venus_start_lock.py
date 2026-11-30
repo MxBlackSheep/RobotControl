@@ -27,6 +27,8 @@ if os.name == 'nt':
     _create_mutex.restype = wintypes.HANDLE
 
 MUTEX_NAME = r'Global\PyHSL.VenusStart'
+VISIBILITY_TIMEOUT_SECONDS = 30
+_LOCK_UNAVAILABLE = "VENUS start lock cannot be opened"
 _SYNCHRONIZE = 0x00100000
 _MUTEX_MODIFY_STATE = 0x0001
 logger = logging.getLogger(__name__)
@@ -55,22 +57,25 @@ class VenusStartLock:
     def __init__(self):
         self._handle = None
 
-    def acquire(self):
+    def acquire(self) -> str | None:
+        """Return the queue wait reason, or None when dispatch may continue."""
         if os.name != 'nt':
-            return True
+            return None
         handle = _create_mutex(None, MUTEX_NAME, 0, _SYNCHRONIZE | _MUTEX_MODIFY_STATE)
         if not handle:
             logger.warning('Cannot open VENUS start mutex: %s', ctypes.WinError(ctypes.get_last_error()))
-            return False
+            return _LOCK_UNAVAILABLE
         try:
             result = _winapi.WaitForSingleObject(handle, 3000)
             if result in (_winapi.WAIT_OBJECT_0, _winapi.WAIT_ABANDONED_0):
                 self._handle = handle
-                return True
-            return False
+                return None
+            if result == _winapi.WAIT_TIMEOUT:
+                return 'PyHSL is starting a run'
+            return _LOCK_UNAVAILABLE
         except OSError:
             logger.exception('Cannot acquire VENUS start mutex')
-            return False
+            return _LOCK_UNAVAILABLE
         finally:
             if self._handle is None:
                 _winapi.CloseHandle(handle)
@@ -78,7 +83,12 @@ class VenusStartLock:
     def release_after_launch(self, process):
         if self._handle is None:
             return
+        deadline = time.monotonic() + VISIBILITY_TIMEOUT_SECONDS
         while process.poll() is None and not _hxrun_visible(process.pid):
+            if time.monotonic() >= deadline:
+                logger.warning('HxRun PID %s still not visible after %s seconds; releasing VENUS start lock',
+                               process.pid, VISIBILITY_TIMEOUT_SECONDS)
+                break
             time.sleep(0.05)
         self.close()
 

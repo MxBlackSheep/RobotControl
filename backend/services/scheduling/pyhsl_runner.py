@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from backend.models import JobExecution
 from backend.services.pyhsl_client import (PyHslError, PyHslUnavailable, PyHslTimeout,
-                                           PyHslRefusal, configured_pyhsl_data_directory)
+                                           PyHslRefusal, pyhsl_data_directory, pyhsl_install_directory)
 from backend.services.pyhsl_monitor import TERMINAL_STATUSES
 from backend.services.scheduling.pre_execution import PreExecutionPipeline
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
@@ -54,9 +54,15 @@ def dispatch_reason():
 def venus_dispatch_reason():
     """Read the saved PyHSL review list while the worker holds the VENUS start mutex."""
     try:
-        directory = configured_pyhsl_data_directory()
+        directory = pyhsl_data_directory()
     except FileNotFoundError:
-        return None
+        try:
+            pyhsl_install_directory().stat()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            pass
+        return 'PyHSL install record cannot be read'
     except (OSError, ValueError, AttributeError, RecursionError):
         return 'PyHSL install record cannot be read'
     try:

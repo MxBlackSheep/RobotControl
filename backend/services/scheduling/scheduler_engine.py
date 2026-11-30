@@ -35,7 +35,7 @@ from backend.models import (
 )
 from backend.services.scheduling.database_manager import get_scheduling_database_manager
 from backend.services.scheduling.process_monitor import get_hamilton_process_monitor
-from backend.services.scheduling.pyhsl_runner import venus_dispatch_reason
+from backend.services.scheduling.pyhsl_runner import UNAVAILABLE_REASON, venus_dispatch_reason
 from backend.services.scheduling.venus_start_lock import VenusStartLock
 from backend.services.notifications import get_notification_service
 from backend.services.scheduling.run_log_monitor import NOT_REPORTED_COMPLETE, RunLogMonitor
@@ -772,13 +772,17 @@ class SchedulerEngine:
                 self._set_queue_waiting_reason(schedule_id, reason)
                 return None
 
+            pyhsl_wait = False
             try:
                 reason = self._resolve_dispatch_block_reason(schedule)
+                pyhsl_wait = schedule.runner == 'pyhsl' and reason == UNAVAILABLE_REASON
                 if reason is None and schedule.runner == 'venus' and self._running:
-                    if not start_lock.acquire():
-                        reason = HXRUN_BUSY
-                    elif self._running:
-                        reason = venus_dispatch_reason() or self._resolve_dispatch_block_reason(schedule)
+                    reason = start_lock.acquire()
+                    if reason is None and self._running:
+                        reason = venus_dispatch_reason()
+                        pyhsl_wait = reason is not None
+                        if reason is None:
+                            reason = self._resolve_dispatch_block_reason(schedule)
             except Exception:
                 logger.exception('Could not check dispatch readiness')
                 reason = 'Scheduler safety state unavailable'
@@ -790,17 +794,8 @@ class SchedulerEngine:
                     or schedule.start_time != due_time):
                 start_lock.close()
                 continue
-            if schedule.runner == 'pyhsl':
-                from backend.services.scheduling.pyhsl_runner import UNAVAILABLE_REASON
-                if reason == UNAVAILABLE_REASON:
-                    since = self._pyhsl_unavailable_since.setdefault(schedule_id, time.monotonic())
-                    if execution and time.monotonic() - since >= 180:
-                        try:
-                            self._notify_execution_event(schedule, execution, 'pyhsl_unavailable', {'note': reason})
-                        except Exception:
-                            logger.exception('PyHSL wait notification failed')
-                else:
-                    self._pyhsl_unavailable_since.pop(schedule_id, None)
+            if not pyhsl_wait:
+                self._pyhsl_unavailable_since.pop(schedule_id, None)
             if reason is None:
                 if last_reason:
                     logger.info(
@@ -812,6 +807,13 @@ class SchedulerEngine:
                 return copy(schedule)
 
             start_lock.close()
+            if pyhsl_wait:
+                since = self._pyhsl_unavailable_since.setdefault(schedule_id, time.monotonic())
+                if execution and time.monotonic() - since >= 180:
+                    try:
+                        self._notify_execution_event(schedule, execution, 'pyhsl_unavailable', {'note': reason})
+                    except Exception:
+                        logger.exception('PyHSL wait notification failed')
             if reason != last_reason:
                 logger.info("Queue wait for %s: %s", schedule.experiment_name, reason)
                 last_reason = reason
@@ -871,6 +873,7 @@ class SchedulerEngine:
 
                     ready_schedule = self._wait_until_dispatch_ready(schedule_id, start_lock, execution)
                     if ready_schedule is None:
+                        self._pyhsl_unavailable_since.pop(schedule_id, None)
                         wait_reason = self._get_queue_waiting_reason(schedule_id)
                         if wait_reason and wait_reason != "Scheduler stopping":
                             execution.status = "cancelled"
