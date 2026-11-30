@@ -137,7 +137,7 @@ def check(root, case, first=None):
             review_file = root / 'sessions' / 'app' / 'requires_review.json'
             review_file.parent.mkdir(parents=True)
             review_file.write_text('{"open": {}, "cleared": []}')
-            reason = 'Waiting for a PyHSL run or review' if case == 'review' else 'PyHSL review list cannot be read'
+            reason = 'PyHSL has a run or review open' if case == 'review' else 'PyHSL review list cannot be read'
             def acquiring(lock):
                 ready.set()
                 return acquire(lock)

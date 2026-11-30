@@ -653,7 +653,7 @@ def saved_review_gate():
             until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == reason or f.launched)
             assert not f.prepared and not f.launched, 'VENUS dispatched with a blocked review list'
             assert f.engine.run_log_monitor.store.execution(eid).status == 'pending'
-        waiting('Waiting for a PyHSL run or review')
+        waiting('PyHSL has a run or review open')
         (f.app_dir / 'instance.json').unlink()
         clock.monotonic.return_value = 1179
         review_file.write_text('{bad')
@@ -664,7 +664,7 @@ def saved_review_gate():
         assert f.sent[0][1]['note'] == 'PyHSL review list cannot be read'
         assert 'PyHSL review list cannot be read' in f.sent[0][2].text()
         review_file.write_text(open_review)
-        waiting('Waiting for a PyHSL run or review')
+        waiting('PyHSL has a run or review open')
         assert [trigger for trigger, _, _ in f.sent] == ['pyhsl_unavailable']
         review_file.write_text('{"open": {}, "cleared": []}')
         assert finished(f, eid).status == 'completed'
@@ -674,7 +674,7 @@ def saved_review_gate():
         venus = f.schedule(mode='real', timeout_config=cleanup)
         review_file.write_text(open_review)
         eid = dispatch(f, venus)
-        until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == 'Waiting for a PyHSL run or review')
+        until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == 'PyHSL has a run or review open')
         assert f.engine.run_log_monitor.store.execution(eid).status == 'pending' and len(f.launched) == 1
         review_file.write_text('{"open": {}, "cleared": []}')
         assert finished(f, eid).status == 'completed' and len(f.launched) == 2
@@ -690,7 +690,7 @@ def pinned_review_file():
         (app / 'requires_review.json').write_text('{"open": {}, "cleared": []}')
         (f.app_dir / 'requires_review.json').write_text('{"open": {"run": {}}, "cleared": []}')
         with patch.object(os.environ, 'get', return_value=str(alternate)):
-            assert venus_dispatch_reason() == 'Waiting for a PyHSL run or review'
+            assert venus_dispatch_reason() == 'PyHSL has a run or review open'
 
 
 def saved_review_files():

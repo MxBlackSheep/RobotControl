@@ -386,7 +386,7 @@ def test_pending_venus_wait_alert_omits_previous_trace(rig, monkeypatch, simulat
     engine._notification_service = service
 
     engine._notify_execution_event(rig.schedule, pending, "pyhsl_unavailable",
-                                   {"note": "Waiting for a PyHSL run or review"})
+                                   {"note": "PyHSL has a run or review open"})
     service.email.send.assert_called_once()
     assert service.email.send.call_args.kwargs["attachments"] is None
 

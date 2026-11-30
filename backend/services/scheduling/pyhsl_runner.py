@@ -72,7 +72,7 @@ def venus_dispatch_reason():
         document = None
     match document:
         case {'open': dict() as open_reviews, 'cleared': list()}:
-            return 'Waiting for a PyHSL run or review' if open_reviews else None
+            return 'PyHSL has a run or review open' if open_reviews else None
     return 'PyHSL review list cannot be read'
 
 
