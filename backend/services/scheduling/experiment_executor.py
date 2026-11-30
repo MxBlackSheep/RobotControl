@@ -110,12 +110,6 @@ def resolve_timeout_context(experiment: ScheduledExperiment, current_time: datet
     }
 
 
-def record_cleanup_refusal(timeout_context, exc):
-    if timeout_context.get("terminate_schedule"):
-        reason = str(exc) or "Launch check failed"
-        timeout_context["cleanup_refusal"] = f"Late start, Cleanup could not start: {reason}"
-
-
 class ExperimentExecutor:
     """Service for executing scheduled experiments"""
     
@@ -194,7 +188,6 @@ class ExperimentExecutor:
                 else:
                     self.pre_execution.require_ready(experiment)
             except Exception as exc:
-                record_cleanup_refusal(effective_timeout_context, exc)
                 logger.exception('Lab preparation failed for %s', experiment.schedule_id)
                 execution.error_message = str(exc)
                 return False
@@ -263,16 +256,16 @@ class ExperimentExecutor:
             raw_path = experiment.experiment_path or experiment.experiment_name
             method_path = resolve_experiment_path(raw_path, self.config)
 
-            if not method_path.exists():
-                return ExecutionResult(
-                    success=False,
-                    return_code=-1,
-                    stdout="",
-                    stderr="",
-                    execution_time_seconds=0,
-                    command_executed="",
-                    error_message=f"Method file not found: {method_path}"
-                )
+            try:
+                if terminate_schedule:
+                    with method_path.open("rb") as method:
+                        method.read(1)
+                elif not method_path.exists():
+                    raise FileNotFoundError
+            except OSError as exc:
+                reason = (f"Method file not found: {method_path}" if isinstance(exc, FileNotFoundError)
+                          else f"Cannot read method file {method_path}: {exc}")
+                return ExecutionResult(False, -1, "", "", 0, "", reason)
 
             experiment.experiment_path = str(method_path)
 

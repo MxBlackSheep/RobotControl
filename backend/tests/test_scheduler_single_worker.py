@@ -1,4 +1,4 @@
-from contextlib import nullcontext
+from pathlib import Path
 import threading
 from types import SimpleNamespace
 import time
@@ -293,47 +293,48 @@ def _assert_next_interval(saved, before):
     assert (before + interval).replace(second=0, microsecond=0) <= saved.start_time <= datetime.now() + interval
 
 
-@pytest.mark.parametrize("outcome", ["missing_method", "popen_error", "nonzero_exit"])
-def test_timeout_cleanup_launch(monkeypatch, simulation_config, timeout_cleanup_job, tmp_path, outcome):
-    engine, schedule, execution = timeout_cleanup_job
-    monkeypatch.setattr(executor_module, "get_scheduling_database_manager", lambda: engine.db_manager)
-    monkeypatch.setattr(executor_module, "PreExecutionPipeline", StubPreExecutionPipeline)
-    monkeypatch.setattr(engine, "launch_guard", lambda *args: nullcontext())
-    monitor = Mock()
-    monitor.snapshot.return_value = None
-    monkeypatch.setattr(engine, "run_log_monitor", monitor)
+@pytest.mark.parametrize("outcome", ["missing_method", "unreadable_method", "popen_error", "nonzero_exit"])
+def test_timeout_cleanup_launch(refused_cleanup, monkeypatch, tmp_path, outcome):
+    engine, schedule, execution, transport, popen = refused_cleanup
     cleanup = tmp_path / "cleanup.med"
-    process = Mock(pid=123, returncode=7)
-    process.communicate.return_value = ("", "")
-    popen = Mock(return_value=process)
-    if outcome != "missing_method":
-        cleanup.touch()
-    if outcome == "popen_error":
-        popen.side_effect = OSError("launch failed")
-    monkeypatch.setattr(executor_module.subprocess, "Popen", popen)
-
-    before = datetime.now()
-    engine._execute_job(schedule, execution)
-
-    assert execution.status == "failed"
     if outcome == "missing_method":
-        popen.assert_not_called()
-        assert execution.error_message == f"Method file not found: {cleanup}"
+        cleanup = tmp_path / "Manual Abort Cleanup.med"
+        schedule.timeout_config.cleanup_experiment_path = str(cleanup)
+        assert engine.update_schedule(schedule)
+    elif outcome == "unreadable_method":
+        original_open = Path.open
+
+        def open_method(path, *args, **kwargs):
+            if path == cleanup:
+                raise PermissionError("access denied")
+            return original_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", open_method)
+    elif outcome == "popen_error":
+        popen.side_effect = OSError("launch failed")
+
+    engine._execute_job(schedule, execution)
+    saved = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
+    assert execution.status == "failed"
+    assert not saved.is_active
+    recovery = engine.db_manager.get_manual_recovery_state()
+    assert not recovery.active and not recovery.resume_required
+    if outcome == "nonzero_exit":
+        assert saved.inactive_reason is None
+        assert "return code 7" in execution.error_message
+        popen.return_value.communicate.assert_called_once_with()
     else:
-        popen.assert_called_once()
-        assert popen.call_args.args[0] == [simulation_config.hxrun_path, str(cleanup), "-t"]
         if outcome == "popen_error":
+            popen.assert_called_once()
             assert "launch failed" in execution.error_message
         else:
-            process.communicate.assert_called_once_with()
-            assert "return code 7" in execution.error_message
-
-    saved = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
-    if outcome == "nonzero_exit":
-        assert saved.is_active is False
-    else:
-        assert saved.is_active is True
-        _assert_next_interval(saved, before)
+            popen.assert_not_called()
+            assert str(cleanup) in execution.error_message
+        assert saved.inactive_reason == f"Late start, Cleanup could not start: {execution.error_message}"
+        transport.schedule_alert.assert_called_once()
+        alert = transport.schedule_alert.call_args.kwargs
+        assert [c.contact_id for c in alert["contacts"]] == schedule.notification_contacts
+        assert alert["context"]["error_message"] == saved.inactive_reason
 
 
 @pytest.mark.parametrize("launched", [False, True])
@@ -455,3 +456,66 @@ def test_restart_finishes_refused_cleanup(refused_cleanup, monkeypatch, tmp_path
     assert not saved.is_active and reason in saved.inactive_reason
     popen.assert_not_called()
     transport.schedule_alert.assert_called_once()
+
+def test_cleanup_refusal_with_default_timestamp(refused_cleanup, monkeypatch):
+    engine, schedule, execution, transport, _ = refused_cleanup
+    with engine.db_manager.sqlite_db._get_connection() as conn:
+        conn.execute("UPDATE ScheduledExperiments SET updated_at = CURRENT_TIMESTAMP")
+        conn.commit()
+    monkeypatch.setattr(engine, "_simulation_block_reason", lambda row: "Simulation Mode changed")
+    engine._execute_job(schedule, execution)
+    saved = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
+    assert not saved.is_active and "Simulation Mode changed" in saved.inactive_reason
+    assert engine.run_log_monitor.store.execution(execution.execution_id).status == "failed"
+    assert not engine.run_log_monitor.store.restore()
+    transport.schedule_alert.assert_called_once()
+
+
+@pytest.mark.parametrize("stage", ["pending", "sent"])
+def test_restart_between_notification_writes(refused_cleanup, monkeypatch, tmp_path, stage):
+    engine, schedule, execution, transport, _ = refused_cleanup
+    monkeypatch.setattr(engine, "_simulation_block_reason", lambda row: "Simulation Mode changed")
+    with monkeypatch.context() as crash:
+        if stage == "pending":
+            create = engine.db_manager.create_notification_log
+
+            def stop_after_pending(entry):
+                assert create(entry)
+                raise RuntimeError("stopped before transport")
+
+            crash.setattr(engine.db_manager, "create_notification_log", stop_after_pending)
+        else:
+            crash.setattr(engine.run_log_monitor, "finish", Mock(side_effect=RuntimeError("stopped after send")))
+        engine._execute_job(schedule, execution)
+    row, = engine.db_manager.get_notification_logs()
+    assert row.status == stage
+    if stage == "pending":
+        transport.schedule_alert.assert_not_called()
+    engine.run_log_monitor = RunLogMonitor(engine.db_manager, reader=Mock(), directory=tmp_path)
+    engine.run_log_monitor.restore()
+    engine._evaluate_active_executions(datetime.now())
+    engine._evaluate_active_executions(datetime.now())
+    transport.schedule_alert.assert_called_once()
+    sent, = engine.db_manager.get_notification_logs()
+    assert sent.log_id == row.log_id and sent.status == "sent"
+
+
+def test_cleanup_refusal_after_runner_edit(refused_cleanup, monkeypatch):
+    engine, schedule, execution, transport, popen = refused_cleanup
+
+    def edit_runner(*args):
+        edited = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
+        edited.runner = "pyhsl"
+        edited.timeout_config = TimeoutConfig()
+        assert engine.update_schedule(edited)
+
+    monkeypatch.setattr(engine, "_simulation_block_reason", Mock(side_effect=[None, "Simulation Mode changed"]))
+    monkeypatch.setattr(StubPreExecutionPipeline, "require_ready", edit_runner)
+    engine._execute_job(schedule, execution)
+    saved = engine.db_manager.get_schedule_by_id(schedule.schedule_id)
+    assert saved.runner == "pyhsl" and saved.is_active and saved.inactive_reason is None
+    assert engine.run_log_monitor.store.execution(execution.execution_id).status == "failed"
+    transport.schedule_alert.assert_called_once()
+    assert transport.schedule_alert.call_args.kwargs["context"]["schedule_active"]
+    popen.assert_not_called()
+
