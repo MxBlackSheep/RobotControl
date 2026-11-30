@@ -1,5 +1,5 @@
 """Explicit, reviewed creation of a new SQL read-only identity."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import secrets
 import logging
 import time
@@ -7,10 +7,14 @@ import uuid
 from pydantic import BaseModel, ConfigDict, Field
 from backend.services.database_packages import PackageError
 from backend.services.database import get_database_service
-from backend.services.report_sources import ConnectionSettings, ReportSource, SignInRefused, odbc_connection_string, sql_error_codes
+from backend.services.report_sources import (
+    ConnectionSettings, ExcessPermissions, ReportSource, SignInRefused, assert_read_only,
+    odbc_connection_string, sql_error_codes,
+)
 from backend.utils.odbc_driver import pyodbc
 
 logger = logging.getLogger(__name__)
+EXCESS_RIGHTS = 'This login has rights RobotControl did not give it. Change it in SQL Server Management Studio.'
 
 
 def setup_error(exc, stage, source, authority):
@@ -244,6 +248,8 @@ class DatabaseAccess:
         try:
             with self.sources.open(saved):
                 pass
+        except ExcessPermissions:
+            raise PackageError(EXCESS_RIGHTS) from None
         except SignInRefused:
             pass  # The saved password may be the credential being replaced.
         except PackageError:
@@ -254,8 +260,7 @@ class DatabaseAccess:
             try:
                 conn.execute('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE')
                 visible = conn.execute("""
-                    SELECT CASE WHEN HAS_PERMS_BY_NAME(NULL,NULL,'VIEW ANY DEFINITION')=1
-                        OR IS_SRVROLEMEMBER('securityadmin')=1 THEN 1 ELSE 0 END
+                    SELECT HAS_PERMS_BY_NAME(NULL,NULL,'VIEW ANY DEFINITION')
                 """).fetchone()[0]
                 if not visible:
                     raise PackageError('This administrator cannot check all server roles.')
@@ -276,9 +281,82 @@ class DatabaseAccess:
             if row[2]:
                 raise PackageError('You cannot change your own login.')
             if row[3]:
-                raise PackageError('This login belongs to a server role.')
+                raise PackageError(EXCESS_RIGHTS)
+            try:
+                users = self.check_login_rights(source, conn)
+            except ExcessPermissions:
+                raise PackageError(EXCESS_RIGHTS) from None
+            except pyodbc.Error:
+                raise PackageError('This administrator could not check all login permissions.') from None
             self.check_shared_login(source, conn)
-            yield source, conn
+            yield source, conn, users
+
+    def check_login_rights(self, source, conn):
+        # Read direct grants as administrator, including grant options and roles
+        # whose permissions would otherwise look like ordinary read access.
+        if conn.execute("""
+            SELECT 1 FROM sys.server_permissions
+            WHERE grantee_principal_id=SUSER_ID(?) AND state IN ('G','W')
+              AND NOT (state='G' AND class=100 AND permission_name='CONNECT SQL')
+            UNION ALL
+            SELECT 1 FROM sys.endpoints WHERE principal_id=SUSER_ID(?)
+        """, source.username, source.username).fetchone():
+            raise PackageError(EXCESS_RIGHTS)
+        # Server role ownership and contained database users arrived in SQL Server 2012.
+        major = conn.execute("""
+            SELECT CAST(PARSENAME(CAST(SERVERPROPERTY('ProductVersion') AS varchar(128)), 4) AS int)
+        """).fetchone()[0]
+        if major >= 11 and conn.execute("""
+            SELECT 1 FROM sys.server_principals WHERE owning_principal_id=SUSER_ID(?)
+        """, source.username).fetchone():
+            raise PackageError(EXCESS_RIGHTS)
+        full_list = conn.execute("""
+            SELECT CASE WHEN HAS_PERMS_BY_NAME(NULL,NULL,'ALTER ANY DATABASE')=1 OR
+                HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','CREATE DATABASE')=1 THEN 1 ELSE 0 END
+        """).fetchone()[0]
+        if not full_list:
+            raise PackageError('This administrator cannot check every database for this login.')
+        databases = conn.execute("""
+            SELECT name FROM sys.databases WHERE database_id<>DB_ID(?)
+        """, source.database).fetchall()
+        users = {}
+        for database, in [*databases, (source.database,)]:
+            saved_database = database == source.database
+            user = self.database_user(conn, database, source.username, saved_database, major)
+            if user is None:
+                if saved_database:
+                    raise PackageError('The saved database user is not mapped to this login.')
+                continue
+            users[database] = user
+            if conn.execute("""
+                SELECT 1 FROM sys.database_role_members WHERE member_principal_id=USER_ID(?)
+                UNION ALL
+                SELECT 1 FROM sys.database_permissions WHERE grantee_principal_id=USER_ID(?)
+                  AND state IN ('G','W')
+                  AND NOT (state='G' AND ((class=0 AND permission_name='CONNECT') OR
+                       (class IN (0,1,3) AND permission_name IN ('SELECT','VIEW DEFINITION'))))
+                UNION ALL
+                SELECT 1 FROM sys.database_principals WHERE owning_principal_id=USER_ID(?)
+                UNION ALL
+                SELECT 1 FROM sys.certificates WHERE principal_id=USER_ID(?)
+                UNION ALL
+                SELECT 1 FROM sys.asymmetric_keys WHERE principal_id=USER_ID(?)
+                UNION ALL
+                SELECT 1 WHERE USER_ID(?)=1
+            """, user, user, user, user, user, user).fetchone():
+                raise PackageError(EXCESS_RIGHTS)
+
+        # Evaluate inherited permissions with the same policy as a reader sign-in.
+        conn.execute('USE master')
+        login = source.username.replace("'", "''")
+        conn.execute(f"EXECUTE AS LOGIN = N'{login}'")
+        try:
+            # pyodbc's cursor context commits on exit. The management action owns this transaction.
+            with closing(conn.cursor()) as cursor:
+                assert_read_only(cursor, mapped_databases=users)
+        finally:
+            conn.execute('REVERT')
+        return users
 
     def check_shared_login(self, source, conn):
         def uses_login(profile, username, connection):
@@ -309,7 +387,7 @@ class DatabaseAccess:
                 raise PackageError(f"Changing this login would stop connection '{profile['name']}' from working.")
 
     def change_password(self, source_id, authority):
-        with self.sources.account_lock, self.reader_account(source_id, authority) as (source, conn):
+        with self.sources.account_lock, self.reader_account(source_id, authority) as (source, conn, _):
             password = new_password()
             uncertain = dict(saved=False, password=password, message='The password may have changed. RobotControl did not save it.')
             try:
@@ -332,25 +410,15 @@ class DatabaseAccess:
             return dict(saved=True, password=password, message='Password changed, checked and saved.')
 
     def drop_login(self, source_id, authority):
-        with self.reader_account(source_id, authority) as (source, conn):
-            stage = 'check other databases'
+        with self.reader_account(source_id, authority) as (source, conn, users):
+            for database in users:
+                if database != source.database:
+                    raise PackageError(f"The login still has a user in '{database}'. The connection was kept.")
+            stage = 'drop database user'
             try:
-                # Offline databases are hidden from principals lacking these rights.
-                full_list = conn.execute("""
-                    SELECT CASE WHEN HAS_PERMS_BY_NAME(NULL,NULL,'ALTER ANY DATABASE')=1 OR
-                        HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','CREATE DATABASE')=1 THEN 1 ELSE 0 END
-                """).fetchone()[0]
-                if not full_list:
-                    raise PackageError('This administrator cannot check every database for this login.')
-                databases = conn.execute('SELECT name FROM sys.databases WHERE database_id<>DB_ID(?)',
-                                         source.database).fetchall()
-                for (database,) in databases:
-                    if self.database_user(conn, database, source.username):
-                        raise PackageError(f"The login still has a user in '{database}'. The connection was kept.")
-                user = self.database_user(conn, source.database, source.username)
-                if user:
-                    stage = 'drop database user'
-                    conn.execute(f'DROP USER {identifier(user)}')
+                user = users[source.database]
+                conn.execute(f'USE {identifier(source.database)}')
+                conn.execute(f'DROP USER {identifier(user)}')
                 stage = 'drop server login'
                 conn.execute('USE master')
                 conn.execute(f'DROP LOGIN {identifier(source.username)}')
@@ -371,15 +439,20 @@ class DatabaseAccess:
                 raise PackageError(f'{reason} No removal was committed. The connection was kept.') from None
 
     @staticmethod
-    def database_user(conn, database, login):
+    def database_user(conn, database, login, saved_database, major):
         db = identifier(database)
         conn.execute(f'USE {db}')
         visible = conn.execute("""
-            SELECT CASE WHEN HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','VIEW DEFINITION')=1
-                OR HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','ALTER ANY USER')=1 THEN 1 ELSE 0 END
+            SELECT HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','VIEW DEFINITION')
         """).fetchone()[0]
         if not visible:
             raise PackageError(f"This administrator cannot check users in '{database}'. The connection was kept.")
-        row = conn.execute(f'SELECT name FROM {db}.sys.database_principals WHERE sid=SUSER_SID(?)',
-                           login).fetchone()
+        query = f'SELECT name FROM {db}.sys.database_principals WHERE sid=SUSER_SID(?)'
+        params = [login]
+        if saved_database:
+            query += " AND name=? AND type='S'"
+            params.append(login)
+            if major >= 11:
+                query += ' AND authentication_type=1'  # INSTANCE, excluding contained users
+        row = conn.execute(query, *params).fetchone()
         return row[0] if row else None

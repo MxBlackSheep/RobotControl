@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 from backend.api.database_tools import router, get_current_user, get_database_tools
 from backend.services.database_access import DatabaseAccess
 from backend.services.database_packages import PackageError
-from backend.services.report_sources import ReportSources
+from backend.services.report_sources import ExcessPermissions, ReportSources
 from backend.services.database import get_database_service
 
 
@@ -80,11 +80,14 @@ def check_package_assignment(call, client, service, profile):
         call('DELETE', '/' + name)
 
 
+EXCESS_RIGHTS = 'This login has rights RobotControl did not give it. Change it in SQL Server Management Studio.'
+
+
 def check_reader_refusals(call, routes, sources, mutations):
     before = sources.path.read_bytes()
     permission = 'Report account has EXECUTE on [dbo].[run]. Use SELECT-only access.'
     for method, path, body in routes:
-        for error, reason in [(PackageError(permission), permission),
+        for error, reason in [(ExcessPermissions(permission), EXCESS_RIGHTS),
                               (pyodbc.Error('28000', 'driver-private (18456)'), 'Cannot use connection')]:
             with patch('backend.services.report_sources.assert_read_only', side_effect=error):
                 detail = call(method, path, body, 400)['detail']
@@ -156,15 +159,41 @@ def run():
         case_sensitive = False
         protected = ('S', 0, 0, 0)
         other_db = False
+        database_role = None
+        server_grant = None
+        server_major = 15
+        server_owner = None
+        database_owner = None
+        saved_user = ('reader', 'INSTANCE')
         blocked = None
         mutations = []
 
-        def execute(sql, *args):
+        impersonated = False
+
+        def admin_execute(sql, *args):
+            nonlocal impersonated
             result = MagicMock()
-            if "SERVERPROPERTY('IsIntegratedSecurityOnly')" in sql:
+            if sql.startswith('EXECUTE AS'):
+                assert sql == "EXECUTE AS LOGIN = N'reader'" and not impersonated
+                impersonated = True
+                return result
+            if sql == 'REVERT':
+                assert impersonated
+                impersonated = False
+                return result
+            assert not impersonated
+            if server_major == 10 and (
+                    ('sys.server_principals' in sql and 'owning_principal_id' in sql) or
+                    'authentication_type' in sql):
+                raise pyodbc.Error('42S22', 'Invalid column name (207)')
+            if "SERVERPROPERTY('ProductVersion')" in sql:
+                result.fetchone.return_value = (server_major,)
+            elif "SERVERPROPERTY('IsIntegratedSecurityOnly')" in sql:
                 result.fetchone.return_value = (int(windows_only),)
             elif 'WHEN CAST(? AS nvarchar(128))' in sql:
                 result.fetchone.return_value = (args[0].casefold() == args[1].casefold(),)
+            elif sql.lstrip().startswith('SELECT 1 FROM sys.server_principals WHERE owning_principal_id='):
+                result.fetchone.return_value = (1,) if server_owner == 'server_principals' else None
             elif sql.startswith('SELECT 1 FROM sys.server_principals'):
                 result.fetchone.return_value = None
             elif 'IsLocked' in sql:
@@ -173,12 +202,24 @@ def run():
                 if principal:
                     matches = principal[0] == args[0] if case_sensitive else principal[0].casefold() == args[0].casefold()
                     result.fetchone.return_value = (*principal, matches)
+            elif 'sys.database_role_members' in sql:
+                owns = database_owner and f'FROM sys.{database_owner} WHERE principal_id=USER_ID(?)' in sql
+                result.fetchone.return_value = (1,) if database_role or owns else None
+            elif 'sys.server_permissions' in sql:
+                owns = server_owner and f'sys.{server_owner}' in sql
+                result.fetchone.return_value = (1,) if server_grant or owns else None
             elif 'sys.server_role_members' in sql:
                 result.fetchone.return_value = protected
             elif 'sys.databases' in sql:
                 result.fetchall.return_value = [('other',)]
             elif 'sys.database_principals' in sql:
-                result.fetchone.return_value = ('reader',) if '[lab]' in sql or other_db else None
+                assert 'sid=SUSER_SID(?)' in sql and args[0] == target['username']
+                mapped = saved_user if '[lab]' in sql else (('reader', 'INSTANCE') if other_db else None)
+                if mapped and 'AND name=?' in sql and mapped[0] != args[1]:
+                    mapped = None
+                if mapped and "authentication_type=1" in sql and mapped[1] != 'INSTANCE':
+                    mapped = None
+                result.fetchone.return_value = (mapped[0],) if mapped else None
             elif sql.startswith(('ALTER LOGIN', 'DROP USER', 'DROP LOGIN')):
                 mutations.append(sql)
                 if blocked and sql.startswith(blocked[0]):
@@ -187,7 +228,32 @@ def run():
                 result.fetchone.return_value = (int(visible),)
             return result
 
-        conn.execute.side_effect = execute
+        reader_database = 'master'
+        inherited_write = False
+
+        def reader_execute(sql):
+            nonlocal reader_database
+            assert impersonated
+            result = MagicMock()
+            result.fetchone.return_value = None
+            if sql.startswith('USE ['):
+                reader_database = sql[5:-1]
+            elif "fn_my_permissions(NULL, 'SERVER')" in sql:
+                result.fetchall.return_value = [('CONNECT SQL',), ('VIEW ANY DATABASE',)]
+            elif "fn_my_permissions(NULL, 'DATABASE')" in sql:
+                result.fetchall.return_value = [('CONNECT',), ('SELECT',)]
+                if inherited_write and reader_database == 'other':
+                    result.fetchall.return_value.append(('UPDATE',))
+            elif 'SELECT DB_NAME()' in sql:
+                result.fetchone.return_value = ('master',)
+            elif 'sys.databases' in sql:
+                result.fetchall.return_value = [('lab',)]
+            return result
+
+        cursor = conn.cursor.return_value
+        cursor.__enter__.return_value = cursor
+        cursor.execute.side_effect = reader_execute
+        conn.execute.side_effect = admin_execute
         for principal, visible, case_sensitive, found, words in [
                 (None, False, False, False, 'cannot see'), (None, True, False, False, 'No account with that name was found.'),
                 (('Reader', False, 0), True, True, True, 'Match its upper and lower case'),
@@ -234,7 +300,7 @@ def run():
         check_reader_refusals(call, protected_routes[1:], sources, mutations)
         for method, path, body in protected_routes[1:]:
             for protected, words in [(('U', 0, 0, 0), 'SQL login'), (('S', 1, 0, 0), 'sa'),
-                                     (('S', 0, 1, 0), 'own login'), (('S', 0, 0, 1), 'server role')]:
+                                     (('S', 0, 1, 0), 'own login'), (('S', 0, 0, 1), EXCESS_RIGHTS)]:
                 result = call(method, path, body, 400)
                 assert words in result['detail'] and not mutations
             protected = ('S', 0, 0, 0)
@@ -258,7 +324,43 @@ def run():
                 raise pyodbc.Error('28000', 'driver-private (18456)')
             return conn
 
+        before = sources.path.read_bytes()
+        for method, path, body in protected_routes[1:]:
+            server_major = 15
+            for saved_user in [None, ('alias', 'INSTANCE'), ('reader', 'DATABASE')]:
+                assert 'mapped' in call(method, path, body, 400)['detail']
+                assert not mutations and sources.path.read_bytes() == before
+            saved_user = ('reader', 'INSTANCE')
+            for database_owner in ['certificates', 'asymmetric_keys']:
+                assert call(method, path, body, 400)['detail'] == EXCESS_RIGHTS
+                assert not mutations and sources.path.read_bytes() == before
+            database_owner = None
+            for server_major, server_owner in [(15, 'server_principals'), (15, 'endpoints'), (10, 'endpoints')]:
+                assert call(method, path, body, 400)['detail'] == EXCESS_RIGHTS
+                assert not mutations and sources.path.read_bytes() == before
+            server_owner = None
+        # Exercise direct grants, ordinary recovery and removal on the 2008 R2 catalog too.
+        server_major = 10
+        for stale in (True, False):
+            with patch('pyodbc.connect', side_effect=refuse_old_password if stale else None, return_value=conn):
+                for method, path, body in protected_routes[1:]:
+                    for database_role, server_grant, role_member in [
+                            ('db_datawriter', None, 0), (None, 'ALTER ANY LOGIN', 0), (None, None, 1)]:
+                        protected = ('S', 0, 0, role_member)
+                        assert call(method, path, body, 400)['detail'] == EXCESS_RIGHTS
+                        assert not mutations and sources.path.read_bytes() == before
+                    database_role = server_grant = None
+                    protected = ('S', 0, 0, 0)
+                    other_db = inherited_write = True
+                    assert call(method, path, body, 400)['detail'] == EXCESS_RIGHTS
+                    assert not impersonated and not mutations and sources.path.read_bytes() == before
+                    other_db = inherited_write = False
         with patch('pyodbc.connect', side_effect=refuse_old_password) as recovery:
+            def cursor_exit(*_):
+                assert not impersonated, 'Cursor exit would commit the administrator inspection'
+                return False
+
+            cursor.__exit__.side_effect = cursor_exit
             result = call('POST', '/reader/password', account)
         assert 'PWD={previous}' in recovery.call_args_list[0].args[0]
         saved_password = result['password']
@@ -312,7 +414,7 @@ def run():
             if sql.startswith('DROP LOGIN'):
                 entered.set()
                 assert release.wait(10)
-            return execute(sql, *args)
+            return admin_execute(sql, *args)
 
         with patch('pyodbc.connect', side_effect=refuse_old_password) as recovery, \
                 patch.object(conn, 'execute', side_effect=pause_drop), ThreadPoolExecutor(max_workers=2) as pool:
