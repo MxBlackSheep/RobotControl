@@ -20,7 +20,13 @@ def _file_values():
     if _load_dotenv_disabled():
         return {}
     values = DotEnv(ENV_FILE, override=False).dict()
-    return {key.upper(): value for key, value in values.items()} if os.name == "nt" else values
+    if os.name != "nt":
+        return values
+    folded = {}
+    for key, value in values.items():
+        if value is not None:
+            folded.setdefault(key.upper(), value)
+    return folded
 
 
 def legacy_values(*names):

@@ -1,6 +1,7 @@
 """One-time import of the sign-in settings used before file-backed configuration."""
 from contextlib import closing
 import logging
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -20,15 +21,22 @@ def _copy_auth_database(filename, target):
     if not filename:
         return
     source = target.parent / filename
-    if source.resolve() == target.resolve() or (target.exists() and
-            (not source.exists() or source.samefile(target))):
+    if source.resolve() == target.resolve() or (
+        target.exists() and source.exists() and source.samefile(target)
+    ):
         return
     # SQLite backup includes committed WAL pages and leaves the old installation intact.
     def check_lock(status, remaining, total):
         if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             raise RuntimeError("Close the process locking the legacy account database and restart RobotControl")
 
-    with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as old:
+    try:
+        connection = sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
+    except sqlite3.OperationalError as exc:
+        raise RuntimeError(
+            f"Cannot open the selected account database at {source}. Restore access and restart RobotControl."
+        ) from exc
+    with closing(connection) as old:
         with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as handle:
             temp = Path(handle.name)
         try:
@@ -57,16 +65,16 @@ def upgrade_auth_settings():
     if done.exists():
         return
     username_key, password_key = "ROBOTCONTROL_ADMIN_USERNAME", "ROBOTCONTROL_ADMIN_PASSWORD"
-    filename, access, refresh, username, password = legacy_values(
+    filename, access, refresh = legacy_values(
         "ROBOTCONTROL_AUTH_DB_FILENAME", "ROBOTCONTROL_ACCESS_TOKEN_SECRET",
-        "ROBOTCONTROL_REFRESH_TOKEN_SECRET", username_key, password_key,
+        "ROBOTCONTROL_REFRESH_TOKEN_SECRET",
     )
     target = auth_database_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     _copy_auth_database(filename, target)
     _key_file((access, refresh) if access and refresh else None)
-    identity = {name: value for name, value in ((username_key, username), (password_key, password))
-                if value is not None}
+    # The old authentication module captured bootstrap credentials before .env loaded.
+    identity = {name: os.environ[name] for name in (username_key, password_key) if name in os.environ}
     if identity and AuthService.bootstrap_admin(
         AuthDatabase(), identity.get(username_key, DEFAULT_ADMIN_USERNAME),
         identity.get(password_key, DEFAULT_ADMIN_PASSWORD),

@@ -97,8 +97,9 @@ def upgrade_checks(check):
     from backend.services import auth_upgrade
     from backend.services.auth_database import AuthDatabase
 
-    for existing in (True, False):
-        root = FOLDER / ('installed' if existing else 'bootstrap')
+    for scenario in ('installed', 'bootstrap', 'file-only'):
+        existing = scenario == 'installed'
+        root = FOLDER / scenario
         root.mkdir()
         config = root / 'config'
         old = root / 'accounts.db'
@@ -106,6 +107,7 @@ def upgrade_checks(check):
         env_file.write_text(
             'ROBOTCONTROL_ACCESS_TOKEN_SECRET=file-access\nROBOTCONTROL_REFRESH_TOKEN_SECRET=file-refresh\n'
             'ROBOTCONTROL_ADMIN_USERNAME=legacy\nROBOTCONTROL_ADMIN_PASSWORD=fixture-password\n'
+            'robotcontrol_auto_recording_enabled=false\nROBOTCONTROL_AUTO_RECORDING_ENABLED=true\n'
             'ROBOTCONTROL_AUTH_DB_FILENAME=accounts.db\n', encoding='utf-8')
         db = AuthDatabase(str(old))
         if existing:
@@ -119,10 +121,29 @@ def upgrade_checks(check):
             with patch.object(auth_module, 'get_auth_database', return_value=db), \
                     patch.object(auth_module, '_token_secrets', ('process-access', 'file-refresh')):
                 tokens = auth_module.AuthService().login('installed', 'stored-password')
+        launch = {'ROBOTCONTROL_ACCESS_TOKEN_SECRET': 'process-access'}
+        if scenario == 'bootstrap':
+            launch.update(ROBOTCONTROL_ADMIN_USERNAME='legacy', ROBOTCONTROL_ADMIN_PASSWORD='fixture-password')
         with patch.object(get_path_manager(), 'data_path', root), \
                 patch.object(get_path_manager(), 'config_path', config), \
                 patch.object(legacy_settings, 'ENV_FILE', env_file), \
-                patch.dict(os.environ, {'ROBOTCONTROL_ACCESS_TOKEN_SECRET': 'process-access'}, clear=True):
+                patch.dict(os.environ, launch, clear=True):
+            if existing:
+                stale = default.read_bytes()
+                offline = old.rename(root / 'offline.db')
+                error = ''
+                try:
+                    auth_upgrade.upgrade_auth_settings()
+                except RuntimeError as exc:
+                    error = str(exc)
+                check('missing selected database stops migration before changing the default or marking completion',
+                      str(old) in error and default.read_bytes() == stale and not old.exists()
+                      and not default.with_suffix('.db.pre-upgrade').exists()
+                      and not (config / 'auth-settings-migrated').exists())
+                offline.rename(old)
+            if scenario == 'file-only' and os.name == 'nt':
+                check('first Windows spelling of a file setting wins',
+                      legacy_settings.legacy_values('ROBOTCONTROL_AUTO_RECORDING_ENABLED') == ('false',))
             auth_upgrade.upgrade_auth_settings()
             with patch.object(auth_upgrade, 'legacy_values', side_effect=AssertionError('re-read after upgrade')):
                 auth_upgrade.upgrade_auth_settings()
@@ -146,10 +167,14 @@ def upgrade_checks(check):
                           and keys.with_suffix('.json.pre-upgrade').read_text(encoding='utf-8') == previous)
                 check('keeps only the installed administrator and its hash', len(rows) == 1
                       and rows[0]['username'] == 'installed' and rows[0]['password_hash'] == hashed)
-            else:
+            elif scenario == 'bootstrap':
                 check('imports bootstrap identity into empty store once', len(rows) == 1
                       and rows[0]['username'] == 'legacy'
                       and service.verify_password('fixture-password', rows[0]['password_hash']))
+            else:
+                check('file-only credentials leave bootstrap at the built-in identity', len(rows) == 1
+                      and rows[0]['username'] == DEFAULT_ADMIN_USERNAME
+                      and service.verify_password(BUILT_IN_ADMIN_PASSWORD, rows[0]['password_hash']))
             with patch.object(auth_module, '_token_secrets', None):
                 check('imports the effective process and file signing pair once',
                       auth_module.token_secrets() == ('process-access', 'file-refresh'))
