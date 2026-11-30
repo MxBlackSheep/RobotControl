@@ -12,10 +12,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-import pyodbc
-
 from backend.config import settings
-from backend.utils.odbc_driver import build_connection_string
+from backend.utils.odbc_driver import build_connection_string, pyodbc
 
 logger = logging.getLogger(__name__)
 
