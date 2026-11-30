@@ -369,7 +369,7 @@ def damaged_stage_check(folder, consumer):
             try:
                 starter_packages.staged_packages()
             except ValueError as error:
-                assert 'missing' in str(error).lower(), error
+                assert 'Missing folders' in str(error), error
             else:
                 raise AssertionError('Build accepted a marker-only stage')
     else:
