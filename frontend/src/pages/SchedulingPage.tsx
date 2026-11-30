@@ -243,6 +243,7 @@ const SchedulingPage: React.FC = () => {
           <Typography variant="body2" color="text.secondary">Expected duration {formatDuration(schedule.estimated_duration)}</Typography>
         </Box>}
         {schedule.review_reason && <Alert severity="warning" sx={{ m: 2 }}>Needs review: {schedule.review_reason}</Alert>}
+        {!schedule.is_active && schedule.inactive_reason && <Alert severity="warning" sx={{ m: 2 }}>{schedule.inactive_reason}</Alert>}
         {preparationBlocked && <Alert severity="warning" sx={{ m: 2 }}>
           <StatusChip {...stateChip[schedule.preparation_state!]} />
           <Typography variant="body2">The next run will not start. {schedule.preparation_review_reason ?? stateChip[schedule.preparation_state!].label}</Typography>
