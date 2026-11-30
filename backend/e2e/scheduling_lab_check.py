@@ -238,7 +238,7 @@ def run():
                 assert storage.get_schedule_by_id(with_step).prerequisites == []
                 noop = saved(['EvoYeastExperiment:42|none'], name='No selection')
                 with storage._get_connection() as conn:
-                    conn.execute('DELETE FROM SchemaMigrations WHERE version=4')
+                    conn.execute('DELETE FROM SchemaMigrations WHERE version>=4')
                     conn.commit()
                 storage = SQLiteSchedulingDatabase(str(root / 'scheduler.db'))
                 manager.sqlite_db = storage
