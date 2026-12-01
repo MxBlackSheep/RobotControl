@@ -218,7 +218,9 @@ stop the wait. Correcting the setting releases the queued run on the next poll.
 On Windows, after local dispatch checks clear, the worker waits up to three seconds for
 `Global\PyHSL.VenusStart` outside the scheduler and database locks. Whichever program creates
 the mutex gives it PyHSL's security descriptor, `D:(A;;0x00100001;;;AU)`, so a
-standard and an elevated program can both open it. A timeout or access error
+standard and an elevated program can both open it once both carry this change. A mutex
+created by an older RobotControl or PyHSL keeps its default security until every handle
+to it closes. A timeout or access error
 keeps the same pending occurrence on the busy retry path. After acquisition, including an
 abandoned mutex, the worker reads the saved review list and rechecks local readiness before
 preparation. A blocked occurrence releases the mutex and stays queued. The worker holds
