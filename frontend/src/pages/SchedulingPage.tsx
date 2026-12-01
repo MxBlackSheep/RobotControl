@@ -17,7 +17,7 @@ import InspectionWorkspace, { pinnedBarSx, usePhoneWorkspace } from '../componen
 import PhoneRuns from '../components/scheduling/PhoneRuns';
 import SectionPanel from '../components/SectionPanel';
 import RecoverySafetyPanel from '../components/scheduling/RecoverySafetyPanel';
-import ForecastNote from '../components/scheduling/ForecastNote';
+import EarlierStartNote from '../components/scheduling/EarlierStartNote';
 import ImprovedScheduleForm from '../components/scheduling/ImprovedScheduleForm';
 import NotificationContactsPanel from '../components/scheduling/NotificationContactsPanel';
 import NotificationEmailSettingsPanel from '../components/scheduling/NotificationEmailSettingsPanel';
@@ -251,7 +251,7 @@ const SchedulingPage: React.FC = () => {
         </Alert>}
         {schedule.recovery_required && <Alert severity="warning" sx={{ m: 2 }} action={<Button color="inherit" onClick={() => setCurrentTab(1)}>Review recovery</Button>}>Held</Alert>}
         {waitingReason && <Alert severity="warning" sx={{ m: 2 }}>Waiting: {waitingReason}</Alert>}
-        {schedule.latest_forecast && <ForecastNote forecast={schedule.latest_forecast} />}
+        {schedule.earlier_start && <EarlierStartNote request={schedule.earlier_start} />}
         <Box component="dl" sx={{ m: 0 }}>
           {facts.map(([name, value]) => <ListRow key={name} columns="136px minmax(0, 1fr)" sx={{ height: 'auto', minHeight: layout.row, py: 1, '& > *': { whiteSpace: 'normal', overflowWrap: 'anywhere' } }}>
             <Typography component="dt" variant="body2" color="text.secondary">{name}</Typography><Typography component="dd" variant="body2" sx={{ m: 0 }}>{value}</Typography>

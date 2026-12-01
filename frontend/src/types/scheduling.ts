@@ -72,19 +72,18 @@ export interface ScheduledExperiment {
   last_run?: string | null; // ISO format
   /** Set when the stored record fails its check: it never runs until it is edited or deleted. */
   review_reason?: string | null;
-  /** The newest Cham-FL forecast matched to this booking, and what the scheduler did with it. */
-  latest_forecast?: ScheduleForecast | null;
+  /** The newest earlier-start request from a completed PyHSL run for this booking, and what the scheduler did. */
+  earlier_start?: EarlierStart | null;
 }
 
-export interface ScheduleForecast {
+export interface EarlierStart {
   source_run_id: string;
+  protocol_id: string | null;
+  mode: ScheduleMode | null;
+  start_time: string | null;
+  note: string | null;
   outcome: 'moved' | 'not_moved' | 'none' | 'unreadable';
-  reason: string | null;
-  target_od: number | null;
-  window_hours: number | null;
-  well: string | null;
-  predicted_at: string | null;
-  proposed_start: string | null;
+  reason: string;
   old_start: string | null;
   new_start: string | null;
   recorded_at: string;
