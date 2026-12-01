@@ -53,8 +53,9 @@ Failure cases (Run Control reply shapes recorded in Simulation, 9 November 2026)
 28. Stop or an edit during the saved-list read prevents stale dispatch.
 29. A missing, damaged or inaccessible saved list holds the occurrence.
 30. No configured install permits launch. Damaged install metadata waits.
-31. Cham-FL moves only one eligible future booking, once across polling and restart.
-    Invalid results, mode mismatch, missing or ambiguous bookings, edits and pickups preserve the booking.
+31. A completed run can bring one matching future booking forward once.
+    Invalid fields, wrong parameter types or modes, ambiguous matches, edits and pickups preserve bookings.
+    Scheduled and hand runs completed during downtime move once on restart or record proposal_past.
 
 Only the Run Control service, database package, process and email boundaries are
 fixtures. No installed PyHSL, Hamilton, SQL Server or instrument is accessed.
@@ -787,6 +788,16 @@ def gates_and_following():
         assert f.storage.get_schedule_by_id(s.schedule_id).recovery_required
 
 
+def resume_workers(f):
+    f.engine._running = True
+    f.engine.config.startup_delay_seconds = 0
+    f.engine.config.check_interval_seconds = .05
+    f.worker = Thread(target=f.engine._job_worker_loop, daemon=True)
+    f.worker.start()
+    f.engine._scheduler_thread = Thread(target=f.engine._scheduler_loop, daemon=True)
+    f.engine._scheduler_thread.start()
+
+
 def restarts():
     for saved_id, match, age, maintenance in (
             (True, True, 600, False), (False, True, 600, False),
@@ -819,13 +830,7 @@ def restarts():
                 f.storage.set_hxrun_maintenance_state(True, 'Fixture maintenance', 'fixture')
             assert f.engine.run_log_monitor.restore() == []
             assert f.engine._resolve_dispatch_block_reason(s)
-            f.engine._running = True
-            f.engine.config.startup_delay_seconds = 0
-            f.engine.config.check_interval_seconds = .05
-            f.worker = Thread(target=f.engine._job_worker_loop, daemon=True)
-            f.worker.start()
-            f.engine._scheduler_thread = Thread(target=f.engine._scheduler_loop, daemon=True)
-            f.engine._scheduler_thread.start()
+            resume_workers(f)
             result = finished(f, e.execution_id)
             assert f.prepared == [e.execution_id]
             assert len(f.server.posts) == (1 if age == 0 and not match and not maintenance else 0)
@@ -1027,37 +1032,38 @@ def interrupted_receipt():
         assert not f.engine._find_due_jobs(f.now) and f.engine._job_queue.empty()
 
 
-FORECAST_CASES = ('scheduled', 'hand', 'not_enough_readings', 'no_growth', 'beyond_window',
-                  'equal', 'later', 'past', 'missing', 'malformed', 'no_offset', 'wrong_experiment',
-                  'zero', 'two', 'archived', 'one_active', 'mode', 'edit', 'pickup', 'queued', 'due')
+EARLIER_START_CASES = ('scheduled', 'hand', 'none', 'equal', 'later', 'past', 'missing',
+                       'malformed', 'no_offset', 'wrong_type', 'wrong_bool', 'zero', 'two',
+                       'archived', 'one_active', 'mode', 'edit', 'pickup', 'queued', 'due',
+                       'expired', 'invalid_parameters', 'invalid_note')
 
 
-def cham_forecast(case):
+def check_earlier_start(case):
     with fixture() as f, ExitStack() as stack:
         tomorrow = (datetime.now() + timedelta(days=1)).replace(hour=16, minute=0, second=0, microsecond=0)
         proposal = tomorrow - timedelta(hours=2)
         proposed = {'equal': tomorrow, 'later': tomorrow + timedelta(hours=1),
                     'past': datetime.now() - timedelta(hours=1)}.get(case, proposal)
-        stamp = proposal.astimezone().isoformat()
-        forecast = dict(status='forecast', reason=None, target_od=.3, window_hours=3, round_minutes=10,
-                        well='C4', culture_id=4417, points=3, growth_rate_per_hour=.41, last_od=.21,
-                        last_read_at=stamp, predicted_at=stamp, proposed_start=proposed.astimezone().isoformat())
-        result = dict(experiment_id=1001, plate=dict(plate_id=2001, barcode='000123456', cytomat_slot=3),
-                      read_at=stamp, readings_saved=96, forecast=forecast)
-        if case in ('not_enough_readings', 'no_growth', 'beyond_window'):
-            forecast.update(status='none', reason=case, proposed_start=None)
-            if case != 'beyond_window':
-                for key in ('well', 'culture_id', 'points', 'growth_rate_per_hour', 'last_od', 'last_read_at', 'predicted_at'):
-                    forecast[key] = None
+        parameters = {'batch': 1, 'rack': ['a', {'row': 2}]}
+        request = dict(protocol_id='target', parameters=parameters, start_time=proposed.astimezone().isoformat(),
+                       note='Next reading')
+        if case == 'none':
+            request['start_time'] = None
         if case == 'no_offset':
-            forecast['last_read_at'] = proposal.isoformat()
+            request['start_time'] = proposed.isoformat()
         if case == 'malformed':
-            forecast['predicted_at'] = 'tomorrow'
-        if case == 'wrong_experiment':
-            result['experiment_id'] += 1
-        source = dict(protocol_revision='revision-one', parameters={'experiment_id': 1001}, runner='pyhsl')
+            request['start_time'] = 'tomorrow'
+        if case == 'invalid_parameters':
+            request['parameters'] = {}
+        if case == 'invalid_note':
+            request['note'] = 'two\nlines'
+        result = {} if case == 'missing' else {'earlier_start': request}
+        source = dict(protocol_revision='revision-one', parameters={**parameters, 'extra': 3}, runner='pyhsl')
+        if case in ('wrong_type', 'wrong_bool'):
+            source['parameters']['batch'] = '1' if case == 'wrong_type' else True
+
         def booking(archived=False):
-            item = f.schedule(protocol_id='champions_fl', mode='real' if case == 'mode' else 'test', **source)
+            item = f.schedule(protocol_id='target', mode='real' if case == 'mode' else 'test', **source)
             item.archived = archived
             item.start_time = f.now if case == 'due' else tomorrow
             assert f.engine.update_schedule(item)
@@ -1068,7 +1074,7 @@ def cham_forecast(case):
         if case in ('edit', 'pickup', 'queued'):
             validate = f.client.post
             def race(path, data, **kwargs):
-                if path == '/validate' and data['protocol_id'] == 'champions_fl':
+                if path == '/validate' and data['protocol_id'] == 'target':
                     if case == 'edit':
                         item.start_time = tomorrow + timedelta(minutes=30)
                         item.updated_at = datetime.now()
@@ -1081,33 +1087,41 @@ def cham_forecast(case):
         run_id = 'fixture-run'
         if case == 'scheduled':
             f.server.protocol_result = result
-            source_schedule = f.schedule(protocol_id='cham_fl', mode='test', **source)
+            source_schedule = f.schedule(protocol_id='source', mode='test', **source)
             execution = finished(f, dispatch(f, source_schedule))
             assert execution.status == 'completed' and not execution.error_message
             history = f.api.get_execution_history(source_schedule.schedule_id, 1, {})['data']
-            row = history[0]['forecast']
+            row = history[0]['earlier_start']
         else:
-            run = dict(run_id=run_id, protocol='cham_fl', origin='person', status='completed', mode='test',
-                       created_at=datetime.now().isoformat(), error=None,
-                       configuration=dict(mode='test', parameters=source['parameters']))
-            if case != 'missing':
-                run['protocol_result'] = result
+            created = datetime.now() - timedelta(days=2 if case == 'expired' else 0)
+            run = dict(run_id=run_id, protocol='source', origin='person', status='completed',
+                       mode={'mode': 'test', 'source': 'run request'}, created_at=created.isoformat(), error=None, configuration=dict(mode='test'),
+                       protocol_result=result)
             f.server.runs[run_id] = run
             stack.enter_context(patch.object(se, 'get_scheduler_engine', return_value=f.engine))
-            f.monitor.poll()
-            row = f.storage.get_forecast(run_id)
+            with patch.object(f.client, 'get', wraps=f.client.get) as reads:
+                f.monitor.poll()
+                f.monitor.poll()
+                count = sum(call.args == ('/runs/' + run_id,) for call in reads.call_args_list)
+                assert count == (0 if case == 'expired' else 1), case
+            row = f.storage.get_earlier_start(run_id)
+        if case in ('missing', 'expired'):
+            assert row is None and f.storage.get_schedule_by_id(item.schedule_id).start_time == tomorrow
+            return
         assert row and row['source_run_id'] == run_id, case
         moved = case in ('scheduled', 'hand', 'one_active')
-        if case in ('missing', 'malformed', 'no_offset', 'wrong_experiment'):
+        if case in ('malformed', 'no_offset', 'invalid_parameters', 'invalid_note'):
             assert row['outcome'] == 'unreadable', case
-        elif forecast['status'] == 'none':
-            assert (row['outcome'], row['reason']) == ('none', case)
+        elif case == 'none':
+            assert row['outcome'] == 'none' and row['note'] == request['note'] and row['start_time'] is None
+            assert row['schedule_id'] == item.schedule_id
         else:
             assert row['outcome'] == ('moved' if moved else 'not_moved') and row['reason'], case
         expected_reason = {'zero': 'no_match', 'two': 'multiple_matches', 'archived': 'no_match',
-                           'mode': 'no_match', 'edit': 'schedule_changed', 'queued': 'already_picked',
-                           'pickup': 'already_picked', 'due': 'booking_due', 'past': 'proposal_past',
-                           'equal': 'already_early_enough', 'later': 'already_early_enough'}
+                           'mode': 'no_match', 'wrong_type': 'no_match', 'wrong_bool': 'no_match',
+                           'edit': 'schedule_changed', 'queued': 'already_picked', 'pickup': 'already_picked',
+                           'due': 'booking_due', 'past': 'proposal_past', 'equal': 'already_early_enough',
+                           'later': 'already_early_enough'}
         if case in expected_reason:
             assert row['reason'] == expected_reason[case], case
         if moved:
@@ -1116,17 +1130,65 @@ def cham_forecast(case):
         if item:
             assert f.storage.get_schedule_by_id(item.schedule_id).start_time == (proposal if moved else item.start_time), case
         if case == 'hand':
-            f.monitor.poll()
-            with patch.object(se, 'get_scheduler_engine', return_value=f.new_engine()):
-                PyHslMonitor(f.client).poll()
-            assert row == f.storage.get_forecast(run_id)
             schedules = f.api.list_schedules(False, False, {})['data']
-            assert schedules[0]['latest_forecast'] == row
+            assert schedules[0]['earlier_start'] == row
 
 
-def forecasts():
-    for case in FORECAST_CASES:
-        cham_forecast(case)
+def earlier_start_restarts():
+    for hand in (False, True):
+        for past in (False, True):
+            with fixture() as f:
+                target = schedule(f)
+                target.start_time = datetime.now() + timedelta(days=1)
+                assert f.engine.update_schedule(target)
+                proposed = f.now.astimezone() + timedelta(hours=1)
+                request = dict(protocol_id=target.protocol_id, parameters=target.parameters,
+                               start_time=proposed.isoformat())
+                run_id = 'fixture-run'
+                if hand:
+                    f.server.runs[run_id] = dict(run_id=run_id, origin='person', status='running',
+                        protocol='source', mode=target.mode, configuration=dict(mode=target.mode),
+                        created_at=datetime.now().isoformat(), error=None)
+                    f.monitor.poll()
+                else:
+                    source = f.schedule(runner='pyhsl', protocol_id='source', parameters={},
+                                        protocol_revision='revision-one', mode=target.mode)
+                    f.server.outcome = 'running'
+                    eid = dispatch(f, source)
+                    until(lambda: (f.engine.run_log_monitor.store.execution(eid).pyhsl or {}).get('run_id') == run_id)
+                f.engine._running = False
+                f.engine._stop_event.set()
+                f.engine._job_queue.put(None)
+                f.worker.join(3)
+                assert not f.worker.is_alive() and f.storage.get_earlier_start(run_id) is None
+                f.server.runs[run_id].update(status='completed', protocol_result={'earlier_start': request})
+                if past:
+                    f.now += timedelta(hours=2)
+                f.engine = f.new_engine()
+                f.engine.pyhsl_runner.client = f.client
+                f.engine._load_schedules_from_database()
+                monitor = PyHslMonitor(f.client)
+                with patch.object(se, 'get_scheduler_engine', return_value=f.engine):
+                    monitor.poll()
+                    monitor.poll()
+                if not hand:
+                    assert f.storage.get_earlier_start(run_id) is None
+                    assert f.engine.run_log_monitor.restore() == []
+                    resume_workers(f)
+                    assert finished(f, eid).status == 'completed'
+                assert len(f.server.posts) == (0 if hand else 1)
+                row = f.storage.get_earlier_start(run_id)
+                assert row['reason'] == ('proposal_past' if past else 'earlier_start')
+                assert row['outcome'] == ('not_moved' if past else 'moved')
+                f.engine.record_earlier_start(f.server.runs[run_id])
+                assert row == f.storage.get_earlier_start(run_id)
+                expected = target.start_time if past else proposed.replace(tzinfo=None)
+                assert f.storage.get_schedule_by_id(target.schedule_id).start_time == expected
+
+
+def earlier_starts():
+    for case in EARLIER_START_CASES:
+        check_earlier_start(case)
 
 
 def run():
@@ -1136,7 +1198,7 @@ def run():
     try:
         change_during_queue_read(stop=False)
         change_during_queue_read(stop=True)
-        for check in (forecasts, pinned_review_file, saved_review_gate, saved_review_files, interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
+        for check in (earlier_starts, earlier_start_restarts, pinned_review_file, saved_review_gate, saved_review_files, interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
             check()
             print(f'PASS {check.__name__}', flush=True)
         assert TOKEN not in logs.getvalue()

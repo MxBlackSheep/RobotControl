@@ -27,6 +27,7 @@ class PyHslMonitor:
         self._reading = self._unavailable('unknown', 'PyHSL has not been checked')
         self._checked = None
         self._protocols = {}
+        self._read_results = set()
         self._review_rows = None
         self._review_read = None
         self._stop = threading.Event()
@@ -93,25 +94,24 @@ class PyHslMonitor:
         for created, row in dated:
             if row.get('origin') == 'machine':
                 continue
-            if row['status'] == 'completed' and row.get('protocol') == 'cham_fl':
-                self._record_forecast(row['run_id'])
             if not timedelta(0) <= datetime.now() - created <= timedelta(hours=24):
                 continue
+            if row['status'] == 'completed' and row['run_id'] not in self._read_results:
+                self._record_earlier_start(row['run_id'])
             if row['status'] in FAILED_STATUSES:
                 self._alert(row, 'pyhsl_run_failed')
             if row['run_id'] in reading['reviews']['run_ids']:
                 self._alert(row, 'pyhsl_review_required')
 
-    def _record_forecast(self, run_id):
+    def _record_earlier_start(self, run_id):
         from backend.services.scheduling.scheduler_engine import get_scheduler_engine
         try:
-            engine = get_scheduler_engine()
-            if not engine.db_manager.sqlite_db.get_forecast(run_id):
-                run = self.client.get('/runs/' + quote(run_id, safe=''))
-                if run.get('run_id') == run_id:
-                    engine.record_forecast(run)
+            run = self.client.get('/runs/' + quote(run_id, safe=''))
+            if run.get('run_id') == run_id:
+                get_scheduler_engine().record_earlier_start(run)
+                self._read_results.add(run_id)
         except Exception:
-            logger.warning('Could not read forecast for run %s', run_id)
+            logger.warning('Could not read earlier_start for run %s', run_id)
 
     def _alert(self, run, trigger):
         from backend.services.scheduling import get_scheduling_database_manager

@@ -30,6 +30,7 @@ from backend.utils.datetime import (
 logger = logging.getLogger(__name__)
 
 
+from backend.services.scheduling.earlier_start import equal_json
 from backend.services.scheduling.safety_store import SchedulerSafetyStore
 from backend.services.scheduling.schedule_check import check_schedule
 from backend.services.scheduling.notification_check import check_contact, check_email_settings
@@ -64,7 +65,7 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
         self._upgrade_error = None
         health = SQLiteHealthService(self.db_path, 'scheduling', self.db_path.parent / 'backups/sqlite-safety')
         try:
-            upgrade_sqlite(self._get_connection, [self._upgrade_recovery, self._upgrade_schema, self._upgrade_hourly, self._upgrade_preparation_tokens, self._upgrade_inactive_reason, self._upgrade_forecasts], health._backup)
+            upgrade_sqlite(self._get_connection, [self._upgrade_recovery, self._upgrade_schema, self._upgrade_hourly, self._upgrade_preparation_tokens, self._upgrade_inactive_reason, self._upgrade_earlier_starts], health._backup)
             with self._get_connection() as conn:
                 checks = [row[0] for row in conn.execute('PRAGMA quick_check')]
                 self._integrity_error = None if checks == ['ok'] else 'SQLite integrity check failed; restore a verified backup'
@@ -75,36 +76,38 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
             logger.error('%s', exc)
 
     @staticmethod
-    def _upgrade_forecasts(conn):
-        conn.execute("""CREATE TABLE IF NOT EXISTS ScheduleForecasts (
-            source_run_id TEXT PRIMARY KEY, experiment_id INTEGER, mode TEXT, target_od REAL, window_hours REAL,
-            well TEXT, culture_id INTEGER,
-            points INTEGER, growth_rate_per_hour REAL, predicted_at TEXT, proposed_start TEXT,
-            outcome TEXT NOT NULL, reason TEXT NOT NULL, schedule_id TEXT, old_start TEXT, new_start TEXT,
+    def _upgrade_earlier_starts(conn):
+        conn.execute("""CREATE TABLE IF NOT EXISTS EarlierStarts (
+            source_run_id TEXT PRIMARY KEY, schedule_id TEXT, protocol_id TEXT, mode TEXT,
+            start_time TEXT, note TEXT, outcome TEXT NOT NULL, reason TEXT NOT NULL, old_start TEXT, new_start TEXT,
             recorded_at TEXT NOT NULL)""")
-        conn.execute("CREATE INDEX IF NOT EXISTS forecasts_by_schedule ON ScheduleForecasts(schedule_id, recorded_at DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS earlier_starts_by_schedule ON EarlierStarts(schedule_id, recorded_at DESC)")
 
-    def get_forecast(self, run_id):
+    def get_earlier_start(self, run_id):
         with self._get_connection() as conn:
-            row = conn.execute("SELECT * FROM ScheduleForecasts WHERE source_run_id=?", (run_id,)).fetchone()
-            return dict(row) if row else None
+            return self._earlier_start_for_run(conn, run_id)
 
-    def latest_forecasts(self):
+    @staticmethod
+    def _earlier_start_for_run(conn, run_id):
+        row = conn.execute("SELECT * FROM EarlierStarts WHERE source_run_id=?", (run_id,)).fetchone()
+        return dict(row) if row else None
+
+    def latest_earlier_starts(self):
         with self._get_connection() as conn:
-            rows = conn.execute("""SELECT f.* FROM ScheduleForecasts f WHERE f.schedule_id IS NOT NULL AND
-                f.rowid=(SELECT newest.rowid FROM ScheduleForecasts newest WHERE newest.schedule_id=f.schedule_id
+            rows = conn.execute("""SELECT f.* FROM EarlierStarts f WHERE f.schedule_id IS NOT NULL AND
+                f.rowid=(SELECT newest.rowid FROM EarlierStarts newest WHERE newest.schedule_id=f.schedule_id
                          ORDER BY newest.recorded_at DESC, newest.rowid DESC LIMIT 1)""")
             return {row['schedule_id']: dict(row) for row in rows}
 
     @contextmanager
-    def forecast_transaction(self, run_id):
+    def earlier_start_transaction(self, run_id):
         with self._get_connection() as conn:
             conn.execute('BEGIN IMMEDIATE')
-            exists = conn.execute('SELECT 1 FROM ScheduleForecasts WHERE source_run_id=?', (run_id,)).fetchone()
+            exists = conn.execute('SELECT 1 FROM EarlierStarts WHERE source_run_id=?', (run_id,)).fetchone()
             yield None if exists else conn
             conn.commit()
 
-    def forecast_booking_blocked(self, conn, schedule_id):
+    def earlier_start_booking_blocked(self, conn, schedule_id):
         state = self._safety_row(conn)
         if (self._safety_fault or self._integrity_error or state['recovery_required'] or state['resume_required']
                 or conn.execute('PRAGMA foreign_key_check').fetchone()):
@@ -114,21 +117,31 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
             return 'already_picked'
         return None
 
-    def forecast_matches(self, row, conn=None):
+    def earlier_start_matches(self, row, parameters, conn=None):
+        if not parameters or not row['mode']:
+            return []
         if conn is None:
             with self._get_connection() as reader:
-                return self.forecast_matches(row, reader)
-        matches = conn.execute("""SELECT * FROM ScheduledExperiments
-            WHERE is_active=1 AND archived=0 AND runner='pyhsl' AND protocol_id='champions_fl' AND mode=?
-              AND CASE WHEN json_valid(parameters) THEN json_type(parameters,'$.experiment_id')='integer'
-                  AND json_extract(parameters,'$.experiment_id')=? END""", (row['mode'], row['experiment_id']))
-        return [self._row_to_scheduled_experiment(item, conn) for item in matches]
+                return self.earlier_start_matches(row, parameters, reader)
+        schedules = conn.execute("""SELECT * FROM ScheduledExperiments
+            WHERE is_active=1 AND archived=0 AND runner='pyhsl' AND protocol_id=? AND mode=?""",
+            (row['protocol_id'], row['mode']))
+        matches = []
+        for item in schedules:
+            try:
+                saved = json.loads(item['parameters'])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(saved, dict) and all(key in saved and equal_json(value, saved[key])
+                                               for key, value in parameters.items()):
+                matches.append(self._row_to_scheduled_experiment(item, conn))
+        return matches
 
     @staticmethod
-    def insert_forecast(conn, row):
+    def insert_earlier_start(conn, row):
         columns = ', '.join(row)
         placeholders = ', '.join('?' for _ in row)
-        conn.execute(f'INSERT INTO ScheduleForecasts ({columns}) VALUES ({placeholders})', tuple(row.values()))
+        conn.execute(f'INSERT INTO EarlierStarts ({columns}) VALUES ({placeholders})', tuple(row.values()))
 
     @staticmethod
     def _upgrade_inactive_reason(conn):
@@ -1795,9 +1808,8 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
                 for execution in executions:
                     execution['pyhsl'] = json.loads(execution['pyhsl']) if execution['pyhsl'] is not None else None
                     receipt = execution['pyhsl'] or {}
-                    forecast = conn.execute('SELECT * FROM ScheduleForecasts WHERE source_run_id=?',
-                                            (receipt['run_id'],)).fetchone() if receipt.get('run_id') else None
-                    execution['forecast'] = dict(forecast) if forecast else None
+                    run_id = receipt.get('run_id')
+                    execution['earlier_start'] = self._earlier_start_for_run(conn, run_id) if run_id else None
                     if execution.get("start_time") and execution.get("end_time"):
                         try:
                             start = parse_iso_datetime_to_local(execution["start_time"])

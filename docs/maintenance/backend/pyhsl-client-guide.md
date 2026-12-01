@@ -102,3 +102,29 @@ defines runs, bridge sessions and Run Control.
 
 Failure cases are listed in the headers of `backend/e2e/pyhsl_client_check.py` and
 `backend/e2e/pyhsl_runner_check.py`.
+
+## Bringing a booking forward
+
+A completed run can return an `earlier_start` object inside `protocol_result`. For example:
+
+```json
+{"earlier_start":{"protocol_id":"reading","parameters":{"batch":42},"start_time":"2026-12-02T14:00:00+00:00","note":"Next reading due"}}
+```
+
+Supply a protocol ID and at least one booking parameter. Every listed value must
+match its saved JSON type and value. The optional note is one line of up to 200
+characters. Supply an ISO 8601 start with a UTC offset, or `null` to record the
+note without proposing a time.
+
+Exactly one active, unarchived PyHSL booking must match in the source run's mode.
+The new start must still be in the future and earlier than the saved start.
+Scheduler holds, concurrent edits, validation failures and due, queued or running
+bookings prevent the move.
+
+The runner reads the terminal result, including when it resumes after a restart.
+The monitor reads completed hand runs created in the past 24 hours. A missing
+field produces no record. Each source run can produce one record, saved together
+with any move. The record includes the source run, matched booking, target protocol,
+mode, requested time, note, outcome, reason, old and new start, and recording time.
+The schedule list exposes its latest record as `earlier_start`. Execution history
+uses the same field for the source run. Both return `null` when there is no record.
