@@ -6,8 +6,8 @@ must both leave the mutex available. No Hamilton executable or live database is 
 An omitted HxRun must keep ownership until its exact PID is visible, even when
 per-process details are inaccessible. A PyHSL run
 or review appearing during acquisition must leave the same occurrence pending.
-A lower-integrity peer must be able to open and wait on a medium-integrity mutex
-even if the creator's default DACL grants no access.
+A peer must be able to open and wait on the mutex even if the creator's default DACL
+grants no access; the mutex's DACL is exactly PyHSL's one entry.
 """
 import _winapi
 from concurrent.futures import ThreadPoolExecutor
@@ -48,7 +48,7 @@ def impersonate(token):
         win32security.RevertToSelf()
 
 
-def check_lower_integrity_peer():
+def check_restrictive_creator():
     name = rf'Global\PyHSL.VenusStart.Test.{uuid4()}'
     token_access = win32con.TOKEN_IMPERSONATE | win32con.TOKEN_QUERY | win32con.TOKEN_ADJUST_DEFAULT
     mutex_access = win32con.SYNCHRONIZE | 0x0001  # MUTEX_MODIFY_STATE
@@ -64,16 +64,14 @@ def check_lower_integrity_peer():
 
         creator, peer = duplicate_token(), duplicate_token()
         win32security.SetTokenInformation(creator, win32security.TokenDefaultDacl, win32security.ACL())
-        low_sid = win32security.CreateWellKnownSid(win32security.WinLowLabelSid, None)
-        win32security.SetTokenInformation(peer, win32security.TokenIntegrityLevel, (low_sid, 0x20))  # SE_GROUP_INTEGRITY
 
         lock = venus_start_lock.VenusStartLock()
         stack.callback(lock.close)
         with patch.object(venus_start_lock, 'MUTEX_NAME', name), impersonate(creator):
             reason = lock.acquire()
             assert reason is None, reason
-            read_label = win32event.OpenMutex(win32con.READ_CONTROL, False, name)
-            stack.callback(read_label.Close)
+            read_security = win32event.OpenMutex(win32con.READ_CONTROL, False, name)
+            stack.callback(read_security.Close)
         with impersonate(peer):
             peer_handle = win32event.OpenMutex(mutex_access, False, name)
             stack.callback(peer_handle.Close)
@@ -90,10 +88,12 @@ def check_lower_integrity_peer():
             lock.close()
             assert worker.submit(wait_as_peer, 1000).result(5) == _winapi.WAIT_OBJECT_0, 'close did not release mutex'
 
-        label_info = win32security.LABEL_SECURITY_INFORMATION
-        descriptor = win32security.GetSecurityInfo(read_label, win32security.SE_KERNEL_OBJECT, label_info)
-        label = win32security.ConvertSecurityDescriptorToStringSecurityDescriptor(descriptor, 1, label_info)
-        assert label.endswith('(ML;;NW;;;ME)'), label
+        descriptor = win32security.GetSecurityInfo(read_security, win32security.SE_KERNEL_OBJECT,
+                                                   win32security.DACL_SECURITY_INFORMATION)
+        dacl = descriptor.GetSecurityDescriptorDacl()
+        authenticated_users = win32security.CreateWellKnownSid(win32security.WinAuthenticatedUserSid, None)
+        assert dacl is not None and dacl.GetAceCount() == 1, dacl
+        assert dacl.GetAce(0) == ((win32security.ACCESS_ALLOWED_ACE_TYPE, 0), 0x00100001, authenticated_users)
 
 
 def fixture_processes(executable):
@@ -298,12 +298,12 @@ def check(root, case, first=None):
 
 
 if __name__ == '__main__':
-    check_lower_integrity_peer()
+    check_restrictive_creator()
     for case in ('access_denied', 'visibility', 'visibility_timeout', 'review', 'unreadable', 'held', 'abandoned', 'failed'):
         with tempfile.TemporaryDirectory() as folder:
             check(Path(folder), case)
     for first in ['worker', 'peer'] + [None] * 10:
         with tempfile.TemporaryDirectory() as folder:
             check(Path(folder), 'race', first)
-    print('PASS lower-integrity peer, denied process details, child visibility, saved review list, '
+    print('PASS restrictive creator, denied process details, child visibility, saved review list, '
           'held, abandoned, failed launch and 12 two-process races')

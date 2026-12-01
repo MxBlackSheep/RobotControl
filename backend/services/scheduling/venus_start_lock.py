@@ -42,8 +42,8 @@ if os.name == 'nt':
     _kernel32.LocalFree.restype = wintypes.HLOCAL
 
 MUTEX_NAME = r'Global\PyHSL.VenusStart'
-# PyHSL's descriptor grants Authenticated Users the requested rights at medium integrity.
-_MUTEX_SDDL = 'D:(A;;0x00100001;;;AU)S:(ML;;NW;;;ME)'
+# PyHSL's descriptor grants Authenticated Users exactly the requested rights, whoever creates the mutex.
+_MUTEX_SDDL = 'D:(A;;0x00100001;;;AU)'
 VISIBILITY_TIMEOUT_SECONDS = 30
 _LOCK_UNAVAILABLE = "VENUS start lock cannot be opened"
 _SYNCHRONIZE = 0x00100000
