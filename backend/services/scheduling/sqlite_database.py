@@ -104,10 +104,13 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
             yield None if self.get_earlier_start(run_id, conn) else conn
             conn.commit()
 
-    def earlier_start_booking_blocked(self, conn, schedule_id):
+    def earlier_start_booking_blocked(self, schedule_id, conn=None):
+        if conn is None:
+            with self._get_connection() as reader:
+                return self.earlier_start_booking_blocked(schedule_id, reader)
         state = self._safety_row(conn)
         if (self._safety_fault or self._integrity_error or state['recovery_required'] or state['resume_required']
-                or conn.execute('PRAGMA foreign_key_check').fetchone()):
+                or state['hxrun_maintenance_enabled'] or conn.execute('PRAGMA foreign_key_check').fetchone()):
             return 'scheduler_hold'
         if conn.execute("""SELECT 1 FROM JobExecutions WHERE schedule_id=? AND status IN ('pending','queued','running')
                            LIMIT 1""", (schedule_id,)).fetchone():

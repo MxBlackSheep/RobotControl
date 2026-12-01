@@ -105,29 +105,45 @@ Failure cases are listed in the headers of `backend/e2e/pyhsl_client_check.py` a
 
 ## Bringing a booking forward
 
-A completed run can return an `earlier_start` object inside `protocol_result`. For example:
+A PyHSL protocol can return an `earlier_start` request from `run`. PyHSL exposes
+the return value as `protocol_result`. If the protocol defines `finalize`, return
+the request from `finalize` because its return value replaces `run`'s result.
 
-```json
-{"earlier_start":{"protocol_id":"reading","parameters":{"batch":42},"start_time":"2026-12-02T14:00:00+00:00","note":"Next reading due"}}
+```python
+return {
+    "earlier_start": {
+        "protocol_id": "reading",
+        "parameters": {"batch": 42},
+        "start_time": "2026-12-02T14:00:00+00:00",
+        "note": "Next reading due",
+    },
+}
 ```
 
 Supply a protocol ID and at least one booking parameter. Every listed value must
 match its saved JSON type and value. The optional note is one line of up to 200
-characters. Supply an ISO 8601 start with a UTC offset, or `null` to record the
+characters. Supply an ISO 8601 start with a UTC offset, or `None` to record the
 note without proposing a time.
 
 Exactly one active, unarchived PyHSL booking must match in the source run's mode.
 The new start must still be in the future and earlier than the saved start.
-Scheduler holds, concurrent edits, validation failures and due, queued or running
-bookings prevent the move.
+Scheduler holds, concurrent edits, validation failures, either occurrence of a
+repeated local hour, and due, queued or running bookings prevent the move.
+RobotControl checks the booked protocol revision while applying the request and
+again when the booking starts.
 
 The runner reads the terminal result, including when it resumes after a restart.
-The monitor reads completed hand runs created in the past 24 hours. A missing
-field produces no record. Each source run can produce one record, saved together
-with any move. The record includes the source run, matched booking, target protocol,
-mode, requested time, note, outcome, reason, old and new start, and recording time.
+The monitor reads completed hand runs created in the past 24 hours and may read
+them again after a restart. Each source run can produce one record and move a
+booking at most once. RobotControl saves the record and the move together. A
+missing field produces no record. A malformed request is recorded as
+`unreadable`. The record includes the source run, matched booking, target
+protocol, mode, requested time, note, outcome, reason, old and new start, and
+recording time.
 Every record, including an unreadable request, stores `source_protocol_name` from
 the run detail's non-empty `configuration.protocol.name`, falling back to the run's
 `protocol` ID or `null` when neither is available.
-The schedule list exposes its latest record as `earlier_start`. Execution history
-uses the same field for the source run. Both return `null` when there is no record.
+The booking shows the latest request matched to it. The schedule list exposes
+that record as `earlier_start`. Execution history uses the same field for the
+source run when RobotControl started it. Both return `null` when there is no
+associated record.

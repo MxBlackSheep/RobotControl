@@ -378,12 +378,15 @@ class SchedulerEngine:
             else:
                 proposed = datetime.fromisoformat(row['start_time'])
                 start_time = self._ensure_naive_datetime(proposed)
-                try:
-                    result = validate_protocol(candidate.protocol_id, candidate.parameters, candidate.mode)
-                    if result['protocol']['revision'] != candidate.protocol_revision:
-                        row['reason'] = 'protocol_changed'
-                except PyHslError:
-                    row['reason'] = 'validation_failed'
+                with self._schedules_lock, self._jobs_lock:
+                    row['reason'] = self._earlier_start_blocked(candidate, proposed, start_time)
+                if row['reason'] is None:
+                    try:
+                        result = validate_protocol(candidate.protocol_id, candidate.parameters, candidate.mode)
+                        if result['protocol']['revision'] != candidate.protocol_revision:
+                            row['reason'] = 'protocol_changed'
+                    except PyHslError:
+                        row['reason'] = 'validation_failed'
 
         with self._schedules_lock, self._jobs_lock:
             with store.earlier_start_transaction(row['source_run_id']) as conn:
@@ -401,12 +404,18 @@ class SchedulerEngine:
                     else:
                         row['reason'] = self._earlier_start_move_reason(conn, candidate, current, proposed, start_time)
                         if row['reason'] == 'earlier_start':
-                            current.updated_at = datetime.now()
-                            conn.execute('UPDATE ScheduledExperiments SET start_time=?, updated_at=? WHERE schedule_id=?',
-                                         (start_time.isoformat(), current.updated_at.isoformat(), current.schedule_id))
-                            row.update(outcome='moved', old_start=current.start_time.astimezone().isoformat(),
-                                       new_start=row['start_time'])
-                            current.start_time = start_time
+                            # Sample the clock again at the write boundary, after taking the SQLite write lock.
+                            updated_at = datetime.now()
+                            reason = self._earlier_start_time_reason(current, proposed, start_time, updated_at)
+                            if reason:
+                                row['reason'] = reason
+                            else:
+                                conn.execute('UPDATE ScheduledExperiments SET start_time=?, updated_at=? WHERE schedule_id=?',
+                                             (start_time.isoformat(), updated_at.isoformat(), current.schedule_id))
+                                row.update(outcome='moved', old_start=current.start_time.astimezone().isoformat(),
+                                           new_start=row['start_time'])
+                                current.start_time = start_time
+                                current.updated_at = updated_at
                 row['recorded_at'] = datetime.now().astimezone(timezone.utc).isoformat()
                 store.insert_earlier_start(conn, row)
             if row['outcome'] == 'moved':
@@ -419,24 +428,32 @@ class SchedulerEngine:
             store.check_schedule_update(conn, current, candidate.updated_at.isoformat())
         except SafetyConflict:
             return 'schedule_changed'
+        return self._earlier_start_blocked(current, proposed, start_time, conn) or 'earlier_start'
+
+    def _earlier_start_blocked(self, current, proposed, start_time, conn=None):
         if self._database_restore_active:
             return 'scheduler_hold'
         if current.schedule_id in self._running_jobs or current.schedule_id in self._queued_backlog:
             return 'already_picked'
-        blocked = store.earlier_start_booking_blocked(conn, current.schedule_id)
+        blocked = self.db_manager.sqlite_db.earlier_start_booking_blocked(current.schedule_id, conn)
         if blocked:
             return blocked
-        now = datetime.now()
+        return self._earlier_start_time_reason(current, proposed, start_time, datetime.now())
+
+    @staticmethod
+    def _earlier_start_time_reason(current, proposed, start_time, now):
         if not current.start_time or current.start_time <= now:
             return 'booking_due'
         # Stored wall times do not retain the fold of a repeated hour.
-        if start_time.replace(fold=0).astimezone() != proposed:
+        first = start_time.replace(fold=0).astimezone()
+        second = start_time.replace(fold=1).astimezone()
+        if first != proposed or first.utcoffset() != second.utcoffset():
             return 'ambiguous_start'
         if start_time <= now or proposed <= now.astimezone():
             return 'proposal_past'
         if start_time >= current.start_time or proposed >= current.start_time.astimezone():
             return 'already_early_enough'
-        return 'earlier_start'
+        return None
 
     def get_active_schedules(self) -> List[ScheduledExperiment]:
         """
@@ -1285,9 +1302,8 @@ class SchedulerEngine:
     def _load_schedules_from_database(self):
         """Load active schedules from database on startup"""
         try:
-            schedules = self.db_manager.get_active_schedules()
-            
             with self._schedules_lock:
+                schedules = self.db_manager.get_active_schedules()
                 for schedule in schedules:
                     # Ensure all datetime fields are timezone-naive
                     if schedule.start_time:

@@ -27,6 +27,7 @@ class EarlierStart(BaseModel):
             if parsed.utcoffset() is None:
                 raise ValueError('Missing UTC offset')
             parsed.astimezone()  # Must be representable on the scheduler clock.
+            return parsed.isoformat()
         return value
 
 

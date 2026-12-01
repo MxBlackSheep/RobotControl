@@ -55,6 +55,8 @@ Failure cases (Run Control reply shapes recorded in Simulation, 9 November 2026)
 30. No configured install permits launch. Damaged install metadata waits.
 31. A completed run can bring one matching future booking forward once.
     Invalid fields, wrong parameter types or modes, ambiguous matches, edits and pickups preserve bookings.
+    A deadline crossing before the write, either occurrence of a repeated local hour,
+    and HxRun maintenance enabled during validation also preserve the booking.
     Scheduled and hand runs completed during downtime move once on restart or record proposal_past.
     The record keeps the source protocol name or falls back to its protocol ID.
 
@@ -62,7 +64,7 @@ Only the Run Control service, database package, process and email boundaries are
 fixtures. No installed PyHSL, Hamilton, SQL Server or instrument is accessed.
 """
 from contextlib import contextmanager, ExitStack
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import asyncio
 import io
@@ -76,6 +78,7 @@ from threading import Event, Thread
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -1037,12 +1040,16 @@ def interrupted_receipt():
 EARLIER_START_CASES = ('scheduled', 'hand', 'none', 'equal', 'later', 'past', 'missing',
                        'malformed', 'no_offset', 'wrong_type', 'wrong_bool', 'zero', 'two',
                        'archived', 'one_active', 'mode', 'edit', 'pickup', 'queued', 'due',
-                       'expired', 'invalid_parameters', 'invalid_note')
+                       'expired', 'invalid_parameters', 'invalid_note', 'proposal_expires',
+                       'booking_becomes_due', 'first_fold', 'second_fold', 'maintenance')
 
 
 def check_earlier_start(case):
     with fixture() as f, ExitStack() as stack:
         tomorrow = (datetime.now() + timedelta(days=1)).replace(hour=16, minute=0, second=0, microsecond=0)
+        if case in ('first_fold', 'second_fold'):
+            f.now = datetime(2026, 10, 24, 12)
+            tomorrow = datetime(2026, 10, 25, 16)
         proposal = tomorrow - timedelta(hours=2)
         proposed = {'equal': tomorrow, 'later': tomorrow + timedelta(hours=1),
                     'past': datetime.now() - timedelta(hours=1)}.get(case, proposal)
@@ -1059,7 +1066,6 @@ def check_earlier_start(case):
             request['parameters'] = {}
         if case == 'invalid_note':
             request['note'] = 'two\nlines'
-        result = {} if case == 'missing' else {'earlier_start': request}
         source = dict(protocol_revision='revision-one', parameters={**parameters, 'extra': 3}, runner='pyhsl')
         if case in ('wrong_type', 'wrong_bool'):
             source['parameters']['batch'] = '1' if case == 'wrong_type' else True
@@ -1073,7 +1079,28 @@ def check_earlier_start(case):
         item = booking(case == 'archived') if case != 'zero' else None
         if case in ('one_active', 'two'):
             booking(case == 'one_active')
-        if case in ('edit', 'pickup', 'queued'):
+        if case in ('first_fold', 'second_fold'):
+            london = ZoneInfo('Europe/London')
+
+            class LondonWallTime(datetime):
+                def astimezone(self):
+                    offset = self.replace(tzinfo=london).utcoffset()
+                    return self.replace(tzinfo=timezone(offset))
+
+            wall_time = LondonWallTime(2026, 10, 25, 1, 30)
+            request['start_time'] = wall_time.replace(tzinfo=london, fold=int(case == 'second_fold')).isoformat()
+            stack.enter_context(patch.object(f.engine, '_ensure_naive_datetime', return_value=wall_time))
+        result = {} if case == 'missing' else {'earlier_start': request}
+        if case in ('proposal_expires', 'booking_becomes_due'):
+            move_reason = f.engine._earlier_start_move_reason
+
+            def cross_deadline(*args):
+                reason = move_reason(*args)
+                f.now = proposal if case == 'proposal_expires' else tomorrow
+                return reason
+
+            stack.enter_context(patch.object(f.engine, '_earlier_start_move_reason', side_effect=cross_deadline))
+        if case in ('edit', 'pickup', 'queued', 'maintenance'):
             validate = f.client.post
             def race(path, data, **kwargs):
                 if path == '/validate' and data['protocol_id'] == 'target':
@@ -1081,6 +1108,8 @@ def check_earlier_start(case):
                         item.start_time = tomorrow + timedelta(minutes=30)
                         item.updated_at = datetime.now()
                         assert f.engine.update_schedule(item)
+                    elif case == 'maintenance':
+                        f.storage.set_hxrun_maintenance_state(True, 'Fixture maintenance', 'fixture')
                     else:
                         pending = f.engine._running_jobs if case == 'pickup' else f.engine._queued_backlog
                         pending.add(item.schedule_id)
@@ -1119,14 +1148,16 @@ def check_earlier_start(case):
             assert row['outcome'] == 'none' and row['note'] == request['note'] and row['start_time'] is None
             assert row['schedule_id'] == item.schedule_id
         else:
-            assert row['outcome'] == ('moved' if moved else 'not_moved') and row['reason'], case
+            assert row['outcome'] == ('moved' if moved else 'not_moved') and row['reason'], (case, row)
         expected_reason = {'zero': 'no_match', 'two': 'multiple_matches', 'archived': 'no_match',
                            'mode': 'no_match', 'wrong_type': 'no_match', 'wrong_bool': 'no_match',
                            'edit': 'schedule_changed', 'queued': 'already_picked', 'pickup': 'already_picked',
                            'due': 'booking_due', 'past': 'proposal_past', 'equal': 'already_early_enough',
-                           'later': 'already_early_enough'}
+                           'later': 'already_early_enough', 'proposal_expires': 'proposal_past',
+                           'booking_becomes_due': 'booking_due', 'first_fold': 'ambiguous_start',
+                           'second_fold': 'ambiguous_start', 'maintenance': 'scheduler_hold'}
         if case in expected_reason:
-            assert row['reason'] == expected_reason[case], case
+            assert row['reason'] == expected_reason[case], (case, row['reason'])
         if moved:
             assert datetime.fromisoformat(row['old_start']) == tomorrow.astimezone()
             assert datetime.fromisoformat(row['new_start']) == proposal.astimezone()
