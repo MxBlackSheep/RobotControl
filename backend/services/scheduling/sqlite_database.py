@@ -78,7 +78,7 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
     @staticmethod
     def _upgrade_earlier_starts(conn):
         conn.execute("""CREATE TABLE IF NOT EXISTS EarlierStarts (
-            source_run_id TEXT PRIMARY KEY, schedule_id TEXT, protocol_id TEXT, mode TEXT,
+            source_run_id TEXT PRIMARY KEY, source_protocol_name TEXT, schedule_id TEXT, protocol_id TEXT, mode TEXT,
             start_time TEXT, note TEXT, outcome TEXT NOT NULL, reason TEXT NOT NULL, old_start TEXT, new_start TEXT,
             recorded_at TEXT NOT NULL)""")
         conn.execute("CREATE INDEX IF NOT EXISTS earlier_starts_by_schedule ON EarlierStarts(schedule_id, recorded_at DESC)")

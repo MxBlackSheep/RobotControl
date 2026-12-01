@@ -126,5 +126,8 @@ The monitor reads completed hand runs created in the past 24 hours. A missing
 field produces no record. Each source run can produce one record, saved together
 with any move. The record includes the source run, matched booking, target protocol,
 mode, requested time, note, outcome, reason, old and new start, and recording time.
+Every record, including an unreadable request, stores `source_protocol_name` from
+the run detail's non-empty `configuration.protocol.name`, falling back to the run's
+`protocol` ID or `null` when neither is available.
 The schedule list exposes its latest record as `earlier_start`. Execution history
 uses the same field for the source run. Both return `null` when there is no record.

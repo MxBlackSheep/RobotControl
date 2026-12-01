@@ -56,6 +56,7 @@ Failure cases (Run Control reply shapes recorded in Simulation, 9 November 2026)
 31. A completed run can bring one matching future booking forward once.
     Invalid fields, wrong parameter types or modes, ambiguous matches, edits and pickups preserve bookings.
     Scheduled and hand runs completed during downtime move once on restart or record proposal_past.
+    The record keeps the source protocol name or falls back to its protocol ID.
 
 Only the Run Control service, database package, process and email boundaries are
 fixtures. No installed PyHSL, Hamilton, SQL Server or instrument is accessed.
@@ -155,7 +156,8 @@ class RunControl(BaseHTTPRequestHandler):
             s.runs[run_id] = dict(run_id=run_id, status=s.outcome, host_status='closed',
                 created_at=datetime.now().isoformat(), error=s.error, mode=data['mode'],
                 protocol=data['protocol_id'], protocol_result=getattr(s, 'protocol_result', None),
-                configuration={'request_id': data['request_id'], 'mode': data['mode'], 'parameters': data['parameters']})
+                configuration={'request_id': data['request_id'], 'mode': data['mode'], 'parameters': data['parameters'],
+                               'protocol': {'name': 'Fixture protocol'}})
             if s.error_summary is not None:
                 s.runs[run_id]['error_summary'] = s.error_summary
         if s.lose_reply:
@@ -1092,6 +1094,7 @@ def check_earlier_start(case):
             assert execution.status == 'completed' and not execution.error_message
             history = f.api.get_execution_history(source_schedule.schedule_id, 1, {})['data']
             row = history[0]['earlier_start']
+            assert row['source_protocol_name'] == 'Fixture protocol'
         else:
             created = datetime.now() - timedelta(days=2 if case == 'expired' else 0)
             run = dict(run_id=run_id, protocol='source', origin='person', status='completed',
@@ -1131,6 +1134,7 @@ def check_earlier_start(case):
             assert f.storage.get_schedule_by_id(item.schedule_id).start_time == (proposal if moved else item.start_time), case
         if case == 'hand':
             schedules = f.api.list_schedules(False, False, {})['data']
+            assert row['source_protocol_name'] == 'source'
             assert schedules[0]['earlier_start'] == row
 
 

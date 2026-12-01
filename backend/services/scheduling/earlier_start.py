@@ -33,8 +33,13 @@ class EarlierStart(BaseModel):
 def earlier_start_record(run, field):
     config = run.get('configuration')
     mode = config.get('mode') if isinstance(config, dict) else None
+    protocol = config.get('protocol') if isinstance(config, dict) else None
+    source_name = protocol.get('name') if isinstance(protocol, dict) else None
+    if not isinstance(source_name, str) or not source_name:
+        source_id = run.get('protocol')
+        source_name = source_id if isinstance(source_id, str) and source_id else None
     valid_mode = mode in ('simulation', 'test', 'real')
-    row = dict(source_run_id=run['run_id'], mode=mode if valid_mode else None,
+    row = dict(source_run_id=run['run_id'], source_protocol_name=source_name, mode=mode if valid_mode else None,
                outcome='unreadable', reason='invalid_result')
     try:
         request = EarlierStart.model_validate(field)

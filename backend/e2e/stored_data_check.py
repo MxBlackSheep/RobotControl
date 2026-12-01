@@ -155,7 +155,7 @@ def schema_checks(root):
         for store in (old, fresh):
             with store._get_connection() as conn:
                 assert {r['name'] for r in conn.execute('PRAGMA table_info(EarlierStarts)')} == {
-                    'source_run_id', 'schedule_id', 'protocol_id', 'mode', 'start_time', 'note',
+                    'source_run_id', 'source_protocol_name', 'schedule_id', 'protocol_id', 'mode', 'start_time', 'note',
                     'outcome', 'reason', 'old_start', 'new_start', 'recorded_at'}
                 assert conn.execute('SELECT MAX(version) FROM SchemaMigrations').fetchone()[0] == 6
         with old._get_connection() as a, fresh._get_connection() as b:
