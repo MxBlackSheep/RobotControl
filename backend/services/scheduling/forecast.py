@@ -87,7 +87,7 @@ def forecast_record(run):
         row['reason'] = 'invalid_mode'
     else:
         forecast = result.forecast
-        row.update(forecast.model_dump(include={'well', 'culture_id', 'points', 'growth_rate_per_hour',
-                                                'predicted_at', 'proposed_start'}))
+        row.update(forecast.model_dump(include={'target_od', 'window_hours', 'well', 'culture_id', 'points',
+                                                'growth_rate_per_hour', 'predicted_at', 'proposed_start'}))
         row.update(outcome='none' if forecast.status == 'none' else 'not_moved', reason=forecast.reason)
     return row

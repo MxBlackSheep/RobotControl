@@ -839,7 +839,7 @@ def list_schedules(
 
     next_run_times = scheduler.get_next_run_times()
     last_run_times = db_mgr.get_last_run_times()
-    latest_forecasts = db_mgr.sqlite_db.latest_forecasts()
+    latest_forecasts = db_mgr.latest_forecasts()
     schedule_list = []
     for schedule in schedules:
         payload = _schedule_payload(schedule)

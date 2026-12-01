@@ -77,7 +77,8 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
     @staticmethod
     def _upgrade_forecasts(conn):
         conn.execute("""CREATE TABLE IF NOT EXISTS ScheduleForecasts (
-            source_run_id TEXT PRIMARY KEY, experiment_id INTEGER, mode TEXT, well TEXT, culture_id INTEGER,
+            source_run_id TEXT PRIMARY KEY, experiment_id INTEGER, mode TEXT, target_od REAL, window_hours REAL,
+            well TEXT, culture_id INTEGER,
             points INTEGER, growth_rate_per_hour REAL, predicted_at TEXT, proposed_start TEXT,
             outcome TEXT NOT NULL, reason TEXT NOT NULL, schedule_id TEXT, old_start TEXT, new_start TEXT,
             recorded_at TEXT NOT NULL)""")

@@ -101,6 +101,7 @@ export const normalizeSchedule = (raw: any): ScheduledExperiment => {
     next_run: raw?.next_run ?? null,
     last_run: raw?.last_run ?? null,
     review_reason: coerceOptionalString(raw?.review_reason),
+    latest_forecast: raw?.latest_forecast && typeof raw.latest_forecast === 'object' ? raw.latest_forecast : null,
   };
 };
 
