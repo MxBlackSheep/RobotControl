@@ -368,14 +368,15 @@ class SchedulerEngine:
         store = self.db_manager.sqlite_db
         if store.get_earlier_start(row['source_run_id']):
             return
+        candidate = None
         if row['reason'] is None:
             matches = store.earlier_start_matches(row, parameters)
-            candidate = matches[0] if len(matches) == 1 else None
-            if candidate is None:
+            if len(matches) != 1:
                 row['reason'] = 'multiple_matches' if matches else 'no_match'
-            elif isinstance(candidate, ScheduleReview):
+            elif isinstance(matches[0], ScheduleReview):
                 row['reason'] = 'invalid_schedule'
             else:
+                candidate = matches[0]
                 proposed = datetime.fromisoformat(row['start_time'])
                 start_time = self._ensure_naive_datetime(proposed)
                 with self._schedules_lock, self._jobs_lock:
@@ -396,13 +397,14 @@ class SchedulerEngine:
                 current = matches[0] if len(matches) == 1 else None
                 if current:
                     row['schedule_id'] = current.schedule_id
-                if row['reason'] is None:
+                if candidate is not None:
                     if current is None or current.schedule_id != candidate.schedule_id:
                         row['reason'] = 'match_changed'
                     elif isinstance(current, ScheduleReview) or current.start_time != candidate.start_time:
                         row['reason'] = 'schedule_changed'
                     else:
-                        row['reason'] = self._earlier_start_move_reason(conn, candidate, current, proposed, start_time)
+                        row['reason'] = self._earlier_start_move_reason(
+                            conn, candidate, current, proposed, start_time, row['reason'])
                         if row['reason'] == 'earlier_start':
                             # Sample the clock again at the write boundary, after taking the SQLite write lock.
                             updated_at = datetime.now()
@@ -422,13 +424,13 @@ class SchedulerEngine:
                 self._active_schedules[current.schedule_id] = current
         logger.info('Earlier start %s run=%s schedule=%s', row['outcome'], row['source_run_id'], row.get('schedule_id'))
 
-    def _earlier_start_move_reason(self, conn, candidate, current, proposed, start_time):
+    def _earlier_start_move_reason(self, conn, candidate, current, proposed, start_time, early_reason):
         store = self.db_manager.sqlite_db
         try:
             store.check_schedule_update(conn, current, candidate.updated_at.isoformat())
         except SafetyConflict:
             return 'schedule_changed'
-        return self._earlier_start_blocked(current, proposed, start_time, conn) or 'earlier_start'
+        return early_reason or self._earlier_start_blocked(current, proposed, start_time, conn) or 'earlier_start'
 
     def _earlier_start_blocked(self, current, proposed, start_time, conn=None):
         if self._database_restore_active:

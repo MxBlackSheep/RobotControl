@@ -55,6 +55,7 @@ Failure cases (Run Control reply shapes recorded in Simulation, 9 November 2026)
 30. No configured install permits launch. Damaged install metadata waits.
 31. A completed run can bring one matching future booking forward once.
     Invalid fields, wrong parameter types or modes, ambiguous matches, edits and pickups preserve bookings.
+    A booking edited after an early refusal records schedule_changed for the edit.
     A deadline crossing before the write, either occurrence of a repeated local hour,
     and HxRun maintenance enabled during validation also preserve the booking.
     Scheduled and hand runs completed during downtime move once on restart or record proposal_past.
@@ -1039,7 +1040,7 @@ def interrupted_receipt():
 
 EARLIER_START_CASES = ('scheduled', 'hand', 'none', 'equal', 'later', 'past', 'missing',
                        'malformed', 'no_offset', 'wrong_type', 'wrong_bool', 'zero', 'two',
-                       'archived', 'one_active', 'mode', 'edit', 'pickup', 'queued', 'due',
+                       'archived', 'one_active', 'mode', 'edit', 'edit_before_write', 'pickup', 'queued', 'due',
                        'expired', 'invalid_parameters', 'invalid_note', 'proposal_expires',
                        'booking_becomes_due', 'first_fold', 'second_fold', 'maintenance')
 
@@ -1074,6 +1075,8 @@ def check_earlier_start(case):
             item = f.schedule(protocol_id='target', mode='real' if case == 'mode' else 'test', **source)
             item.archived = archived
             item.start_time = f.now if case == 'due' else tomorrow
+            if case == 'edit_before_write':
+                item.start_time = tomorrow - timedelta(hours=3)
             assert f.engine.update_schedule(item)
             return item
         item = booking(case == 'archived') if case != 'zero' else None
@@ -1100,6 +1103,15 @@ def check_earlier_start(case):
                 return reason
 
             stack.enter_context(patch.object(f.engine, '_earlier_start_move_reason', side_effect=cross_deadline))
+        if case == 'edit_before_write':
+            transaction = f.storage.earlier_start_transaction
+
+            def edit_before_write(run_id):
+                item.start_time = tomorrow
+                assert f.engine.update_schedule(item)
+                return transaction(run_id)
+
+            stack.enter_context(patch.object(f.storage, 'earlier_start_transaction', side_effect=edit_before_write))
         if case in ('edit', 'pickup', 'queued', 'maintenance'):
             validate = f.client.post
             def race(path, data, **kwargs):
@@ -1151,7 +1163,8 @@ def check_earlier_start(case):
             assert row['outcome'] == ('moved' if moved else 'not_moved') and row['reason'], (case, row)
         expected_reason = {'zero': 'no_match', 'two': 'multiple_matches', 'archived': 'no_match',
                            'mode': 'no_match', 'wrong_type': 'no_match', 'wrong_bool': 'no_match',
-                           'edit': 'schedule_changed', 'queued': 'already_picked', 'pickup': 'already_picked',
+                           'edit': 'schedule_changed', 'edit_before_write': 'schedule_changed',
+                           'queued': 'already_picked', 'pickup': 'already_picked',
                            'due': 'booking_due', 'past': 'proposal_past', 'equal': 'already_early_enough',
                            'later': 'already_early_enough', 'proposal_expires': 'proposal_past',
                            'booking_becomes_due': 'booking_due', 'first_fold': 'ambiguous_start',
