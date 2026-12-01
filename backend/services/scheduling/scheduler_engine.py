@@ -368,30 +368,23 @@ class SchedulerEngine:
         store = self.db_manager.sqlite_db
         if store.get_earlier_start(row['source_run_id']):
             return
-        matches = store.earlier_start_matches(row, parameters) if row['outcome'] == 'not_moved' else []
-        candidate = matches[0] if len(matches) == 1 else None
-        original_start = candidate.start_time if isinstance(candidate, ScheduledExperiment) else None
-        expected = (candidate.updated_at.isoformat()
-                    if isinstance(candidate, ScheduledExperiment) and candidate.updated_at else None)
-        if row['outcome'] == 'not_moved':
+        if row['reason'] is None:
+            matches = store.earlier_start_matches(row, parameters)
+            candidate = matches[0] if len(matches) == 1 else None
             if candidate is None:
                 row['reason'] = 'multiple_matches' if matches else 'no_match'
-            elif isinstance(candidate, ScheduleReview) or not expected:
+            elif isinstance(candidate, ScheduleReview):
                 row['reason'] = 'invalid_schedule'
             else:
                 proposed = datetime.fromisoformat(row['start_time'])
-                candidate.start_time = self._ensure_naive_datetime(proposed)
-                if not self._validate_experiment(candidate):
-                    row['reason'] = 'invalid_schedule'
-                else:
-                    try:
-                        result = validate_protocol(candidate.protocol_id, candidate.parameters, candidate.mode)
-                        if result['protocol']['revision'] != candidate.protocol_revision:
-                            row['reason'] = 'protocol_changed'
-                    except PyHslError:
-                        row['reason'] = 'validation_failed'
+                start_time = self._ensure_naive_datetime(proposed)
+                try:
+                    result = validate_protocol(candidate.protocol_id, candidate.parameters, candidate.mode)
+                    if result['protocol']['revision'] != candidate.protocol_revision:
+                        row['reason'] = 'protocol_changed'
+                except PyHslError:
+                    row['reason'] = 'validation_failed'
 
-        moved = None
         with self._schedules_lock, self._jobs_lock:
             with store.earlier_start_transaction(row['source_run_id']) as conn:
                 if conn is None:
@@ -403,29 +396,27 @@ class SchedulerEngine:
                 if row['reason'] is None:
                     if current is None or current.schedule_id != candidate.schedule_id:
                         row['reason'] = 'match_changed'
-                    elif isinstance(current, ScheduleReview) or current.start_time != original_start:
+                    elif isinstance(current, ScheduleReview) or current.start_time != candidate.start_time:
                         row['reason'] = 'schedule_changed'
                     else:
-                        row['reason'] = self._earlier_start_move_reason(conn, candidate, current, expected, proposed)
+                        row['reason'] = self._earlier_start_move_reason(conn, candidate, current, proposed, start_time)
                         if row['reason'] == 'earlier_start':
-                            candidate.updated_at = datetime.now()
+                            current.updated_at = datetime.now()
                             conn.execute('UPDATE ScheduledExperiments SET start_time=?, updated_at=? WHERE schedule_id=?',
-                                         (candidate.start_time.isoformat(), candidate.updated_at.isoformat(), candidate.schedule_id))
+                                         (start_time.isoformat(), current.updated_at.isoformat(), current.schedule_id))
                             row.update(outcome='moved', old_start=current.start_time.astimezone().isoformat(),
                                        new_start=row['start_time'])
-                            current.start_time = candidate.start_time
-                            current.updated_at = candidate.updated_at
-                            moved = current
+                            current.start_time = start_time
                 row['recorded_at'] = datetime.now().astimezone(timezone.utc).isoformat()
                 store.insert_earlier_start(conn, row)
-            if moved:
-                self._active_schedules[moved.schedule_id] = moved
+            if row['outcome'] == 'moved':
+                self._active_schedules[current.schedule_id] = current
         logger.info('Earlier start %s run=%s schedule=%s', row['outcome'], row['source_run_id'], row.get('schedule_id'))
 
-    def _earlier_start_move_reason(self, conn, candidate, current, expected, proposed):
+    def _earlier_start_move_reason(self, conn, candidate, current, proposed, start_time):
         store = self.db_manager.sqlite_db
         try:
-            store.check_schedule_update(conn, candidate, expected)
+            store.check_schedule_update(conn, current, candidate.updated_at.isoformat())
         except SafetyConflict:
             return 'schedule_changed'
         if self._database_restore_active:
@@ -439,11 +430,11 @@ class SchedulerEngine:
         if not current.start_time or current.start_time <= now:
             return 'booking_due'
         # Stored wall times do not retain the fold of a repeated hour.
-        if candidate.start_time.replace(fold=0).astimezone() != proposed:
+        if start_time.replace(fold=0).astimezone() != proposed:
             return 'ambiguous_start'
-        if candidate.start_time <= now or proposed <= now.astimezone():
+        if start_time <= now or proposed <= now.astimezone():
             return 'proposal_past'
-        if candidate.start_time >= current.start_time or proposed >= current.start_time.astimezone():
+        if start_time >= current.start_time or proposed >= current.start_time.astimezone():
             return 'already_early_enough'
         return 'earlier_start'
 

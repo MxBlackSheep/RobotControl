@@ -83,12 +83,10 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
             recorded_at TEXT NOT NULL)""")
         conn.execute("CREATE INDEX IF NOT EXISTS earlier_starts_by_schedule ON EarlierStarts(schedule_id, recorded_at DESC)")
 
-    def get_earlier_start(self, run_id):
-        with self._get_connection() as conn:
-            return self._earlier_start_for_run(conn, run_id)
-
-    @staticmethod
-    def _earlier_start_for_run(conn, run_id):
+    def get_earlier_start(self, run_id, conn=None):
+        if conn is None:
+            with self._get_connection() as reader:
+                return self.get_earlier_start(run_id, reader)
         row = conn.execute("SELECT * FROM EarlierStarts WHERE source_run_id=?", (run_id,)).fetchone()
         return dict(row) if row else None
 
@@ -103,8 +101,7 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
     def earlier_start_transaction(self, run_id):
         with self._get_connection() as conn:
             conn.execute('BEGIN IMMEDIATE')
-            exists = conn.execute('SELECT 1 FROM EarlierStarts WHERE source_run_id=?', (run_id,)).fetchone()
-            yield None if exists else conn
+            yield None if self.get_earlier_start(run_id, conn) else conn
             conn.commit()
 
     def earlier_start_booking_blocked(self, conn, schedule_id):
@@ -1809,7 +1806,7 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
                     execution['pyhsl'] = json.loads(execution['pyhsl']) if execution['pyhsl'] is not None else None
                     receipt = execution['pyhsl'] or {}
                     run_id = receipt.get('run_id')
-                    execution['earlier_start'] = self._earlier_start_for_run(conn, run_id) if run_id else None
+                    execution['earlier_start'] = self.get_earlier_start(run_id, conn) if run_id else None
                     if execution.get("start_time") and execution.get("end_time"):
                         try:
                             start = parse_iso_datetime_to_local(execution["start_time"])

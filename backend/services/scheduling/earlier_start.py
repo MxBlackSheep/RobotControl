@@ -15,7 +15,7 @@ class EarlierStart(BaseModel):
     @field_validator('note')
     @classmethod
     def single_line(cls, value):
-        if value.splitlines() != ([value] if value else []):
+        if value and value.splitlines() != [value]:
             raise ValueError('Expected a single line')
         return value
 
