@@ -92,9 +92,8 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
 
     def latest_earlier_starts(self):
         with self._get_connection() as conn:
-            rows = conn.execute("""SELECT f.* FROM EarlierStarts f WHERE f.schedule_id IS NOT NULL AND
-                f.rowid=(SELECT newest.rowid FROM EarlierStarts newest WHERE newest.schedule_id=f.schedule_id
-                         ORDER BY newest.recorded_at DESC, newest.rowid DESC LIMIT 1)""")
+            rows = conn.execute("""SELECT * FROM EarlierStarts WHERE rowid IN (
+                SELECT MAX(rowid) FROM EarlierStarts WHERE schedule_id IS NOT NULL GROUP BY schedule_id)""")
             return {row['schedule_id']: dict(row) for row in rows}
 
     @contextmanager
@@ -109,8 +108,8 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
             with self._get_connection() as reader:
                 return self.earlier_start_booking_blocked(schedule_id, reader)
         state = self._safety_row(conn)
-        if (self._safety_fault or self._integrity_error or state['recovery_required'] or state['resume_required']
-                or state['hxrun_maintenance_enabled'] or conn.execute('PRAGMA foreign_key_check').fetchone()):
+        if (self._safety_fault or state['recovery_required'] or state['resume_required']
+                or state['hxrun_maintenance_enabled'] or not self._storage_healthy(conn)):
             return 'scheduler_hold'
         if conn.execute("""SELECT 1 FROM JobExecutions WHERE schedule_id=? AND status IN ('pending','queued','running')
                            LIMIT 1""", (schedule_id,)).fetchone():
@@ -1807,9 +1806,6 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
 
                 for execution in executions:
                     execution['pyhsl'] = json.loads(execution['pyhsl']) if execution['pyhsl'] is not None else None
-                    receipt = execution['pyhsl'] or {}
-                    run_id = receipt.get('run_id')
-                    execution['earlier_start'] = self.get_earlier_start(run_id, conn) if run_id else None
                     if execution.get("start_time") and execution.get("end_time"):
                         try:
                             start = parse_iso_datetime_to_local(execution["start_time"])

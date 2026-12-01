@@ -56,8 +56,9 @@ Failure cases (Run Control reply shapes recorded in Simulation, 9 November 2026)
 31. A completed run can bring one matching future booking forward once.
     Invalid fields, wrong parameter types or modes, ambiguous matches, edits and pickups preserve bookings.
     A booking edited after an early refusal records schedule_changed for the edit.
+    A booking created after the initial match read gets no refusal attached to it.
     A deadline crossing before the write, either occurrence of a repeated local hour,
-    and HxRun maintenance enabled during validation also preserve the booking.
+    HxRun maintenance enabled during validation, and unfinished archived executions also preserve the booking.
     Scheduled and hand runs completed during downtime move once on restart or record proposal_past.
     The record keeps the source protocol name or falls back to its protocol ID.
 
@@ -1040,9 +1041,9 @@ def interrupted_receipt():
 
 EARLIER_START_CASES = ('scheduled', 'hand', 'none', 'equal', 'later', 'past', 'missing',
                        'malformed', 'no_offset', 'wrong_type', 'wrong_bool', 'zero', 'two',
-                       'archived', 'one_active', 'mode', 'edit', 'edit_before_write', 'pickup', 'queued', 'due',
+                       'archived', 'one_active', 'mode', 'edit', 'edit_before_write', 'match_changed', 'pickup', 'queued', 'due',
                        'expired', 'invalid_parameters', 'invalid_note', 'proposal_expires',
-                       'booking_becomes_due', 'first_fold', 'second_fold', 'maintenance')
+                       'booking_becomes_due', 'first_fold', 'second_fold', 'maintenance', 'storage_hold')
 
 
 def check_earlier_start(case):
@@ -1079,7 +1080,7 @@ def check_earlier_start(case):
                 item.start_time = tomorrow - timedelta(hours=3)
             assert f.engine.update_schedule(item)
             return item
-        item = booking(case == 'archived') if case != 'zero' else None
+        item = booking(case == 'archived') if case not in ('zero', 'match_changed') else None
         if case in ('one_active', 'two'):
             booking(case == 'one_active')
         if case in ('first_fold', 'second_fold'):
@@ -1103,16 +1104,20 @@ def check_earlier_start(case):
                 return reason
 
             stack.enter_context(patch.object(f.engine, '_earlier_start_move_reason', side_effect=cross_deadline))
-        if case == 'edit_before_write':
+        if case in ('edit_before_write', 'match_changed'):
             transaction = f.storage.earlier_start_transaction
 
-            def edit_before_write(run_id):
-                item.start_time = tomorrow
-                assert f.engine.update_schedule(item)
+            def change_before_write(run_id):
+                nonlocal item
+                if case == 'match_changed':
+                    item = booking()
+                else:
+                    item.start_time = tomorrow
+                    assert f.engine.update_schedule(item)
                 return transaction(run_id)
 
-            stack.enter_context(patch.object(f.storage, 'earlier_start_transaction', side_effect=edit_before_write))
-        if case in ('edit', 'pickup', 'queued', 'maintenance'):
+            stack.enter_context(patch.object(f.storage, 'earlier_start_transaction', side_effect=change_before_write))
+        if case in ('edit', 'pickup', 'queued', 'maintenance', 'storage_hold'):
             validate = f.client.post
             def race(path, data, **kwargs):
                 if path == '/validate' and data['protocol_id'] == 'target':
@@ -1122,6 +1127,12 @@ def check_earlier_start(case):
                         assert f.engine.update_schedule(item)
                     elif case == 'maintenance':
                         f.storage.set_hxrun_maintenance_state(True, 'Fixture maintenance', 'fixture')
+                    elif case == 'storage_hold':
+                        with f.storage._get_connection() as conn:
+                            conn.execute("""INSERT INTO JobExecutionsArchive (execution_id, schedule_id, status, created_at)
+                                            VALUES ('archived-run', 'archived-booking', 'pending', CURRENT_TIMESTAMP)""")
+                            conn.commit()
+                        assert not f.storage.get_manual_recovery_state().storage_healthy
                     else:
                         pending = f.engine._running_jobs if case == 'pickup' else f.engine._queued_backlog
                         pending.add(item.schedule_id)
@@ -1133,8 +1144,7 @@ def check_earlier_start(case):
             source_schedule = f.schedule(protocol_id='source', mode='test', **source)
             execution = finished(f, dispatch(f, source_schedule))
             assert execution.status == 'completed' and not execution.error_message
-            history = f.api.get_execution_history(source_schedule.schedule_id, 1, {})['data']
-            row = history[0]['earlier_start']
+            row = f.storage.get_earlier_start(run_id)
             assert row['source_protocol_name'] == 'Fixture protocol'
         else:
             created = datetime.now() - timedelta(days=2 if case == 'expired' else 0)
@@ -1163,14 +1173,17 @@ def check_earlier_start(case):
             assert row['outcome'] == ('moved' if moved else 'not_moved') and row['reason'], (case, row)
         expected_reason = {'zero': 'no_match', 'two': 'multiple_matches', 'archived': 'no_match',
                            'mode': 'no_match', 'wrong_type': 'no_match', 'wrong_bool': 'no_match',
-                           'edit': 'schedule_changed', 'edit_before_write': 'schedule_changed',
+                           'edit': 'schedule_changed', 'edit_before_write': 'schedule_changed', 'match_changed': 'match_changed',
                            'queued': 'already_picked', 'pickup': 'already_picked',
                            'due': 'booking_due', 'past': 'proposal_past', 'equal': 'already_early_enough',
                            'later': 'already_early_enough', 'proposal_expires': 'proposal_past',
                            'booking_becomes_due': 'booking_due', 'first_fold': 'ambiguous_start',
-                           'second_fold': 'ambiguous_start', 'maintenance': 'scheduler_hold'}
+                           'second_fold': 'ambiguous_start', 'maintenance': 'scheduler_hold',
+                           'storage_hold': 'scheduler_hold'}
         if case in expected_reason:
             assert row['reason'] == expected_reason[case], (case, row['reason'])
+        if case == 'match_changed':
+            assert row['schedule_id'] is None
         if moved:
             assert datetime.fromisoformat(row['old_start']) == tomorrow.astimezone()
             assert datetime.fromisoformat(row['new_start']) == proposal.astimezone()

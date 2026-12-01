@@ -368,15 +368,17 @@ class SchedulerEngine:
         store = self.db_manager.sqlite_db
         if store.get_earlier_start(row['source_run_id']):
             return
+        matches = store.earlier_start_matches(row, parameters)
+        initial = matches[0] if len(matches) == 1 else None
+        initial_schedule_id = initial.schedule_id if initial is not None else None
         candidate = None
         if row['reason'] is None:
-            matches = store.earlier_start_matches(row, parameters)
-            if len(matches) != 1:
+            if initial is None:
                 row['reason'] = 'multiple_matches' if matches else 'no_match'
-            elif isinstance(matches[0], ScheduleReview):
+            elif isinstance(initial, ScheduleReview):
                 row['reason'] = 'invalid_schedule'
             else:
-                candidate = matches[0]
+                candidate = initial
                 proposed = datetime.fromisoformat(row['start_time'])
                 start_time = self._ensure_naive_datetime(proposed)
                 with self._schedules_lock, self._jobs_lock:
@@ -395,12 +397,12 @@ class SchedulerEngine:
                     return
                 matches = store.earlier_start_matches(row, parameters, conn)
                 current = matches[0] if len(matches) == 1 else None
-                if current:
-                    row['schedule_id'] = current.schedule_id
-                if candidate is not None:
-                    if current is None or current.schedule_id != candidate.schedule_id:
-                        row['reason'] = 'match_changed'
-                    elif isinstance(current, ScheduleReview) or current.start_time != candidate.start_time:
+                current_schedule_id = current.schedule_id if current is not None else None
+                row['schedule_id'] = initial_schedule_id
+                if current_schedule_id != initial_schedule_id:
+                    row.update(reason='match_changed', schedule_id=None)
+                elif candidate is not None:
+                    if isinstance(current, ScheduleReview) or current.start_time != candidate.start_time:
                         row['reason'] = 'schedule_changed'
                     else:
                         row['reason'] = self._earlier_start_move_reason(

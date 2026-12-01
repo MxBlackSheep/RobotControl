@@ -144,6 +144,4 @@ Every record, including an unreadable request, stores `source_protocol_name` fro
 the run detail's non-empty `configuration.protocol.name`, falling back to the run's
 `protocol` ID or `null` when neither is available.
 The booking shows the latest request matched to it. The schedule list exposes
-that record as `earlier_start`. Execution history uses the same field for the
-source run when RobotControl started it. Both return `null` when there is no
-associated record.
+that record as `earlier_start`, or `null` when there is no associated record.
