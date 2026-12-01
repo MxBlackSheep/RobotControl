@@ -16,6 +16,7 @@ Features:
 import logging
 import sqlite3
 from contextlib import contextmanager
+from copy import copy
 from backend.utils.logging_setup import run_log_context
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
 import threading
@@ -791,7 +792,8 @@ class SchedulerEngine:
                         schedule.experiment_name,
                     )
                 self._set_queue_waiting_reason(schedule_id, None)
-                return schedule
+                # The interval tick may advance the cached schedule as soon as this job is running.
+                return copy(schedule)
 
             if reason != last_reason:
                 logger.info("Queue wait for %s: %s", schedule.experiment_name, reason)
@@ -982,6 +984,7 @@ class SchedulerEngine:
         """Run one method and share completion handling with restart reconciliation."""
         pyhsl = execution.pyhsl is not None or experiment.runner == 'pyhsl'
         timeout_context = {}
+
         with self._jobs_lock:
             self._owned_execution_ids.add(execution.execution_id)
         try:
@@ -989,10 +992,10 @@ class SchedulerEngine:
                 self.pyhsl_runner.execute(experiment, execution)
             else:
                 from backend.services.scheduling.experiment_executor import ExperimentExecutor, resolve_timeout_context
-                executor = ExperimentExecutor(self.run_log_monitor, self.launch_guard)
                 timeout_context = resolve_timeout_context(experiment, datetime.now())
                 execution.status = 'running'
                 execution.start_time = datetime.now()
+                executor = ExperimentExecutor(self.run_log_monitor, self.launch_guard)
                 with self.launch_guard(experiment, execution):
                     pass
                 success = executor.execute_experiment(experiment, execution, timeout_context=timeout_context)
@@ -1007,21 +1010,30 @@ class SchedulerEngine:
             if not pyhsl:
                 execution.end_time = datetime.now()
                 try:
-                    self.run_log_monitor.process_finished(execution)
-                    self._finalize_execution(experiment, execution, bool(timeout_context.get('terminate_schedule')))
+                    cleanup_selected = timeout_context.get("terminate_schedule")
+                    cleanup_started = bool(cleanup_selected and execution.hamilton_command)
+                    cleanup_refusal = None
+                    if cleanup_selected and not cleanup_started and execution.status == "failed":
+                        reason = execution.error_message or "Launch check failed"
+                        cleanup_refusal = f"Late start, Cleanup could not start: {reason}"
+                    self.run_log_monitor.process_finished(execution, schedule=experiment, cleanup_refusal=cleanup_refusal)
+                    self._finalize_execution(experiment, execution, cleanup_started, cleanup_refusal)
                 except Exception:
                     logger.exception('Could not finalize execution %s', execution.execution_id)
             with self._jobs_lock:
                 self._owned_execution_ids.discard(execution.execution_id)
 
-    def _finalize_execution(self, experiment, execution, terminate_schedule=False):
+    def _finalize_execution(self, experiment, execution, terminate_schedule=False, cleanup_refusal=None):
         if execution.start_time and execution.end_time:
             execution.duration_minutes = int((execution.end_time - execution.start_time).total_seconds() / 60)
         # Serialize the reload and commit with edits, preserving changes made during the run.
         with self._schedules_lock:
             schedule = self.db_manager.get_schedule_by_id(experiment.schedule_id) or experiment
             if not isinstance(schedule, ScheduleReview):
-                if terminate_schedule:
+                if cleanup_refusal and schedule.runner == "venus":
+                    schedule.is_active = False
+                    schedule.inactive_reason = cleanup_refusal
+                elif terminate_schedule:
                     schedule.is_active = False
                 elif execution.status in {'completed', 'failed'}:
                     if self._resolve_interval_hours(schedule):
@@ -1033,7 +1045,10 @@ class SchedulerEngine:
                 touch_updated_at=terminate_schedule or execution.status in {'completed', 'failed'})
             if committed and not isinstance(schedule, ScheduleReview) and schedule.schedule_id in self._active_schedules:
                 self._active_schedules[schedule.schedule_id] = schedule
-        if execution.status == "failed" and execution.pyhsl is None:
+        if cleanup_refusal:
+            reason = cleanup_refusal if schedule.runner == "venus" else execution.error_message
+            self._notify_execution_failure(schedule, execution, reason, retry_pending=True)
+        elif execution.status == "failed" and execution.pyhsl is None:
             self._handle_failed_execution(schedule, execution)
         self.run_log_monitor.finish(execution.execution_id)
         with self._jobs_lock:
@@ -1082,12 +1097,14 @@ class SchedulerEngine:
                 self._apply_manual_recovery(experiment, note, actor="scheduler")
             return
 
-        # Non-abort failure (e.g., launch or execution error): notify contacts.
-        context = {"error_message": execution.error_message or "Unknown error"}
+        self._notify_execution_failure(experiment, execution, execution.error_message)
+
+    def _notify_execution_failure(self, experiment, execution, reason, *, retry_pending=False):
+        context = {"error_message": reason or "Unknown error"}
         context["schedule_active"] = experiment.is_active
         if experiment.is_active and self._resolve_interval_hours(experiment):
             context["next_run_time"] = experiment.start_time.isoformat()
-        self._notify_execution_event(experiment, execution, "execution_failed", context)
+        self._notify_execution_event(experiment, execution, "execution_failed", context, retry_pending=retry_pending)
 
     def _update_interval_schedules(self, current_time: datetime):
         """Update next execution times for interval-based schedules"""
@@ -1224,9 +1241,9 @@ class SchedulerEngine:
                     if owned or not state:
                         continue
                     execution = self.run_log_monitor.store.execution(state.execution_id)
-                    if execution and execution.status in {"completed", "failed", "cancelled"}:
-                        self._finalize_execution(self.db_manager.get_schedule_by_id(state.schedule_id) or ScheduledExperiment.from_dict(state.schedule), execution, state.terminate_schedule)
-                    elif state.state == "terminal":
+                    if not (execution and execution.status in {"completed", "failed", "cancelled"}):
+                        if state.state != "terminal":
+                            continue
                         if state.process_finished:
                             execution = JobExecution.from_dict(state.execution)
                         else:
@@ -1235,7 +1252,8 @@ class SchedulerEngine:
                             execution.end_time = self._ensure_naive_datetime(datetime.fromisoformat(state.end_time)) if state.end_time else current_time
                             if execution.status == "failed":
                                 execution.error_message = f"Hamilton reported run {state.run_guid} as {state.run_state}"
-                        self._finalize_execution(self.db_manager.get_schedule_by_id(state.schedule_id) or ScheduledExperiment.from_dict(state.schedule), execution, state.terminate_schedule)
+                    schedule = self.db_manager.get_schedule_by_id(state.schedule_id) or ScheduledExperiment.from_dict(state.schedule)
+                    self._finalize_execution(schedule, execution, state.terminate_schedule and state.launched, state.cleanup_refusal)
                 except Exception:
                     logger.exception("Failed to observe execution %s", observation.execution_id)
 
@@ -1245,6 +1263,8 @@ class SchedulerEngine:
         execution: JobExecution,
         event_type: str,
         context: Optional[Dict[str, Any]] = None,
+        *,
+        retry_pending: bool = False,
     ) -> None:
         contact_ids = set(experiment.notification_contacts or [])
         self._dispatch_execution_notification(
@@ -1253,6 +1273,7 @@ class SchedulerEngine:
             event_type=event_type,
             context=context or {},
             contact_ids=contact_ids,
+            retry_pending=retry_pending,
         )
 
     def _dispatch_execution_notification(
@@ -1263,6 +1284,7 @@ class SchedulerEngine:
         event_type: str,
         context: Dict[str, Any],
         contact_ids: Set[str],
+        retry_pending: bool = False,
     ) -> None:
         if not self.config.enable_notifications or not self._notification_service:
             logger.debug("Notifications disabled; skipping %s alert", event_type)
@@ -1271,13 +1293,12 @@ class SchedulerEngine:
             logger.debug("No notification contacts for schedule %s", experiment.schedule_id)
             return
 
+        pending_id = None
         if self.db_manager.notification_log_exists(execution.execution_id, event_type):
-            logger.debug(
-                "Notification already logged for execution %s (%s)",
-                execution.execution_id,
-                event_type,
-            )
-            return
+            if retry_pending:
+                pending_id = self.run_log_monitor.store.pending_alert_id(execution.execution_id, event_type)
+            if not pending_id:
+                return
 
         contacts: List[NotificationContact] = []
         missing: List[str] = []
@@ -1304,7 +1325,7 @@ class SchedulerEngine:
             return
 
         log_entry = NotificationLogEntry(
-            log_id="",
+            log_id=f"{execution.execution_id}:{event_type}" if retry_pending else "",
             schedule_id=experiment.schedule_id,
             execution_id=execution.execution_id,
             event_type=event_type,
@@ -1313,9 +1334,15 @@ class SchedulerEngine:
             metadata={"context": context, "missing_contacts": missing},
         )
 
-        stored_entry = self.db_manager.create_notification_log(log_entry)
-        if not stored_entry:
-            logger.error("Delivery log unavailable; notification %s was not sent", event_type)
+        if pending_id:
+            log_id = pending_id
+        else:
+            stored_entry = self.db_manager.create_notification_log(log_entry)
+            if not stored_entry:
+                logger.error("Delivery log unavailable; notification %s was not sent", event_type)
+                return
+            log_id = stored_entry.log_id
+        if retry_pending and not self.run_log_monitor.store.claim_alert(log_id):
             return
 
         try:
@@ -1332,7 +1359,7 @@ class SchedulerEngine:
             )
             status = "sent" if result.sent else "partial" if result.delivery_status == "partial" else "error"
             self.db_manager.update_notification_log(
-                stored_entry.log_id,
+                log_id,
                 status=status,
                 error_message=result.error,
                 processed_at=datetime.now(),
@@ -1354,7 +1381,7 @@ class SchedulerEngine:
                 exc,
             )
             self.db_manager.update_notification_log(
-                stored_entry.log_id,
+                log_id,
                 status="error",
                 error_message=str(exc),
                 processed_at=datetime.now(),

@@ -154,7 +154,7 @@ def schema_checks(root):
         fresh = module.SQLiteSchedulingDatabase('empty.db')
         for store in (old, fresh):
             with store._get_connection() as conn:
-                assert conn.execute('SELECT MAX(version) FROM SchemaMigrations').fetchone()[0] == 4
+                assert conn.execute('SELECT MAX(version) FROM SchemaMigrations').fetchone()[0] == 5
         with old._get_connection() as a, fresh._get_connection() as b:
             tables = [r[0] for r in b.execute("SELECT name FROM sqlite_master WHERE type='table'")]
             for table in tables:

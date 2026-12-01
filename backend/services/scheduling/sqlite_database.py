@@ -64,7 +64,7 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
         self._upgrade_error = None
         health = SQLiteHealthService(self.db_path, 'scheduling', self.db_path.parent / 'backups/sqlite-safety')
         try:
-            upgrade_sqlite(self._get_connection, [self._upgrade_recovery, self._upgrade_schema, self._upgrade_hourly, self._upgrade_preparation_tokens], health._backup)
+            upgrade_sqlite(self._get_connection, [self._upgrade_recovery, self._upgrade_schema, self._upgrade_hourly, self._upgrade_preparation_tokens, self._upgrade_inactive_reason], health._backup)
             with self._get_connection() as conn:
                 checks = [row[0] for row in conn.execute('PRAGMA quick_check')]
                 self._integrity_error = None if checks == ['ok'] else 'SQLite integrity check failed; restore a verified backup'
@@ -73,6 +73,11 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
             self._upgrade_error = str(exc)
             self._safety_fault = True
             logger.error('%s', exc)
+
+    @staticmethod
+    def _upgrade_inactive_reason(conn):
+        if not any(row[1] == "inactive_reason" for row in conn.execute("PRAGMA table_info(ScheduledExperiments)")):
+            conn.execute("ALTER TABLE ScheduledExperiments ADD COLUMN inactive_reason TEXT")
 
     @staticmethod
     def _upgrade_hourly(conn):
@@ -637,6 +642,9 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
                     json.dumps(schedule.preparation) if schedule.preparation else None,
                 ]
 
+                if schedule.is_active and not current['archived']:
+                    set_clauses.append("inactive_reason = NULL")
+
                 if touch_updated_at:
                     updated_value = self._serialize_timestamp(schedule.updated_at)
                     if not updated_value:
@@ -658,6 +666,7 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
                 conn.commit()
                 
                 if cursor.rowcount > 0:
+                    schedule.inactive_reason = None if schedule.is_active and not current['archived'] else current['inactive_reason']
                     logger.info(f"Updated schedule in SQLite: {schedule.experiment_name}")
                     return True
                 else:

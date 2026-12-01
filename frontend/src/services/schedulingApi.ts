@@ -90,6 +90,7 @@ export const normalizeSchedule = (raw: any): ScheduledExperiment => {
       : undefined,
     preparation_review_reason: coerceOptionalString(raw?.preparation_review_reason),
     notification_contacts: Array.isArray(raw?.notification_contacts) ? raw.notification_contacts : [],
+    inactive_reason: coerceOptionalString(raw?.inactive_reason),
     recovery_required: Boolean(raw?.recovery_required),
     recovery_note: coerceOptionalString(raw?.recovery_note),
     recovery_marked_at: raw?.recovery_marked_at ?? null,
