@@ -55,14 +55,9 @@ def check_restrictive_creator():
     with ExitStack() as stack:
         process_token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_DUPLICATE)
         stack.callback(process_token.Close)
-
-        def duplicate_token():
-            token = win32security.DuplicateTokenEx(process_token, win32security.SecurityImpersonation,
-                                                   token_access, win32security.TokenImpersonation)
-            stack.callback(token.Close)
-            return token
-
-        creator, peer = duplicate_token(), duplicate_token()
+        creator = win32security.DuplicateTokenEx(process_token, win32security.SecurityImpersonation,
+                                                 token_access, win32security.TokenImpersonation)
+        stack.callback(creator.Close)
         win32security.SetTokenInformation(creator, win32security.TokenDefaultDacl, win32security.ACL())
 
         lock = venus_start_lock.VenusStartLock()
@@ -72,16 +67,14 @@ def check_restrictive_creator():
             assert reason is None, reason
             read_security = win32event.OpenMutex(win32con.READ_CONTROL, False, name)
             stack.callback(read_security.Close)
-        with impersonate(peer):
-            peer_handle = win32event.OpenMutex(mutex_access, False, name)
-            stack.callback(peer_handle.Close)
+        peer_handle = win32event.OpenMutex(mutex_access, False, name)
+        stack.callback(peer_handle.Close)
 
         def wait_as_peer(timeout):
-            with impersonate(peer):
-                result = _winapi.WaitForSingleObject(int(peer_handle), timeout)
-                if result == _winapi.WAIT_OBJECT_0:
-                    win32event.ReleaseMutex(peer_handle)
-                return result
+            result = _winapi.WaitForSingleObject(int(peer_handle), timeout)
+            if result == _winapi.WAIT_OBJECT_0:
+                win32event.ReleaseMutex(peer_handle)
+            return result
 
         with ThreadPoolExecutor(max_workers=1) as worker:
             assert worker.submit(wait_as_peer, 0).result(5) == _winapi.WAIT_TIMEOUT, 'creator did not hold mutex'
