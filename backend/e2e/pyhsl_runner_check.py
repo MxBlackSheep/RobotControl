@@ -53,6 +53,8 @@ Failure cases (Run Control reply shapes recorded in Simulation, 9 November 2026)
 28. Stop or an edit during the saved-list read prevents stale dispatch.
 29. A missing, damaged or inaccessible saved list holds the occurrence.
 30. No configured install permits launch. Damaged install metadata waits.
+31. Cham-FL moves only one eligible future booking, once across polling and restart.
+    Invalid results, mode mismatch, missing or ambiguous bookings, edits and pickups preserve the booking.
 
 Only the Run Control service, database package, process and email boundaries are
 fixtures. No installed PyHSL, Hamilton, SQL Server or instrument is accessed.
@@ -118,8 +120,8 @@ class RunControl(BaseHTTPRequestHandler):
         if self.path == '/api/v1/catalog':
             return self.reply(200, {'protocols': s.catalog, 'modes': ['simulation', 'test', 'real'], 'venus_simulator_mode': 1})
         if self.path == '/api/v1/runs':
-            return self.reply(200, {'runs': [dict(run_id=k, session_id=v.get('session_id'), protocol='fixture',
-                created_at=v['created_at'], status=v['status'], origin='machine', mode='simulation',
+            return self.reply(200, {'runs': [dict(run_id=k, session_id=v.get('session_id'), protocol=v.get('protocol', 'fixture'),
+                created_at=v['created_at'], status=v['status'], origin=v.get('origin', 'machine'), mode=v.get('mode', 'simulation'),
                 error=v['error'], completed_count=0) for k, v in s.runs.items()]})
         if self.path == '/api/v1/reviews':
             return self.reply(200, s.reviews)
@@ -151,7 +153,8 @@ class RunControl(BaseHTTPRequestHandler):
         if not s.runs:
             s.runs[run_id] = dict(run_id=run_id, status=s.outcome, host_status='closed',
                 created_at=datetime.now().isoformat(), error=s.error, mode=data['mode'],
-                configuration={'request_id': data['request_id']})
+                protocol=data['protocol_id'], protocol_result=getattr(s, 'protocol_result', None),
+                configuration={'request_id': data['request_id'], 'mode': data['mode'], 'parameters': data['parameters']})
             if s.error_summary is not None:
                 s.runs[run_id]['error_summary'] = s.error_summary
         if s.lose_reply:
@@ -1024,6 +1027,108 @@ def interrupted_receipt():
         assert not f.engine._find_due_jobs(f.now) and f.engine._job_queue.empty()
 
 
+FORECAST_CASES = ('scheduled', 'hand', 'not_enough_readings', 'no_growth', 'beyond_window',
+                  'equal', 'later', 'past', 'missing', 'malformed', 'no_offset', 'wrong_experiment',
+                  'zero', 'two', 'archived', 'one_active', 'mode', 'edit', 'pickup', 'queued', 'due')
+
+
+def cham_forecast(case):
+    with fixture() as f, ExitStack() as stack:
+        tomorrow = (datetime.now() + timedelta(days=1)).replace(hour=16, minute=0, second=0, microsecond=0)
+        proposal = tomorrow - timedelta(hours=2)
+        proposed = {'equal': tomorrow, 'later': tomorrow + timedelta(hours=1),
+                    'past': datetime.now() - timedelta(hours=1)}.get(case, proposal)
+        stamp = proposal.astimezone().isoformat()
+        forecast = dict(status='forecast', reason=None, target_od=.3, window_hours=3, round_minutes=10,
+                        well='C4', culture_id=4417, points=3, growth_rate_per_hour=.41, last_od=.21,
+                        last_read_at=stamp, predicted_at=stamp, proposed_start=proposed.astimezone().isoformat())
+        result = dict(experiment_id=1001, plate=dict(plate_id=2001, barcode='000123456', cytomat_slot=3),
+                      read_at=stamp, readings_saved=96, forecast=forecast)
+        if case in ('not_enough_readings', 'no_growth', 'beyond_window'):
+            forecast.update(status='none', reason=case, proposed_start=None)
+            if case != 'beyond_window':
+                for key in ('well', 'culture_id', 'points', 'growth_rate_per_hour', 'last_od', 'last_read_at', 'predicted_at'):
+                    forecast[key] = None
+        if case == 'no_offset':
+            forecast['last_read_at'] = proposal.isoformat()
+        if case == 'malformed':
+            forecast['predicted_at'] = 'tomorrow'
+        if case == 'wrong_experiment':
+            result['experiment_id'] += 1
+        source = dict(protocol_revision='revision-one', parameters={'experiment_id': 1001}, runner='pyhsl')
+        def booking(archived=False):
+            item = f.schedule(protocol_id='champions_fl', mode='real' if case == 'mode' else 'test', **source)
+            item.archived = archived
+            item.start_time = f.now if case == 'due' else tomorrow
+            assert f.engine.update_schedule(item)
+            return item
+        item = booking(case == 'archived') if case != 'zero' else None
+        if case in ('one_active', 'two'):
+            booking(case == 'one_active')
+        if case in ('edit', 'pickup', 'queued'):
+            validate = f.client.post
+            def race(path, data, **kwargs):
+                if path == '/validate' and data['protocol_id'] == 'champions_fl':
+                    if case == 'edit':
+                        item.start_time = tomorrow + timedelta(minutes=30)
+                        item.updated_at = datetime.now()
+                        assert f.engine.update_schedule(item)
+                    else:
+                        pending = f.engine._running_jobs if case == 'pickup' else f.engine._queued_backlog
+                        pending.add(item.schedule_id)
+                return validate(path, data, **kwargs)
+            stack.enter_context(patch.object(f.client, 'post', race))
+        run_id = 'fixture-run'
+        if case == 'scheduled':
+            f.server.protocol_result = result
+            source_schedule = f.schedule(protocol_id='cham_fl', mode='test', **source)
+            execution = finished(f, dispatch(f, source_schedule))
+            assert execution.status == 'completed' and not execution.error_message
+            history = f.api.get_execution_history(source_schedule.schedule_id, 1, {})['data']
+            row = history[0]['forecast']
+        else:
+            run = dict(run_id=run_id, protocol='cham_fl', origin='person', status='completed', mode='test',
+                       created_at=datetime.now().isoformat(), error=None,
+                       configuration=dict(mode='test', parameters=source['parameters']))
+            if case != 'missing':
+                run['protocol_result'] = result
+            f.server.runs[run_id] = run
+            stack.enter_context(patch.object(se, 'get_scheduler_engine', return_value=f.engine))
+            f.monitor.poll()
+            row = f.storage.get_forecast(run_id)
+        assert row and row['source_run_id'] == run_id, case
+        moved = case in ('scheduled', 'hand', 'one_active')
+        if case in ('missing', 'malformed', 'no_offset', 'wrong_experiment'):
+            assert row['outcome'] == 'unreadable', case
+        elif forecast['status'] == 'none':
+            assert (row['outcome'], row['reason']) == ('none', case)
+        else:
+            assert row['outcome'] == ('moved' if moved else 'not_moved') and row['reason'], case
+        expected_reason = {'zero': 'no_match', 'two': 'multiple_matches', 'archived': 'no_match',
+                           'mode': 'no_match', 'edit': 'schedule_changed', 'queued': 'already_picked',
+                           'pickup': 'already_picked', 'due': 'booking_due', 'past': 'proposal_past',
+                           'equal': 'already_early_enough', 'later': 'already_early_enough'}
+        if case in expected_reason:
+            assert row['reason'] == expected_reason[case], case
+        if moved:
+            assert datetime.fromisoformat(row['old_start']) == tomorrow.astimezone()
+            assert datetime.fromisoformat(row['new_start']) == proposal.astimezone()
+        if item:
+            assert f.storage.get_schedule_by_id(item.schedule_id).start_time == (proposal if moved else item.start_time), case
+        if case == 'hand':
+            f.monitor.poll()
+            with patch.object(se, 'get_scheduler_engine', return_value=f.new_engine()):
+                PyHslMonitor(f.client).poll()
+            assert row == f.storage.get_forecast(run_id)
+            schedules = f.api.list_schedules(False, False, {})['data']
+            assert schedules[0]['latest_forecast'] == row
+
+
+def forecasts():
+    for case in FORECAST_CASES:
+        cham_forecast(case)
+
+
 def run():
     logs = io.StringIO()
     handler = logging.StreamHandler(logs)
@@ -1031,7 +1136,7 @@ def run():
     try:
         change_during_queue_read(stop=False)
         change_during_queue_read(stop=True)
-        for check in (pinned_review_file, saved_review_gate, saved_review_files, interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
+        for check in (forecasts, pinned_review_file, saved_review_gate, saved_review_files, interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
             check()
             print(f'PASS {check.__name__}', flush=True)
         assert TOKEN not in logs.getvalue()

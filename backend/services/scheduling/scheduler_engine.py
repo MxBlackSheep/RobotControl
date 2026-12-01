@@ -21,7 +21,7 @@ from backend.utils.logging_setup import run_log_context
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional, Set
 from dataclasses import dataclass
 from queue import Queue, Empty
@@ -33,9 +33,11 @@ from backend.models import (
     NotificationContact,
     NotificationLogEntry,
 )
+from backend.services.pyhsl_client import PyHslError
+from backend.services.scheduling.forecast import forecast_record
 from backend.services.scheduling.database_manager import get_scheduling_database_manager
 from backend.services.scheduling.process_monitor import get_hamilton_process_monitor
-from backend.services.scheduling.pyhsl_runner import UNAVAILABLE_REASON, venus_dispatch_reason
+from backend.services.scheduling.pyhsl_runner import UNAVAILABLE_REASON, validate_protocol, venus_dispatch_reason
 from backend.services.scheduling.venus_start_lock import VenusStartLock
 from backend.services.notifications import get_notification_service
 from backend.services.scheduling.run_log_monitor import NOT_REPORTED_COMPLETE, RunLogMonitor
@@ -350,6 +352,99 @@ class SchedulerEngine:
             logger.error(f"Error updating schedule: {e}")
             return False
     
+    def record_forecast(self, run):
+        """Consume a completed Cham-FL result independently of run finalization."""
+        if run.get('protocol') != 'cham_fl' or run.get('status') != 'completed' or not run.get('run_id'):
+            return
+        try:
+            self._apply_forecast(forecast_record(run))
+        except Exception:
+            # Do not let storage or upstream errors change the source run's status or alerts.
+            logger.warning('Could not record forecast for run %s', run['run_id'])
+
+    def _apply_forecast(self, row):
+        store = self.db_manager.sqlite_db
+        if store.get_forecast(row['source_run_id']):
+            return
+        matches = store.forecast_matches(row) if row['outcome'] == 'not_moved' else []
+        candidate = matches[0] if len(matches) == 1 else None
+        original_start = candidate.start_time if isinstance(candidate, ScheduledExperiment) else None
+        expected = (candidate.updated_at.isoformat()
+                    if isinstance(candidate, ScheduledExperiment) and candidate.updated_at else None)
+        if row['outcome'] == 'not_moved':
+            if candidate is None:
+                row['reason'] = 'multiple_matches' if matches else 'no_match'
+            elif isinstance(candidate, ScheduleReview) or not expected:
+                row['reason'] = 'invalid_schedule'
+            else:
+                candidate.start_time = self._ensure_naive_datetime(datetime.fromisoformat(row['proposed_start']))
+                if not self._validate_experiment(candidate):
+                    row['reason'] = 'invalid_schedule'
+                else:
+                    try:
+                        result = validate_protocol(candidate.protocol_id, candidate.parameters, candidate.mode)
+                        if result['protocol']['revision'] != candidate.protocol_revision:
+                            row['reason'] = 'protocol_changed'
+                    except PyHslError:
+                        row['reason'] = 'validation_failed'
+
+        moved = None
+        with self._schedules_lock, self._jobs_lock:
+            with store.forecast_transaction(row['source_run_id']) as conn:
+                if conn is None:
+                    return
+                matches = store.forecast_matches(row, conn)
+                current = matches[0] if len(matches) == 1 else None
+                if current:
+                    row['schedule_id'] = current.schedule_id
+                if row['outcome'] == 'not_moved' and not row['reason']:
+                    if current is None or current.schedule_id != candidate.schedule_id:
+                        row['reason'] = 'match_changed'
+                    elif isinstance(current, ScheduleReview) or current.start_time != original_start:
+                        row['reason'] = 'schedule_changed'
+                    else:
+                        proposed = datetime.fromisoformat(row['proposed_start'])
+                        row['reason'] = self._forecast_move_reason(conn, candidate, current, expected, proposed)
+                        if row['reason'] == 'earlier_start':
+                            candidate.updated_at = datetime.now()
+                            conn.execute('UPDATE ScheduledExperiments SET start_time=?, updated_at=? WHERE schedule_id=?',
+                                         (candidate.start_time.isoformat(), candidate.updated_at.isoformat(), candidate.schedule_id))
+                            row.update(outcome='moved', old_start=current.start_time.astimezone().isoformat(),
+                                       new_start=row['proposed_start'])
+                            current.start_time = candidate.start_time
+                            current.updated_at = candidate.updated_at
+                            moved = current
+                row['recorded_at'] = datetime.now().astimezone(timezone.utc).isoformat()
+                store.insert_forecast(conn, row)
+            if moved:
+                self._active_schedules[moved.schedule_id] = moved
+        logger.info('Forecast %s run=%s schedule=%s', row['outcome'], row['source_run_id'], row.get('schedule_id'))
+
+    def _forecast_move_reason(self, conn, candidate, current, expected, proposed):
+        store = self.db_manager.sqlite_db
+        try:
+            store.check_schedule_update(conn, candidate, expected)
+        except SafetyConflict:
+            return 'schedule_changed'
+        if self._database_restore_active:
+            return 'scheduler_hold'
+        if current.schedule_id in self._running_jobs or current.schedule_id in self._queued_backlog:
+            return 'already_picked'
+        blocked = store.forecast_booking_blocked(conn, current.schedule_id)
+        if blocked:
+            return blocked
+        now = datetime.now()
+        if not current.start_time or current.start_time <= now:
+            return 'booking_due'
+        # Stored wall times do not retain the fold of a repeated hour.
+        if candidate.start_time.replace(fold=0).astimezone() != proposed:
+            return 'ambiguous_start'
+        if candidate.start_time <= now or proposed <= now.astimezone():
+            return 'proposal_past'
+        if candidate.start_time >= current.start_time or proposed >= current.start_time.astimezone():
+            return 'already_early_enough'
+        return 'earlier_start'
+
     def get_active_schedules(self) -> List[ScheduledExperiment]:
         """
         Get all active scheduled experiments

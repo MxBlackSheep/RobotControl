@@ -4,6 +4,7 @@ import logging
 import re
 import threading
 import time
+from urllib.parse import quote
 from datetime import datetime, timedelta
 
 from backend.services.alert_email import pyhsl_alert_email
@@ -92,12 +93,25 @@ class PyHslMonitor:
         for created, row in dated:
             if row.get('origin') == 'machine':
                 continue
+            if row['status'] == 'completed' and row.get('protocol') == 'cham_fl':
+                self._record_forecast(row['run_id'])
             if not timedelta(0) <= datetime.now() - created <= timedelta(hours=24):
                 continue
             if row['status'] in FAILED_STATUSES:
                 self._alert(row, 'pyhsl_run_failed')
             if row['run_id'] in reading['reviews']['run_ids']:
                 self._alert(row, 'pyhsl_review_required')
+
+    def _record_forecast(self, run_id):
+        from backend.services.scheduling.scheduler_engine import get_scheduler_engine
+        try:
+            engine = get_scheduler_engine()
+            if not engine.db_manager.sqlite_db.get_forecast(run_id):
+                run = self.client.get('/runs/' + quote(run_id, safe=''))
+                if run.get('run_id') == run_id:
+                    engine.record_forecast(run)
+        except Exception:
+            logger.warning('Could not read forecast for run %s', run_id)
 
     def _alert(self, run, trigger):
         from backend.services.scheduling import get_scheduling_database_manager
