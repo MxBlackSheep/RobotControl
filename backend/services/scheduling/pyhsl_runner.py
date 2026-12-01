@@ -12,7 +12,8 @@ import time
 from urllib.parse import quote
 
 from backend.models import JobExecution
-from backend.services.pyhsl_client import PyHslError, PyHslUnavailable, PyHslTimeout, PyHslRefusal
+from backend.services.pyhsl_client import (PyHslError, PyHslUnavailable, PyHslTimeout,
+                                           PyHslRefusal, pyhsl_data_directory, pyhsl_install_directory)
 from backend.services.pyhsl_monitor import TERMINAL_STATUSES
 from backend.services.scheduling.pre_execution import PreExecutionPipeline
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
@@ -48,6 +49,31 @@ def dispatch_reason():
     if reading['reviews']['blocked']:
         return 'PyHSL runs wait for a Run review'
     return None
+
+
+def venus_dispatch_reason():
+    """Read the saved PyHSL review list while the worker holds the VENUS start mutex."""
+    try:
+        directory = pyhsl_data_directory()
+    except FileNotFoundError:
+        try:
+            pyhsl_install_directory().stat()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            pass
+        return 'PyHSL install record cannot be read'
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return 'PyHSL install record cannot be read'
+    try:
+        path = directory / 'sessions' / 'app' / 'requires_review.json'
+        document = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, RecursionError):
+        document = None
+    match document:
+        case {'open': dict() as open_reviews, 'cleared': list()}:
+            return 'PyHSL has a run or review open' if open_reviews else None
+    return 'PyHSL review list cannot be read'
 
 
 def require_no_active_run():

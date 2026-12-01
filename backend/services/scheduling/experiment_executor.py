@@ -113,7 +113,7 @@ def resolve_timeout_context(experiment: ScheduledExperiment, current_time: datet
 class ExperimentExecutor:
     """Service for executing scheduled experiments"""
     
-    def __init__(self, run_log_monitor, launch_guard, config: Optional[ExecutionConfig] = None):
+    def __init__(self, run_log_monitor, launch_guard, config: Optional[ExecutionConfig] = None, *, start_lock=None):
         """
         Initialize the experiment executor
         
@@ -125,6 +125,7 @@ class ExperimentExecutor:
         self.pre_execution = PreExecutionPipeline(self.db_manager)
         self.run_log_monitor = run_log_monitor
         self.launch_guard = launch_guard
+        self.start_lock = start_lock
         
         # Validate Hamilton installation
         if not os.path.exists(self.config.hxrun_path):
@@ -292,6 +293,9 @@ class ExperimentExecutor:
                 )
                 execution.hamilton_command = command_str
             
+            if self.start_lock:
+                self.start_lock.release_after_launch(process)
+
             try:
                 self.run_log_monitor.launched(execution.execution_id, process.pid)
             except Exception:

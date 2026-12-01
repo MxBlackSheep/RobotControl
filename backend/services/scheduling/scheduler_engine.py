@@ -15,7 +15,7 @@ Features:
 
 import logging
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from copy import copy
 from backend.utils.logging_setup import run_log_context
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
@@ -35,6 +35,8 @@ from backend.models import (
 )
 from backend.services.scheduling.database_manager import get_scheduling_database_manager
 from backend.services.scheduling.process_monitor import get_hamilton_process_monitor
+from backend.services.scheduling.pyhsl_runner import UNAVAILABLE_REASON, venus_dispatch_reason
+from backend.services.scheduling.venus_start_lock import VenusStartLock
 from backend.services.notifications import get_notification_service
 from backend.services.scheduling.run_log_monitor import NOT_REPORTED_COMPLETE, RunLogMonitor
 from backend.services.hxrun_maintenance import get_hxrun_maintenance_service
@@ -47,6 +49,7 @@ from backend.services.scheduling.schedule_check import check_schedule, INTERVAL_
 from backend.utils.datetime import ensure_local_naive
 
 logger = logging.getLogger(__name__)
+HXRUN_BUSY = "Hamilton HxRun.exe is currently busy"
 
 @dataclass
 class SchedulerConfig:
@@ -105,7 +108,6 @@ class SchedulerEngine:
         self.pyhsl_runner = PyHslRunner(self)
         self._owned_execution_ids: Set[str] = set()
         self._database_restore_active = False
-        self._pyhsl_unavailable_since: Dict[str, float] = {}
         
         logger.info("Scheduler engine initialized")
     
@@ -733,7 +735,7 @@ class SchedulerEngine:
             return "Waiting for the previous scheduled execution to finish or be reconciled"
 
         if self.process_monitor.is_hamilton_running():
-            return "Hamilton HxRun.exe is currently busy"
+            return HXRUN_BUSY
 
         if schedule.runner == 'pyhsl':
             from backend.services.scheduling.pyhsl_runner import dispatch_reason
@@ -746,15 +748,15 @@ class SchedulerEngine:
         from backend.services.scheduling.experiment_executor import ExecutionConfig
         return simulation_block_reason(schedule.mode, ExecutionConfig().hxrun_path)
 
-    def _wait_until_dispatch_ready(self, schedule_id: str, execution: Optional[JobExecution] = None) -> Optional[ScheduledExperiment]:
+    def _wait_until_dispatch_ready(self, schedule_id: str, start_lock: VenusStartLock,
+                                   execution: Optional[JobExecution] = None) -> Optional[ScheduledExperiment]:
         """Block worker dispatch until all runtime gates are clear."""
         last_reason: Optional[str] = None
+        pyhsl_unavailable_since: Optional[float] = None
         wait_seconds = max(1.0, min(self.config.check_interval_seconds, 5.0))
 
         while self._running:
-            with self._schedules_lock:
-                schedule = self._active_schedules.get(schedule_id)
-
+            schedule = self.get_schedule(schedule_id)
             if schedule is None:
                 self._set_queue_waiting_reason(schedule_id, "Schedule removed before dispatch")
                 return None
@@ -763,28 +765,35 @@ class SchedulerEngine:
                 self._set_queue_waiting_reason(schedule_id, "Schedule deactivated before dispatch")
                 return None
 
-            if schedule.start_time and self._ensure_naive_datetime(schedule.start_time) > datetime.now():
+            due_time = schedule.start_time
+            if due_time and self._ensure_naive_datetime(due_time) > datetime.now():
                 reason = "Schedule next start is in the future; dropping stale queued occurrence"
                 logger.info("%s: %s", schedule.experiment_name, reason)
                 self._set_queue_waiting_reason(schedule_id, reason)
                 return None
 
+            pyhsl_wait = False
             try:
                 reason = self._resolve_dispatch_block_reason(schedule)
+                pyhsl_wait = schedule.runner == 'pyhsl' and reason == UNAVAILABLE_REASON
+                if reason is None and schedule.runner == 'venus' and self._running:
+                    reason = start_lock.acquire()
+                    if reason is None and self._running:
+                        reason = venus_dispatch_reason()
+                        pyhsl_wait = reason is not None
+                        if reason is None:
+                            reason = self._resolve_dispatch_block_reason(schedule)
             except Exception:
                 logger.exception('Could not check dispatch readiness')
                 reason = 'Scheduler safety state unavailable'
-            if schedule.runner == 'pyhsl':
-                from backend.services.scheduling.pyhsl_runner import UNAVAILABLE_REASON
-                if reason == UNAVAILABLE_REASON:
-                    since = self._pyhsl_unavailable_since.setdefault(schedule_id, time.monotonic())
-                    if execution and time.monotonic() - since >= 180:
-                        try:
-                            self._notify_execution_event(schedule, execution, 'pyhsl_unavailable', {'note': reason})
-                        except Exception:
-                            logger.exception('PyHSL wait notification failed')
-                else:
-                    self._pyhsl_unavailable_since.pop(schedule_id, None)
+
+            if not self._running:
+                break
+            # An edit or removal during a slow check invalidates this dispatch decision.
+            if (self.get_schedule(schedule_id) is not schedule or not schedule.is_active
+                    or schedule.start_time != due_time):
+                start_lock.close()
+                continue
             if reason is None:
                 if last_reason:
                     logger.info(
@@ -795,6 +804,18 @@ class SchedulerEngine:
                 # The interval tick may advance the cached schedule as soon as this job is running.
                 return copy(schedule)
 
+            start_lock.close()
+            if pyhsl_wait:
+                now = time.monotonic()
+                if pyhsl_unavailable_since is None:
+                    pyhsl_unavailable_since = now
+                if execution and now - pyhsl_unavailable_since >= 180:
+                    try:
+                        self._notify_execution_event(schedule, execution, 'pyhsl_unavailable', {'note': reason})
+                    except Exception:
+                        logger.exception('PyHSL wait notification failed')
+            else:
+                pyhsl_unavailable_since = None
             if reason != last_reason:
                 logger.info("Queue wait for %s: %s", schedule.experiment_name, reason)
                 last_reason = reason
@@ -840,7 +861,7 @@ class SchedulerEngine:
                 if item is None:
                     continue
                 experiment, execution = item
-                with run_log_context(execution.execution_id):
+                with run_log_context(execution.execution_id), closing(VenusStartLock()) as start_lock:
                     schedule_id = experiment.schedule_id
                     with self._jobs_lock:
                         self._ensure_queue_runtime_entry(schedule_id)
@@ -852,7 +873,7 @@ class SchedulerEngine:
                             self._queued_backlog.discard(schedule_id)
                             continue
 
-                    ready_schedule = self._wait_until_dispatch_ready(schedule_id, execution)
+                    ready_schedule = self._wait_until_dispatch_ready(schedule_id, start_lock, execution)
                     if ready_schedule is None:
                         wait_reason = self._get_queue_waiting_reason(schedule_id)
                         if wait_reason and wait_reason != "Scheduler stopping":
@@ -872,7 +893,7 @@ class SchedulerEngine:
                         state = self._queue_runtime.get(schedule_id)
                         if state:
                             state.waiting_reason = None
-                    self._execute_job(ready_schedule, execution)
+                    self._execute_job(ready_schedule, execution, start_lock)
             finally:
                 self._job_queue.task_done()
         logger.info("Scheduler job worker loop stopped")
@@ -980,7 +1001,7 @@ class SchedulerEngine:
                 self._queued_backlog.discard(experiment.schedule_id)
                 self._queue_runtime.pop(experiment.schedule_id, None)
 
-    def _execute_job(self, experiment: ScheduledExperiment, execution: JobExecution):
+    def _execute_job(self, experiment: ScheduledExperiment, execution: JobExecution, start_lock=None):
         """Run one method and share completion handling with restart reconciliation."""
         pyhsl = execution.pyhsl is not None or experiment.runner == 'pyhsl'
         timeout_context = {}
@@ -995,7 +1016,7 @@ class SchedulerEngine:
                 timeout_context = resolve_timeout_context(experiment, datetime.now())
                 execution.status = 'running'
                 execution.start_time = datetime.now()
-                executor = ExperimentExecutor(self.run_log_monitor, self.launch_guard)
+                executor = ExperimentExecutor(self.run_log_monitor, self.launch_guard, start_lock=start_lock)
                 with self.launch_guard(experiment, execution):
                     pass
                 success = executor.execute_experiment(experiment, execution, timeout_context=timeout_context)
@@ -1007,6 +1028,8 @@ class SchedulerEngine:
                 execution.error_message = str(exc)
             # PyHSL keeps its running row and receipt for the next resume pass.
         finally:
+            if start_lock:
+                start_lock.close()
             if not pyhsl:
                 execution.end_time = datetime.now()
                 try:
@@ -1355,7 +1378,7 @@ class SchedulerEngine:
                 context=context,
                 **({"trace_path": Path(observation.trace_path) if observation.trace_path else None,
                     "exact_trace": True} if observation else
-                   {"exact_trace": True} if event_type == "simulation_mode_mismatch" or execution.pyhsl is not None or experiment.runner == 'pyhsl' else {}),
+                   {"exact_trace": True} if event_type in ("simulation_mode_mismatch", "pyhsl_unavailable") or execution.pyhsl is not None or experiment.runner == 'pyhsl' else {}),
             )
             status = "sent" if result.sent else "partial" if result.delivery_status == "partial" else "error"
             self.db_manager.update_notification_log(

@@ -49,6 +49,10 @@ Failure cases (Run Control reply shapes recorded in Simulation, 9 November 2026)
     and alert; the occurrence is consumed and maintenance stays on.
 26. A failed receipt save keeps running ownership; resume finishes the same interval
     occurrence with one Start and preparation, without queuing another occurrence.
+27. VENUS waits on the saved open entries before preparing or launching, with Run Control open or closed.
+28. Stop or an edit during the saved-list read prevents stale dispatch.
+29. A missing, damaged or inaccessible saved list holds the occurrence.
+30. No configured install permits launch. Damaged install metadata waits.
 
 Only the Run Control service, database package, process and email boundaries are
 fixtures. No installed PyHSL, Hamilton, SQL Server or instrument is accessed.
@@ -60,6 +64,7 @@ import asyncio
 import io
 import json
 import logging
+import os
 from pathlib import Path
 import socket
 import tempfile
@@ -72,9 +77,10 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from backend.e2e.failed_occurrence_check import Fixture
-from backend.models import JobExecution
+from backend.models import JobExecution, TimeoutConfig
 from backend.services.pyhsl_client import PyHslClient, PyHslTimeout, PyHslUnavailable
 from backend.services.pyhsl_monitor import PyHslMonitor
+from backend.services.scheduling.pyhsl_runner import venus_dispatch_reason
 from backend.services.scheduling import scheduler_engine as se
 from backend.services.sqlite_safety import SafetyConflict
 
@@ -191,6 +197,7 @@ def fixture(*, allow_venus=False):
         # These are disposable stand-in discovery files, never the real sessions.
         app_dir = root / 'data' / 'sessions' / 'app'
         app_dir.mkdir(parents=True)
+        (app_dir / 'requires_review.json').write_text('{"open": {}, "cleared": []}')
         def discover():
             (app_dir / 'instance.json').write_text(json.dumps(dict(
                 url=f'http://127.0.0.1:{server.server_port}', instance_id=server.instance_id)))
@@ -199,7 +206,11 @@ def fixture(*, allow_venus=False):
         client = PyHslClient(root / 'data', timeout=.5)
         monitor = PyHslMonitor(client)
         stack.enter_context(patch('backend.services.pyhsl_monitor.get_pyhsl_monitor', return_value=monitor))
-        stack.enter_context(patch('backend.services.pyhsl_client.PyHslClient', return_value=client))
+        stack.enter_context(patch('backend.services.pyhsl_client.PyHslClient',
+                                 return_value=client))
+        manifest = root / 'install' / 'current.json'
+        manifest.parent.mkdir()
+        manifest.write_text(json.dumps({'data': str(root / 'data')}))
         # Fixture always replaces Popen; most checks should not reach VENUS at all.
         if not allow_venus:
             stack.enter_context(patch('backend.services.scheduling.experiment_executor.ExperimentExecutor.execute_experiment',
@@ -586,8 +597,137 @@ def revision_and_acknowledge():
         assert not acknowledge().recovery_required
 
 
-def gates_and_following():
+def deny_read(denied_path):
+    read = Path.read_text
+    def read_text(path, *args, **kwargs):
+        if path == denied_path:
+            raise PermissionError
+        return read(path, *args, **kwargs)
+    return patch.object(Path, 'read_text', read_text)
+
+
+def change_during_queue_read(stop):
     with fixture(allow_venus=True) as f:
+        venus = f.schedule(mode='real')
+        entered, release, expired = Event(), Event(), Event()
+        read_text = Path.read_text
+        def hold_review_read(path, *args, **kwargs):
+            if path == f.app_dir / 'requires_review.json':
+                entered.set()
+                if not release.wait(10):
+                    expired.set()
+            return read_text(path, *args, **kwargs)
+        with patch.object(Path, 'read_text', hold_review_read):
+            eid = dispatch(f, venus)
+            try:
+                assert entered.wait(5)
+                if stop:
+                    with patch.object(f.engine.process_monitor, 'stop_monitoring', create=True):
+                        f.engine.stop()
+                else:
+                    edited = f.storage.get_schedule_by_id(venus.schedule_id)
+                    edited.start_time = datetime.now() + timedelta(hours=2)
+                    assert f.engine.update_schedule(edited)
+                action = 'Stop' if stop else 'Edit'
+                assert not expired.is_set(), f'{action} did not finish while the PyHSL read was held'
+            finally:
+                release.set()
+            until(lambda: f.engine._job_queue.unfinished_tasks == 0)
+        assert not f.launched and not f.prepared
+        if not stop:
+            assert f.engine.run_log_monitor.store.execution(eid).status == 'cancelled'
+            assert f.storage.get_schedule_by_id(venus.schedule_id).is_active
+
+
+def saved_review_gate():
+    with (fixture(allow_venus=True) as f, patch.object(PyHslClient, '_request') as request,
+          patch.object(se, 'time', wraps=time) as clock):
+        clock.monotonic.return_value = 1000
+        f.returncode, f.stderr, f.sql_state = 0, '', 'Complete'
+        review_file = f.app_dir / 'requires_review.json'
+        open_review = json.dumps({'open': {'a' * 32: None}, 'cleared': []})
+        review_file.write_text(open_review)
+        venus = f.schedule(mode='real')
+        eid = dispatch(f, venus)
+        def waiting(reason):
+            until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == reason or f.launched)
+            assert not f.prepared and not f.launched, 'VENUS dispatched with a blocked review list'
+            assert f.engine.run_log_monitor.store.execution(eid).status == 'pending'
+        waiting('PyHSL has a run or review open')
+        (f.app_dir / 'instance.json').unlink()
+        clock.monotonic.return_value = 1179
+        review_file.write_text('{bad')
+        waiting('PyHSL review list cannot be read')
+        assert not f.sent, 'short VENUS hold sent an alert'
+        clock.monotonic.return_value = 1180
+        until(lambda: any(trigger == 'pyhsl_unavailable' for trigger, _, _ in f.sent))
+        assert f.sent[0][1]['note'] == 'PyHSL review list cannot be read'
+        assert 'PyHSL review list cannot be read' in f.sent[0][2].text()
+        review_file.write_text(open_review)
+        waiting('PyHSL has a run or review open')
+        assert [trigger for trigger, _, _ in f.sent] == ['pyhsl_unavailable']
+        review_file.write_text('{"open": {}, "cleared": []}')
+        assert finished(f, eid).status == 'completed'
+        assert f.prepared == [eid] and len(f.launched) == 1
+        cleanup = TimeoutConfig(timeout_minutes=1, action='run_cleanup_and_terminate',
+                                cleanup_experiment_name='Cleanup', cleanup_experiment_path=str(f.method))
+        venus = f.schedule(mode='real', timeout_config=cleanup)
+        review_file.write_text(open_review)
+        eid = dispatch(f, venus)
+        until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == 'PyHSL has a run or review open')
+        assert f.engine.run_log_monitor.store.execution(eid).status == 'pending' and len(f.launched) == 1
+        review_file.write_text('{"open": {}, "cleared": []}')
+        assert finished(f, eid).status == 'completed' and len(f.launched) == 2
+        assert len(f.prepared) == 1
+        request.assert_not_called()
+
+
+def pinned_review_file():
+    with fixture() as f:
+        alternate = f.root / 'install' / 'data'
+        app = alternate / 'sessions' / 'app'
+        app.mkdir(parents=True)
+        (app / 'requires_review.json').write_text('{"open": {}, "cleared": []}')
+        (f.app_dir / 'requires_review.json').write_text('{"open": {"run": {}}, "cleared": []}')
+        with patch.object(os.environ, 'get', return_value=str(alternate)):
+            assert venus_dispatch_reason() == 'PyHSL has a run or review open'
+
+
+def saved_review_files():
+    unreadable = 'PyHSL review list cannot be read'
+    with fixture(allow_venus=True) as f:
+        venus = f.schedule(mode='real')
+
+        install = f.root / 'install'
+        manifest = install / 'current.json'
+        review_file = f.app_dir / 'requires_review.json'
+        assert venus_dispatch_reason() is None
+        review_file.unlink()
+        assert venus_dispatch_reason() == unreadable
+        for raw in ('{"open":{},"cleared":null}', '', '{bad', '[]', '{}', '{"open":{},"cleared":{}}',
+                    '{"open":[],"cleared":[]}', '{"open":{}}', '{"cleared":[]}'):
+            review_file.write_text(raw)
+            assert venus_dispatch_reason() == unreadable, raw
+        review_file.write_text('{"open": {}, "cleared": []}')
+        with deny_read(review_file):
+            assert venus_dispatch_reason() == unreadable
+        for raw in ('{bad', '[]', '{}', '{"data":""}'):
+            manifest.write_text(raw)
+            assert venus_dispatch_reason() == 'PyHSL install record cannot be read'
+        manifest.unlink()
+        manifest.mkdir()
+        assert venus_dispatch_reason() == 'PyHSL install record cannot be read'
+        manifest.rmdir()
+        assert venus_dispatch_reason() == 'PyHSL install record cannot be read'
+        install.rmdir()
+        assert venus_dispatch_reason() is None
+        f.returncode, f.stderr, f.sql_state = 0, '', 'Complete'
+        assert finished(f, dispatch(f, venus)).status == 'completed' and len(f.launched) == 1
+
+
+def gates_and_following():
+    with fixture(allow_venus=True) as f, patch.object(se, 'time', wraps=time) as clock:
+        clock.monotonic.return_value = 1000
         s = schedule(f)
         for reading, expected in (
             (dict(state='not_running', run=None, reviews={}), 'PyHSL is not running'),
@@ -607,13 +747,16 @@ def gates_and_following():
         assert not f.launched and not f.server.posts and not f.prepared
         assert f.engine.run_log_monitor.store.execution(venus_id).status == 'pending'
         # The 180 seconds count from when Run Control went away, not from when the job was queued.
-        until(lambda: s.schedule_id in f.engine._pyhsl_unavailable_since)
+        clock.monotonic.return_value = 1179
         import sqlite3
         with patch.object(f.engine.pyhsl_runner, 'unfinished', side_effect=sqlite3.OperationalError('fixture locked')):
             until(lambda: f.engine._get_queue_waiting_reason(s.schedule_id) == 'Scheduler safety state unavailable')
             assert f.worker.is_alive()
-        until(lambda: s.schedule_id in f.engine._pyhsl_unavailable_since)
-        f.engine._pyhsl_unavailable_since[s.schedule_id] -= 181
+        until(lambda: f.engine._get_queue_waiting_reason(s.schedule_id) == 'PyHSL is not running')
+        clock.monotonic.return_value = 1358
+        time.sleep(1.1)
+        assert not f.sent, 'interrupted PyHSL wait alerted before another 180 seconds elapsed'
+        clock.monotonic.return_value = 1359
         until(lambda: any(x[0] == 'pyhsl_unavailable' for x in f.sent), timeout=3)
         time.sleep(1.1)
         assert [x[0] for x in f.sent].count('pyhsl_unavailable') == 1
@@ -886,7 +1029,9 @@ def run():
     handler = logging.StreamHandler(logs)
     logging.getLogger().addHandler(handler)
     try:
-        for check in (interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
+        change_during_queue_read(stop=False)
+        change_during_queue_read(stop=True)
+        for check in (pinned_review_file, saved_review_gate, saved_review_files, interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
             check()
             print(f'PASS {check.__name__}', flush=True)
         assert TOKEN not in logs.getvalue()
