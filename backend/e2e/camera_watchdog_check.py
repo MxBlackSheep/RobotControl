@@ -210,7 +210,7 @@ def main():
                                      for m in lost)
               and [m.split(" | ")[2] for m in lost] == ["problem=frozen", "problem=slow", "problem=slow", "problem=frozen", "problem=frozen"]
               # The stop is slow (under 1 frame a second); the log rounds to one decimal, so 0.96 reads 1.0.
-              and float(lost[2].split("delivered_fps=")[1].split(" ")[0]) <= 1.0, lost)
+              and 0.0 <= float(lost[2].split("delivered_fps=")[1].split(" ")[0]) <= 1.0, lost)
         back = [message for level, message in lines.records if level == "INFO"]
         check("INFO lines say how long the picture was gone", all("gone_seconds=" in m for m in back), back)
         results["log"] = [message for _, message in lines.records]
