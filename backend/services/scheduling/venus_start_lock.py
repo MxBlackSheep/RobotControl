@@ -8,6 +8,13 @@ if os.name == 'nt':
     import ctypes
     from ctypes import wintypes
 
+    class _SecurityAttributes(ctypes.Structure):
+        _fields_ = [
+            ('length', wintypes.DWORD),
+            ('security_descriptor', wintypes.LPVOID),
+            ('inherit_handle', wintypes.BOOL),
+        ]
+
     class _ProcessEntry(ctypes.Structure):
         _fields_ = [
             ('dwSize', wintypes.DWORD), ('cntUsage', wintypes.DWORD), ('th32ProcessID', wintypes.DWORD),
@@ -16,6 +23,12 @@ if os.name == 'nt':
             ('szExeFile', wintypes.WCHAR * wintypes.MAX_PATH),
         ]
 
+    _advapi32 = ctypes.WinDLL('advapi32', use_last_error=True)
+    _convert_sddl = _advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    _convert_sddl.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(wintypes.LPVOID),
+                             ctypes.POINTER(wintypes.DWORD))
+    _convert_sddl.restype = wintypes.BOOL
+
     _kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
     _kernel32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
     _kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
@@ -23,10 +36,14 @@ if os.name == 'nt':
         _read_entry.argtypes = (wintypes.HANDLE, ctypes.POINTER(_ProcessEntry))
         _read_entry.restype = wintypes.BOOL
     _create_mutex = _kernel32.CreateMutexExW
-    _create_mutex.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD)
+    _create_mutex.argtypes = (ctypes.POINTER(_SecurityAttributes), wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD)
     _create_mutex.restype = wintypes.HANDLE
+    _kernel32.LocalFree.argtypes = (wintypes.HLOCAL,)
+    _kernel32.LocalFree.restype = wintypes.HLOCAL
 
 MUTEX_NAME = r'Global\PyHSL.VenusStart'
+# PyHSL's descriptor grants Authenticated Users the requested rights at medium integrity.
+_MUTEX_SDDL = 'D:(A;;0x00100001;;;AU)S:(ML;;NW;;;ME)'
 VISIBILITY_TIMEOUT_SECONDS = 30
 _LOCK_UNAVAILABLE = "VENUS start lock cannot be opened"
 _SYNCHRONIZE = 0x00100000
@@ -61,10 +78,20 @@ class VenusStartLock:
         """Return the queue wait reason, or None when dispatch may continue."""
         if os.name != 'nt':
             return None
-        handle = _create_mutex(None, MUTEX_NAME, 0, _SYNCHRONIZE | _MUTEX_MODIFY_STATE)
-        if not handle:
-            logger.warning('Cannot open VENUS start mutex: %s', ctypes.WinError(ctypes.get_last_error()))
+        descriptor = wintypes.LPVOID()
+        try:
+            if not _convert_sddl(_MUTEX_SDDL, 1, ctypes.byref(descriptor), None):  # SDDL_REVISION_1
+                raise ctypes.WinError(ctypes.get_last_error())
+            attributes = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
+            handle = _create_mutex(ctypes.byref(attributes), MUTEX_NAME, 0, _SYNCHRONIZE | _MUTEX_MODIFY_STATE)
+            if not handle:
+                raise ctypes.WinError(ctypes.get_last_error())
+        except OSError as error:
+            logger.warning('Cannot open VENUS start mutex: %s', error)
             return _LOCK_UNAVAILABLE
+        finally:
+            if descriptor:
+                _kernel32.LocalFree(descriptor)
         try:
             result = _winapi.WaitForSingleObject(handle, 3000)
             if result in (_winapi.WAIT_OBJECT_0, _winapi.WAIT_ABANDONED_0):

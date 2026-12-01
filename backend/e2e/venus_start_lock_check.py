@@ -6,9 +6,12 @@ must both leave the mutex available. No Hamilton executable or live database is 
 An omitted HxRun must keep ownership until its exact PID is visible, even when
 per-process details are inaccessible. A PyHSL run
 or review appearing during acquisition must leave the same occurrence pending.
+A lower-integrity peer must be able to open and wait on a medium-integrity mutex
+even if the creator's default DACL grants no access.
 """
 import _winapi
-from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 import json
 import multiprocessing as mp
 import os
@@ -22,6 +25,10 @@ import threading
 import time
 
 import psutil
+import win32api
+import win32con
+import win32event
+import win32security
 from uuid import uuid4
 from unittest.mock import patch
 
@@ -30,6 +37,63 @@ from backend.e2e.simulation_mode_check import eventually
 from backend.services.scheduling import experiment_executor as ex, scheduler_engine as se
 from backend.services.scheduling.process_monitor import HamiltonProcessMonitor
 from backend.services.scheduling import venus_start_lock
+
+
+@contextmanager
+def impersonate(token):
+    win32security.ImpersonateLoggedOnUser(token)
+    try:
+        yield
+    finally:
+        win32security.RevertToSelf()
+
+
+def check_lower_integrity_peer():
+    name = rf'Global\PyHSL.VenusStart.Test.{uuid4()}'
+    token_access = win32con.TOKEN_IMPERSONATE | win32con.TOKEN_QUERY | win32con.TOKEN_ADJUST_DEFAULT
+    mutex_access = win32con.SYNCHRONIZE | 0x0001  # MUTEX_MODIFY_STATE
+    with ExitStack() as stack:
+        process_token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_DUPLICATE)
+        stack.callback(process_token.Close)
+
+        def duplicate_token():
+            token = win32security.DuplicateTokenEx(process_token, win32security.SecurityImpersonation,
+                                                   token_access, win32security.TokenImpersonation)
+            stack.callback(token.Close)
+            return token
+
+        creator, peer = duplicate_token(), duplicate_token()
+        win32security.SetTokenInformation(creator, win32security.TokenDefaultDacl, win32security.ACL())
+        low_sid = win32security.CreateWellKnownSid(win32security.WinLowLabelSid, None)
+        win32security.SetTokenInformation(peer, win32security.TokenIntegrityLevel, (low_sid, 0x20))  # SE_GROUP_INTEGRITY
+
+        lock = venus_start_lock.VenusStartLock()
+        stack.callback(lock.close)
+        with patch.object(venus_start_lock, 'MUTEX_NAME', name), impersonate(creator):
+            reason = lock.acquire()
+            assert reason is None, reason
+            read_label = win32event.OpenMutex(win32con.READ_CONTROL, False, name)
+            stack.callback(read_label.Close)
+        with impersonate(peer):
+            peer_handle = win32event.OpenMutex(mutex_access, False, name)
+            stack.callback(peer_handle.Close)
+
+        def wait_as_peer(timeout):
+            with impersonate(peer):
+                result = _winapi.WaitForSingleObject(int(peer_handle), timeout)
+                if result == _winapi.WAIT_OBJECT_0:
+                    win32event.ReleaseMutex(peer_handle)
+                return result
+
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            assert worker.submit(wait_as_peer, 0).result(5) == _winapi.WAIT_TIMEOUT, 'creator did not hold mutex'
+            lock.close()
+            assert worker.submit(wait_as_peer, 1000).result(5) == _winapi.WAIT_OBJECT_0, 'close did not release mutex'
+
+        label_info = win32security.LABEL_SECURITY_INFORMATION
+        descriptor = win32security.GetSecurityInfo(read_label, win32security.SE_KERNEL_OBJECT, label_info)
+        label = win32security.ConvertSecurityDescriptorToStringSecurityDescriptor(descriptor, 1, label_info)
+        assert label.endswith('(ML;;NW;;;ME)'), label
 
 
 def fixture_processes(executable):
@@ -234,10 +298,12 @@ def check(root, case, first=None):
 
 
 if __name__ == '__main__':
+    check_lower_integrity_peer()
     for case in ('access_denied', 'visibility', 'visibility_timeout', 'review', 'unreadable', 'held', 'abandoned', 'failed'):
         with tempfile.TemporaryDirectory() as folder:
             check(Path(folder), case)
     for first in ['worker', 'peer'] + [None] * 10:
         with tempfile.TemporaryDirectory() as folder:
             check(Path(folder), 'race', first)
-    print('PASS denied process details, child visibility, saved review list, held, abandoned, failed launch and 12 two-process races')
+    print('PASS lower-integrity peer, denied process details, child visibility, saved review list, '
+          'held, abandoned, failed launch and 12 two-process races')
