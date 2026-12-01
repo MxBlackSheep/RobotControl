@@ -433,8 +433,10 @@ def test_other_due_schedule_dispatches_after_cleanup_refusal(refused_cleanup, mo
     engine._process_due_job(other, datetime.now())
     queued, occurrence = engine._job_queue.get_nowait()
     assert engine._resolve_dispatch_block_reason(queued) is None
-    ready = engine._wait_until_dispatch_ready(queued.schedule_id, occurrence)
-    engine._execute_job(ready, occurrence)
+    start_lock = Mock()
+    start_lock.acquire.return_value = None
+    ready = engine._wait_until_dispatch_ready(queued.schedule_id, start_lock, occurrence)
+    engine._execute_job(ready, occurrence, start_lock)
     popen.assert_called_once()
     assert popen.call_args.args[0][1] == other.experiment_path
 
@@ -523,9 +525,11 @@ def test_cleanup_refusal_after_runner_edit(refused_cleanup, monkeypatch):
 def test_interval_tick_preserves_cleanup_selection(refused_cleanup):
     engine, schedule, execution, _, popen = refused_cleanup
     engine._running = True
-    occurrence = engine._wait_until_dispatch_ready(schedule.schedule_id, execution)
+    start_lock = Mock()
+    start_lock.acquire.return_value = None
+    occurrence = engine._wait_until_dispatch_ready(schedule.schedule_id, start_lock, execution)
     engine._running_jobs.add(schedule.schedule_id)
     engine._update_interval_schedules(datetime.now())
-    engine._execute_job(occurrence, execution)
+    engine._execute_job(occurrence, execution, start_lock)
     popen.assert_called_once()
     assert popen.call_args.args[0][1] == schedule.timeout_config.cleanup_experiment_path
