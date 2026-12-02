@@ -64,12 +64,19 @@ code, build it yourself (see [Building the Windows package](#building-the-window
    without the rest of the folder.
 3. Start `RobotControl.exe`. It serves the app on port 8005 and opens
    <http://localhost:8005> in your browser.
-4. Sign in as `admin` on the robot PC. To choose this account's password before the first
-   start, set the `ROBOTCONTROL_ADMIN_PASSWORD` environment variable. Otherwise the app uses a
-   built-in default and asks you to change it when you sign in. Remote sign-in with the
-   built-in default is refused, so do this before you use remote access.
+4. Sign in as `admin` on the robot PC and change the built-in password when prompted.
+   Remote sign-in requires the new password.
 
-To update, replace everything in the folder except `data`.
+To update, stop RobotControl and back up the installation, including the active account
+database if it lives outside `data`. Keep `data` and install the new executable and its
+entire `_internal` folder together. Start it with the same Windows account and launch
+environment so the first start can import the old sign-in settings. Keep the selected
+account database at its original path until that start succeeds.
+
+For a source checkout, also keep `backend/.env` at that path. A standard Windows bundle
+ships without this file. If one was manually installed at `_internal/backend/.env`,
+copy it to the same path in the new bundle before first start. A file beside the
+executable is outside the loader's search path. Keep any entries still used for lab settings.
 
 ### Where things are kept
 

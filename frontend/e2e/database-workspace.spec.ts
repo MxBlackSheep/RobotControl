@@ -9,6 +9,10 @@ import { mkdirSync } from 'node:fs';
  * - Changing a parent choice clears its dependent choices; labels stay readable on phones.
  * - A failed account creation explains the reason (for example a name conflict), keeps
  *   non-secret settings and clears administrator credentials.
+ * - A SQL administrator task acts on another account than the one named (the administrator's user
+ *   name replaces it), Remove deletes the SQL account without being asked, or a new password that
+ *   is shown once is lost to Escape or a click outside (server side:
+ *   backend/e2e/database_account_help_check.py).
  * - Several operation choices each show their own inputs without submitting changes.
  * - Certificate trust is remembered only for the exact server after a successful save.
  * - Assign connections (one dialog, from Database settings and Manage packages): the Reading
@@ -138,6 +142,63 @@ test('simplified dependent choices clear children and use friendly labels on pho
   await page.setViewportSize({width:390,height:844});
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   await page.screenshot({path:`${evidence}/dependent-phone.png`,animations:'disabled'});
+});
+
+test('a SQL administrator task acts on the named account only, and Remove keeps the SQL account unless asked', async ({ page }) => {
+  await login(page);
+  const reader = { id: 'reader', name: 'Plate reader', server: 'LOCALHOST\HAMILTON', database: 'EvoYeast', username: 'lab_reader', driver: 'ODBC Driver 17 for SQL Server', trust_certificate: false, access: 'read', revision: 'saved-1' };
+  const sent: { method: string; path: string; body: any }[] = [];
+  await page.route('**/api/database/tools/sources**', route => {
+    const request = route.request(), path = new URL(request.url()).pathname.split('/tools/')[1];
+    // A password change saves a new revision, which the next task must send.
+    if (request.method() === 'GET') return route.fulfill({ json: [{ ...reader, revision: sent.some(r => r.path.endsWith('/password')) ? 'saved-2' : 'saved-1' }] });
+    sent.push({ method: request.method(), path, body: request.postDataJSON() });
+    if (path === 'sources') return route.fulfill({ status: 400, json: { detail: "SQL Server refused the sign-in as 'lab_reader'.", cause: 'sign_in_refused' } });
+    if (path === 'sources/access/diagnose') return route.fulfill({ json: { found: true, message: 'This account is disabled.' } });
+    if (path === 'sources/reader/password') return route.fulfill({ json: { saved: false, password: 'new-fixture-secret', message: 'The password changed. RobotControl did not save it.' } });
+    return route.fulfill({ json: { message: 'Connection removed.' } });
+  });
+  await page.goto('/database?section=settings');
+  await page.getByRole('button', { name: 'Manage connections', exact: true }).click();
+  const signInAsAdministrator = async () => {
+    await page.getByLabel('SQL administrator', { exact: true }).fill('fixture-admin');
+    await page.getByLabel('Administrator password', { exact: true }).fill('fixture-secret');
+  };
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Check and save', exact: true }).click();
+  await page.getByRole('button', { name: 'Find out why', exact: true }).click();
+  await signInAsAdministrator();
+  const why = page.getByRole('dialog', { name: 'Find out why the sign-in failed' });
+  await why.getByRole('button', { name: 'Find out why', exact: true }).click();
+  await expect(why.getByRole('alert')).toContainText('This account is disabled.');
+  expect(sent.at(-1)!.body).toMatchObject({ username: 'lab_reader', authority: { username: 'fixture-admin' } });
+  await why.getByRole('button', { name: 'Done', exact: true }).click();
+
+  // An unsaved edit never changes which account the administrator task names.
+  await page.getByLabel('Account', { exact: true }).fill('other_reader');
+  await page.getByRole('button', { name: 'Change password', exact: true }).click();
+  const change = page.getByRole('dialog', { name: 'Change password · lab_reader' });
+  await signInAsAdministrator();
+  await change.getByRole('button', { name: 'Change password', exact: true }).click();
+  await expect(change).toContainText('RobotControl did not save it.');
+  expect(sent.at(-1)!.body).toMatchObject({ revision: 'saved-1' });
+  // The only copy of the new password: Escape and a click outside must not discard it.
+  await page.keyboard.press('Escape');
+  await page.mouse.click(5, 5);
+  await expect(change.getByText('new-fixture-secret')).toBeVisible();
+  await change.getByRole('button', { name: 'Done', exact: true }).click();
+
+  const remove = page.getByRole('dialog', { name: 'Remove Plate reader?' });
+  await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  await remove.getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(remove).toBeHidden();
+  expect(sent.at(-1)).toMatchObject({ method: 'DELETE', body: null });
+  await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  await remove.getByRole('checkbox', { name: /Also delete the account/ }).check();
+  await signInAsAdministrator();
+  await remove.getByRole('button', { name: 'Remove and delete account', exact: true }).click();
+  await expect(remove).toBeHidden();
+  expect(sent.at(-1)).toMatchObject({ method: 'DELETE', body: { drop_login: true, username: 'fixture-admin', revision: 'saved-2' } });
 });
 
 test('account setup explains a name conflict and retains settings without credentials', async ({ page }) => {

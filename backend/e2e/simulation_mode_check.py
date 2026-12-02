@@ -20,7 +20,7 @@ Failure cases:
 Also: cleanup inherits mode, missing HxRun fails normally through the engine gate,
 and simulation preparation still runs with its existing inputs.
 """
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
 import hashlib
 import io
@@ -34,7 +34,7 @@ import tempfile
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -51,6 +51,13 @@ def cfg_bytes(section, key, value, *, version=3, encoding=1):
     return (struct.pack('<HHI', version, 0, 1) + string(section.encode()) +
             struct.pack('<HI', 0, len(entries)) +
             b''.join(string(k) + string(v) for k, v in entries) + b'$$valid=1$$')
+
+
+@contextmanager
+def absent_run_control(root):
+    """Isolate install discovery from the workstation."""
+    with patch('backend.services.pyhsl_client.PYHSL_INSTALL', Path(root) / 'install'):
+        yield
 
 
 def sample_config(root, global_value=0, instrument_value=0):
@@ -109,6 +116,7 @@ def run():
     try:
         with tempfile.TemporaryDirectory(prefix='rc-simulation-') as temporary, ExitStack() as stack:
             root = Path(temporary)
+            stack.enter_context(absent_run_control(root))
             executable = sample_config(root)
             config = ex.ExecutionConfig(hxrun_path=str(executable), method_base_path=str(root))
             storage = SQLiteSchedulingDatabase(str(root / 'scheduler.db'))
@@ -164,11 +172,11 @@ def run():
             # Keep this check out of Hamilton SQL and trace folders while exercising real persistence.
             engine.run_log_monitor = SimpleNamespace(snapshots=lambda: [], snapshot=lambda _: None,
                 prepare=lambda *args: None, launched=lambda *args: None, check=lambda _: SimpleNamespace(run_state='Complete'),
-                process_finished=lambda _: None, finish=lambda _: None)
+                process_finished=lambda *args, **kwargs: None, finish=lambda _: None)
             contact = storage.create_notification_contact(NotificationContact('', 'Fixture', 'fixture@example.invalid'))
             engine._notification_contacts[contact.contact_id] = contact
             launched, prepared = [], []
-            process = SimpleNamespace(pid=123, returncode=0, communicate=lambda: ('', ''))
+            process = SimpleNamespace(pid=123, returncode=0, poll=lambda: 0, communicate=lambda: ('', ''))
             def popen(*args, **kwargs):
                 launched.append(args[0])
                 return process
@@ -353,7 +361,9 @@ def run():
                 return original_read(path)
             values = []
             with patch.object(Path, 'read_bytes', slow_read):
-                thread = threading.Thread(target=lambda: values.append(engine._wait_until_dispatch_ready(real.schedule_id)))
+                start_lock = Mock()
+                start_lock.acquire.return_value = None
+                thread = threading.Thread(target=lambda: values.append(engine._wait_until_dispatch_ready(real.schedule_id, start_lock)))
                 thread.start()
                 try:
                     assert entered.wait(3)

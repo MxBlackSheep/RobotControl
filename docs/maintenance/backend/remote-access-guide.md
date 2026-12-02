@@ -58,7 +58,7 @@ a loopback peer carrying `cf-connecting-ip`, `cf-ray`, `true-client-ip`, `x-real
   After the upgrade that brought them, and whenever `data/config/token-secrets.json` is
   replaced, everyone signs in once more; schedules and runs are not affected.
 - The packaged app does not publish `/docs`, `/openapi.json`, source maps or the bundle
-  report. Development builds keep `/docs`; set `SOURCEMAP=1` for a build with source maps,
+  report. Development builds keep `/docs`; run `npm --prefix frontend run build -- --sourcemap` for a build with source maps,
   or run `npm --prefix frontend run bundle-analyze` for the bundle report. Never package
   such a build.
 

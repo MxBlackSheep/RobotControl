@@ -1,3 +1,7 @@
+## 2026-11-29 Scheduled VENUS methods wait for PyHSL
+
+A scheduled VENUS method or late-start cleanup reads PyHSL's saved review list under the shared VENUS start mutex. An open entry or an unreadable list releases the mutex and leaves the occurrence queued before preparation. An empty list or no configured install permits dispatch once the other gates pass. The worker holds the mutex through preparation and launch until the new HxRun process is visible or exits.
+
 ## 2026-11-26 Fewer repeated checks and a map from changed files to checks
 
 - Three browser cases that repeated assertions were folded into the retained cases. The rack case now requires every tip of the far column to be reachable with the wheel alone, and the packaged database smoke requires the shipped Python examples.

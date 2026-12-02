@@ -98,7 +98,7 @@ def run():
             app_dir = root / 'data' / 'sessions' / 'app'
             db = SQLiteSchedulingDatabase(str(root / 'notifications.db'))
             email = Email()
-            client = PyHslClient(root / 'data', timeout=0.5)
+            client = PyHslClient(timeout=0.5)
             monitor = PyHslMonitor(client, email=email)
             def discover(**changes):
                 app_dir.mkdir(parents=True, exist_ok=True)
@@ -111,7 +111,9 @@ def run():
                 return dict(run_id=run_id, protocol='Fixture', status=status, mode='simulation',
                             completed_count=0, error=None, origin='manual',
                             created_at=(datetime.now() - timedelta(days=days)).isoformat())
-            with (patch('backend.services.scheduling.get_scheduling_database_manager', return_value=db),
+            (root / 'current.json').write_text(json.dumps({'data': str(root / 'data')}))
+            with (patch('backend.services.pyhsl_client.PYHSL_INSTALL', root),
+                  patch('backend.services.scheduling.get_scheduling_database_manager', return_value=db),
                   patch('backend.services.pyhsl_monitor.REVIEW_READ_SECONDS', -1)):
                 monitor.poll()
                 assert monitor.status()['state'] == 'not_running'

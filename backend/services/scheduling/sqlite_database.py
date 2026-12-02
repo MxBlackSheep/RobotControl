@@ -30,6 +30,7 @@ from backend.utils.datetime import (
 logger = logging.getLogger(__name__)
 
 
+from backend.services.scheduling.earlier_start import equal_json
 from backend.services.scheduling.safety_store import SchedulerSafetyStore
 from backend.services.scheduling.schedule_check import check_schedule
 from backend.services.scheduling.notification_check import check_contact, check_email_settings
@@ -64,7 +65,7 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
         self._upgrade_error = None
         health = SQLiteHealthService(self.db_path, 'scheduling', self.db_path.parent / 'backups/sqlite-safety')
         try:
-            upgrade_sqlite(self._get_connection, [self._upgrade_recovery, self._upgrade_schema, self._upgrade_hourly, self._upgrade_preparation_tokens], health._backup)
+            upgrade_sqlite(self._get_connection, [self._upgrade_recovery, self._upgrade_schema, self._upgrade_hourly, self._upgrade_preparation_tokens, self._upgrade_inactive_reason, self._upgrade_earlier_starts], health._backup)
             with self._get_connection() as conn:
                 checks = [row[0] for row in conn.execute('PRAGMA quick_check')]
                 self._integrity_error = None if checks == ['ok'] else 'SQLite integrity check failed; restore a verified backup'
@@ -73,6 +74,78 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
             self._upgrade_error = str(exc)
             self._safety_fault = True
             logger.error('%s', exc)
+
+    @staticmethod
+    def _upgrade_earlier_starts(conn):
+        conn.execute("""CREATE TABLE IF NOT EXISTS EarlierStarts (
+            source_run_id TEXT PRIMARY KEY, source_protocol_name TEXT, schedule_id TEXT, protocol_id TEXT, mode TEXT,
+            start_time TEXT, note TEXT, outcome TEXT NOT NULL, reason TEXT NOT NULL, old_start TEXT, new_start TEXT,
+            recorded_at TEXT NOT NULL)""")
+        conn.execute("CREATE INDEX IF NOT EXISTS earlier_starts_by_schedule ON EarlierStarts(schedule_id, recorded_at DESC)")
+
+    def get_earlier_start(self, run_id, conn=None):
+        if conn is None:
+            with self._get_connection() as reader:
+                return self.get_earlier_start(run_id, reader)
+        row = conn.execute("SELECT * FROM EarlierStarts WHERE source_run_id=?", (run_id,)).fetchone()
+        return dict(row) if row else None
+
+    def latest_earlier_starts(self):
+        with self._get_connection() as conn:
+            rows = conn.execute("""SELECT * FROM EarlierStarts WHERE rowid IN (
+                SELECT MAX(rowid) FROM EarlierStarts WHERE schedule_id IS NOT NULL GROUP BY schedule_id)""")
+            return {row['schedule_id']: dict(row) for row in rows}
+
+    @contextmanager
+    def earlier_start_transaction(self, run_id):
+        with self._get_connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            yield None if self.get_earlier_start(run_id, conn) else conn
+            conn.commit()
+
+    def earlier_start_booking_blocked(self, schedule_id, conn=None):
+        if conn is None:
+            with self._get_connection() as reader:
+                return self.earlier_start_booking_blocked(schedule_id, reader)
+        state = self._safety_row(conn)
+        if (self._safety_fault or state['recovery_required'] or state['resume_required']
+                or state['hxrun_maintenance_enabled'] or not self._storage_healthy(conn)):
+            return 'scheduler_hold'
+        if conn.execute("""SELECT 1 FROM JobExecutions WHERE schedule_id=? AND status IN ('pending','queued','running')
+                           LIMIT 1""", (schedule_id,)).fetchone():
+            return 'already_picked'
+        return None
+
+    def earlier_start_matches(self, row, parameters, conn=None):
+        if not parameters or not row['mode']:
+            return []
+        if conn is None:
+            with self._get_connection() as reader:
+                return self.earlier_start_matches(row, parameters, reader)
+        schedules = conn.execute("""SELECT * FROM ScheduledExperiments
+            WHERE is_active=1 AND archived=0 AND runner='pyhsl' AND protocol_id=? AND mode=?""",
+            (row['protocol_id'], row['mode']))
+        matches = []
+        for item in schedules:
+            try:
+                saved = json.loads(item['parameters'])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(saved, dict) and all(key in saved and equal_json(value, saved[key])
+                                               for key, value in parameters.items()):
+                matches.append(self._row_to_scheduled_experiment(item, conn))
+        return matches
+
+    @staticmethod
+    def insert_earlier_start(conn, row):
+        columns = ', '.join(row)
+        placeholders = ', '.join('?' for _ in row)
+        conn.execute(f'INSERT INTO EarlierStarts ({columns}) VALUES ({placeholders})', tuple(row.values()))
+
+    @staticmethod
+    def _upgrade_inactive_reason(conn):
+        if not any(row[1] == "inactive_reason" for row in conn.execute("PRAGMA table_info(ScheduledExperiments)")):
+            conn.execute("ALTER TABLE ScheduledExperiments ADD COLUMN inactive_reason TEXT")
 
     @staticmethod
     def _upgrade_hourly(conn):
@@ -569,6 +642,17 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
         
         return None
 
+    def check_schedule_update(self, conn, schedule, expected_updated_at):
+        current = conn.execute('SELECT * FROM ScheduledExperiments WHERE schedule_id = ?', (schedule.schedule_id,)).fetchone()
+        if not current:
+            raise SafetyConflict('Schedule no longer exists')
+        check_timestamp(expected_updated_at, current['updated_at'])
+        if schedule.archived and not current['archived']:
+            self._guard_schedule_removal(conn, schedule.schedule_id)
+        if schedule.is_active and current['recovery_required']:
+            raise SafetyConflict('Resolve manual recovery before activating this schedule.')
+        return current
+
     def update_schedule(
         self,
         schedule: ScheduledExperiment,
@@ -588,14 +672,7 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
         try:
             with self._get_connection() as conn:
                 conn.execute('BEGIN IMMEDIATE')
-                current = conn.execute('SELECT * FROM ScheduledExperiments WHERE schedule_id = ?', (schedule.schedule_id,)).fetchone()
-                if not current:
-                    raise SafetyConflict('Schedule no longer exists')
-                check_timestamp(expected_updated_at, current['updated_at'])
-                if schedule.archived and not current['archived']:
-                    self._guard_schedule_removal(conn, schedule.schedule_id)
-                if schedule.is_active and current['recovery_required']:
-                    raise SafetyConflict('Resolve manual recovery before activating this schedule.')
+                current = self.check_schedule_update(conn, schedule, expected_updated_at)
                 cursor = conn.cursor()
                 
                 set_clauses = [
@@ -637,6 +714,9 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
                     json.dumps(schedule.preparation) if schedule.preparation else None,
                 ]
 
+                if schedule.is_active and not current['archived']:
+                    set_clauses.append("inactive_reason = NULL")
+
                 if touch_updated_at:
                     updated_value = self._serialize_timestamp(schedule.updated_at)
                     if not updated_value:
@@ -658,6 +738,7 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
                 conn.commit()
                 
                 if cursor.rowcount > 0:
+                    schedule.inactive_reason = None if schedule.is_active and not current['archived'] else current['inactive_reason']
                     logger.info(f"Updated schedule in SQLite: {schedule.experiment_name}")
                     return True
                 else:

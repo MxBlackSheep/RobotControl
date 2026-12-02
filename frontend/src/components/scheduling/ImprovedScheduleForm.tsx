@@ -603,6 +603,8 @@ const ImprovedScheduleForm: React.FC<ImprovedScheduleFormProps> = ({
                     }
                     label="Schedule is active"
                   />
+                  {!formData.is_active && schedule?.inactive_reason
+                    && <Typography variant="body2" color="text.secondary">{schedule.inactive_reason}</Typography>}
                 </Grid>
                 {!pyhsl && <Grid item xs={12}>
                   <FormControlLabel

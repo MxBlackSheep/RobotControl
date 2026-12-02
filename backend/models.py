@@ -121,6 +121,7 @@ class ScheduledExperiment:
     protocol_id: Optional[str] = None
     parameters: Dict[str, Any] = None
     protocol_revision: Optional[str] = None
+    inactive_reason: Optional[str] = None
     
     def __post_init__(self):
         """Initialize default values after creation"""
@@ -168,6 +169,7 @@ class ScheduledExperiment:
             "prerequisites": self.prerequisites,
             "preparation": self.preparation,
             "notification_contacts": self.notification_contacts,
+            "inactive_reason": self.inactive_reason,
             "recovery_required": self.recovery_required,
             "recovery_note": self.recovery_note,
             "recovery_marked_at": self.recovery_marked_at.isoformat() if self.recovery_marked_at else None,
@@ -231,6 +233,7 @@ class ScheduledExperiment:
             prerequisites=data.get("prerequisites", []),
             preparation=data.get("preparation"),
             notification_contacts=data.get("notification_contacts", []),
+            inactive_reason=data.get("inactive_reason"),
             recovery_required=data.get("recovery_required", False),
             recovery_note=data.get("recovery_note"),
             recovery_marked_at=recovery_marked_at,

@@ -114,6 +114,8 @@ class SqlCommandExecutor:
         timeout: int = BACKUP_TIMEOUT,
     ) -> Tuple[bool, str]:
         """Execute the provided SQL command using sqlcmd."""
+        if not self.server:
+            return False, settings.DB_CONFIG_PRIMARY.get("error", "Missing built-in SQL server")
         temp_sql_file: Optional[str] = None
         try:
             import tempfile
@@ -123,11 +125,10 @@ class SqlCommandExecutor:
                 temp_sql_file = handle.name
 
             try:
-                command = f'sqlcmd -S "{self.server}" -i "{temp_sql_file}" -E'
+                command = ["sqlcmd", "-S", self.server, "-i", temp_sql_file, "-E"]
                 logger.debug("Executing SQL via sqlcmd: %s...", sql_command[:100])
                 result = subprocess.run(
                     command,
-                    shell=True,
                     capture_output=True,
                     text=True,
                     timeout=timeout,

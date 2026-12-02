@@ -68,23 +68,6 @@ class StubEmailService:
         return list(self.config.manual_recovery_recipients)
 
 
-@pytest.fixture(autouse=True)
-def clear_smtp_env(monkeypatch):
-    for key in [
-        "ROBOTCONTROL_SMTP_HOST",
-        "ROBOTCONTROL_SMTP_PORT",
-        "ROBOTCONTROL_SMTP_USERNAME",
-        "ROBOTCONTROL_SMTP_PASSWORD",
-        "ROBOTCONTROL_SMTP_FROM",
-        "ROBOTCONTROL_SMTP_TO",
-        "ROBOTCONTROL_SMTP_USE_TLS",
-        "ROBOTCONTROL_SMTP_USE_SSL",
-        "ROBOTCONTROL_ALERT_RECIPIENTS",
-    ]:
-        monkeypatch.delenv(key, raising=False)
-    yield
-
-
 def test_email_service_disabled_returns_false(monkeypatch):
     monkeypatch.setattr(
         "backend.services.notifications._load_notification_settings",

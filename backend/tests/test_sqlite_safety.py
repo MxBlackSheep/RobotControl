@@ -255,7 +255,6 @@ def test_repair_requires_fresh_preview_and_successful_backup(db, tmp_path, monke
 def test_auth_foreign_keys_cleanup_and_no_secret_preview(tmp_path, monkeypatch):
     from backend.services import auth_database
     monkeypatch.setattr(auth_database, 'get_data_path', lambda: tmp_path)
-    monkeypatch.delenv('ROBOTCONTROL_AUTH_DB_FILENAME', raising=False)
     db = auth_database.AuthDatabase()
     db.create_user('operator', 'operator@example.org', 'secret-hash', 'user')
     with db._get_connection() as conn:
