@@ -116,11 +116,11 @@ need a separate Python install. The last command downloads the pinned LGPL build
 `ffmpeg.exe` into `build/vendor`, which live view and clip storage use. It is checked against
 its SHA-256 and is not committed.
 
-To prevent automatic scheduled runs and recordings on a PC with VENUS and saved schedules,
-set **Scheduler start delay** and **Automatic recording** to **Off** in Admin Settings ahead
-of startup. You can also set `"scheduler_start_delay": "Off"` and
-`"automatic_recording": "Off"` in `data/config/lab-settings.json` before starting the app.
-These settings apply to development and packaged copies.
+Before the first start on a PC with VENUS and saved schedules, create
+`data/config/lab-settings.json` with
+`{"scheduler_start_delay": "Off", "automatic_recording": "Off"}` so no scheduled runs or
+recordings start on their own. These settings are read at startup and apply to development
+and packaged copies (the packaged copy uses `data/config` next to `RobotControl.exe`).
 
 Start the backend, which also serves the built frontend:
 
