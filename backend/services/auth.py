@@ -114,7 +114,8 @@ def check_user_email(email: Any) -> None:
 
 def check_user(fields: Dict[str, Any]) -> None:
     """Raise CheckError for a stored password hash or email that reset or Edit email must fix; read no files or network."""
-    if not isinstance(fields.get("password_hash"), str) or not BCRYPT_HASH.fullmatch(fields["password_hash"]):
+    passwordless = fields.get('has_lab_password') == 0 and fields.get('password_hash') == '' and bool(fields.get('cloudflare_sub'))
+    if not passwordless and (not isinstance(fields.get("password_hash"), str) or not BCRYPT_HASH.fullmatch(fields["password_hash"])):
         raise CheckError("password hash is not recognised", "The user's saved password cannot be checked")
     check_user_email(fields.get("email"))
 
@@ -132,6 +133,8 @@ class User:
     last_login_ip: Optional[str] = None
     last_login_ip_type: Optional[str] = None
     review_reason: Optional[str] = None  # derived from the stored row on every read, never stored
+    access_from_home: str = 'none'
+    has_lab_password: bool = True
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -143,6 +146,8 @@ class User:
             "must_reset": self.must_reset,
             "last_login_ip": self.last_login_ip,
             "last_login_ip_type": self.last_login_ip_type,
+            "access_from_home": self.access_from_home,
+            "has_lab_password": self.has_lab_password,
         }
 
 
@@ -388,6 +393,9 @@ class AuthService:
         check_user_email(normalized_email)
         success = self.db.update_user_email(username, normalized_email)
         if success:
+            from backend.services.access_accounts import get_access_accounts
+            row = self.db.get_user_by_username(username)
+            get_access_accounts().request_access(row['id'])
             logger.info("Updated email for user '%s'", username)
         return success
 
@@ -530,6 +538,8 @@ class AuthService:
         except CheckError as exc:
             review_reason = exc.review_reason
         return User(
+            access_from_home='approved' if row['access_approved'] else row['access_from_home'],
+            has_lab_password=bool(row.get('has_lab_password', 1)),
             review_reason=review_reason,
             id=row["id"],
             username=row["username"],
@@ -568,6 +578,8 @@ def request_token(request: Request) -> str:
     A Bearer header never falls back to the cookie, even when empty: the request-header rule
     exempts Bearer requests, so a cookie must not ride on one.
     """
+    if request.scope.get('state', {}).get('access_user'):
+        return ''
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() == "bearer":
         token = token.strip()
@@ -610,7 +622,9 @@ def get_auth_service() -> AuthService:
     return _auth_service
 
 
-def get_current_user(token: str = Depends(request_token)) -> Dict[str, Any]:
+def get_current_user(token: str = Depends(request_token), request: Request = None) -> Dict[str, Any]:
+    if request is not None and request.scope.get('state', {}).get('access_user'):
+        return request.scope['state']['access_user']
     service = get_auth_service()
     try:
         user = service.verify_token(token)

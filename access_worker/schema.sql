@@ -1,0 +1,26 @@
+CREATE TABLE IF NOT EXISTS requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT NOT NULL COLLATE NOCASE,
+  name TEXT NOT NULL,
+  username TEXT,
+  note TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL,
+  sub TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'waiting',
+  requested_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(email, sub)
+);
+CREATE TABLE IF NOT EXISTS changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK(kind IN ('approved', 'removed')),
+  email TEXT NOT NULL COLLATE NOCASE,
+  username TEXT,
+  sub TEXT,
+  time TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rate_limits (
+  address TEXT PRIMARY KEY,
+  window INTEGER NOT NULL,
+  count INTEGER NOT NULL
+);

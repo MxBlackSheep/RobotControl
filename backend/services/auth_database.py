@@ -47,7 +47,7 @@ class AuthDatabase:
             from backend.services.stored_data import upgrade_sqlite
             from backend.services.sqlite_health import SQLiteHealthService
             health = SQLiteHealthService(self.db_path, 'auth', self.db_path.parent / 'backups/sqlite-safety')
-            upgrade_sqlite(self._get_connection, [self._create_schema], health._backup)
+            upgrade_sqlite(self._get_connection, [self._create_schema, self._access_schema], health._backup)
             with self._get_connection() as conn:
                 self._integrity_error = None if [row[0] for row in conn.execute('PRAGMA quick_check')] == ['ok'] else 'SQLite integrity check failed; restore a verified backup'
 
@@ -142,6 +142,23 @@ class AuthDatabase:
         finally:
             conn.close()
 
+    @staticmethod
+    def _access_schema(conn):
+        conn.execute('ALTER TABLE users ADD COLUMN cloudflare_sub TEXT')
+        conn.execute("ALTER TABLE users ADD COLUMN access_from_home TEXT NOT NULL DEFAULT 'none'")
+        conn.execute('ALTER TABLE users ADD COLUMN access_pending INTEGER NOT NULL DEFAULT 0')
+        conn.execute('ALTER TABLE users ADD COLUMN has_lab_password INTEGER NOT NULL DEFAULT 1')
+        conn.execute('CREATE UNIQUE INDEX idx_users_cloudflare_sub ON users(cloudflare_sub)')
+        # Older stores can contain case variants. Preserve them for local repair;
+        # tunnel linking refuses ambiguous emails and writes check under BEGIN IMMEDIATE.
+        duplicate = conn.execute('SELECT 1 FROM users GROUP BY lower(email) HAVING COUNT(*)>1').fetchone()
+        if not duplicate:
+            conn.execute('CREATE UNIQUE INDEX idx_users_email_nocase ON users(email COLLATE NOCASE)')
+        conn.execute('CREATE TABLE access_state (id INTEGER PRIMARY KEY CHECK(id=1), cursor INTEGER NOT NULL DEFAULT 0)')
+        conn.execute('INSERT INTO access_state(id) VALUES(1)')
+        conn.execute('CREATE TABLE access_blocks (email TEXT PRIMARY KEY COLLATE NOCASE, sub TEXT, removed INTEGER NOT NULL)')
+        conn.execute('CREATE TABLE access_mail (event_id INTEGER PRIMARY KEY, email TEXT NOT NULL COLLATE NOCASE, status TEXT NOT NULL)')
+
     # ------------------------------------------------------------------
     # User management
     # ------------------------------------------------------------------
@@ -188,6 +205,9 @@ class AuthDatabase:
         now = datetime.utcnow().isoformat()
         with self._lock, self._get_connection() as conn:
             cursor = conn.cursor()
+            cursor.execute('BEGIN IMMEDIATE')
+            if cursor.execute('SELECT 1 FROM users WHERE email=? COLLATE NOCASE', (email,)).fetchone():
+                raise ValueError('Email already registered')
             cursor.execute(
                 """
                 INSERT INTO users (
@@ -202,11 +222,21 @@ class AuthDatabase:
             conn.commit()
             return self.get_user_by_id(user_id)
 
+    # The change feed owns approval. Request delivery can finish after approval.
+    _SELECT_USER = """
+        SELECT users.*, EXISTS (
+            SELECT 1 FROM access_blocks
+            WHERE access_blocks.email = users.email AND removed = 0
+              AND users.access_pending = 0 AND (sub IS NULL OR sub = users.cloudflare_sub)
+        ) AS access_approved
+        FROM users
+    """
+
     def get_user_by_username(self, username: str) -> Optional[Dict[str, Any]]:
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT * FROM users WHERE username = ?",
+                self._SELECT_USER + " WHERE username = ?",
                 (username,),
             )
             row = cursor.fetchone()
@@ -216,7 +246,7 @@ class AuthDatabase:
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT * FROM users WHERE email = ?",
+                self._SELECT_USER + " WHERE email = ? COLLATE NOCASE",
                 (email,),
             )
             row = cursor.fetchone()
@@ -226,7 +256,7 @@ class AuthDatabase:
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT * FROM users WHERE id = ?",
+                self._SELECT_USER + " WHERE id = ?",
                 (user_id,),
             )
             row = cursor.fetchone()
@@ -259,7 +289,7 @@ class AuthDatabase:
     def list_users(self) -> List[Dict[str, Any]]:
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM users ORDER BY username ASC")
+            cursor.execute(self._SELECT_USER + " ORDER BY username ASC")
             rows = cursor.fetchall()
             return [dict(row) for row in rows]
 
@@ -267,10 +297,20 @@ class AuthDatabase:
         with self._lock, self._get_connection() as conn:
             cursor = conn.cursor()
             try:
+                cursor.execute('BEGIN IMMEDIATE')
+                old = cursor.execute('SELECT * FROM users WHERE username=?', (username,)).fetchone()
+                if not old:
+                    return False
+                if old['email'].lower() == email.lower():
+                    return True
+                if cursor.execute('SELECT 1 FROM users WHERE email=? COLLATE NOCASE AND username<>?', (email, username)).fetchone():
+                    return False
+                cursor.execute('INSERT OR REPLACE INTO access_blocks VALUES(?,?,1)', (old['email'], old['cloudflare_sub']))
+                cursor.execute('UPDATE access_mail SET status=\'cancelled\' WHERE email=? COLLATE NOCASE AND status=\'pending\'', (old['email'],))
                 cursor.execute(
                     """
                     UPDATE users
-                    SET email = ?, updated_at = ?
+                    SET email = ?, updated_at = ?, cloudflare_sub = NULL, access_pending=1, access_from_home='none'
                     WHERE username = ?
                     """,
                     (email, datetime.utcnow().isoformat(), username),
@@ -313,7 +353,7 @@ class AuthDatabase:
             cursor.execute(
                 """
                 UPDATE users
-                SET password_hash = ?, must_reset = ?, updated_at = ?
+                SET password_hash = ?, must_reset = ?, updated_at = ?, has_lab_password=1
                 WHERE id = ?
                 """,
                 (

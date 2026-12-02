@@ -11,7 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch, Mock, AsyncMock
+from unittest.mock import patch, AsyncMock
 from contextlib import ExitStack
 import threading
 from fastapi import FastAPI
@@ -69,7 +69,7 @@ def run():
         (root/"ok.js").write_text("fixture asset")
         (root.parent/"outside.txt").write_text("must not escape")
         with patch.object(main,"frontend_dist",root,create=True):
-            client=TestClient(main.app)
+            client=TestClient(main.app, client=("127.0.0.1", 50000))
             assert client.get("/scheduling").text=="fixture page"
             assert client.get("/assets/missing.js").status_code==404
             assert client.get("/api/missing").status_code==404
@@ -116,6 +116,7 @@ def run():
             stack.enter_context(patch.object(main,"_SCHEDULER_AUTOSTART_DELAY_SECONDS",None))
             stack.enter_context(patch("backend.services.auth_upgrade.upgrade_auth_settings"))
             stack.enter_context(patch("backend.services.auth.token_secrets"))
+            stack.enter_context(patch("backend.services.access_accounts.get_access_accounts", return_value=SimpleNamespace(run=AsyncMock())))
             asyncio.run(scenario())
             if not fail_start:
                 stopped.clear()
@@ -125,9 +126,10 @@ def run():
                 # Exercise the configuration constructed by the application entry point.
                 with patch.object(main, 'app', fixture_app), patch.object(main, 'EMBEDDED_MODE', False), \
                         patch.object(sys, 'argv', ['startup_cleanup_check']), \
-                        patch.object(main.uvicorn, 'Server') as constructor:
+                        patch.object(main.uvicorn, 'Server', autospec=True) as constructor:
+                    constructor.return_value.started = False
                     main.main()
-                asyncio.run(open_request_shutdown(constructor.call_args.args[0]))
+                asyncio.run(open_request_shutdown(constructor.call_args_list[0].args[0]))
         assert sorted(stopped)==sorted(["PyHSL","Readers","Tools","Health","Recording","Streaming","Scheduler","Camera","Maintenance"]),stopped
         assert stopped[0]=="Recording",stopped
         assert state.shutdown_complete.is_set()

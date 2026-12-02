@@ -116,7 +116,7 @@ def test_remote_registration_refused(peer, headers):
     payload = {"username": "visitor", "email": "visitor@example.com", "password": "SecurePass!1"}
     response = remote.post("/api/auth/register", json=payload)
     assert response.status_code == 403
-    assert response.json()["message"] == "Accounts are created at the lab PC."
+    assert response.json()['error_code'] == 'CLOUDFLARE_ENTRANCE_REQUIRED'
     assert get_service().db.get_user_by_username("visitor") is None
 
 
@@ -128,8 +128,11 @@ def test_remote_registration_refused(peer, headers):
 def test_public_sign_up_availability(peer, headers, allowed):
     visitor = TestClient(app, client=(peer, 50000), headers=headers)
     response = visitor.get("/api/auth/sign-up")
-    assert response.status_code == 200
-    assert response.json() == {"success": True, "message": "Success", "data": {"allowed": allowed}}
+    assert response.status_code == (200 if allowed else 403)
+    if allowed:
+        assert response.json() == {"success": True, "message": "Success", "data": {"allowed": allowed}}
+    else:
+        assert response.json()['error_code'] == 'CLOUDFLARE_ENTRANCE_REQUIRED'
 
 
 def test_api_change_password_and_refresh():
