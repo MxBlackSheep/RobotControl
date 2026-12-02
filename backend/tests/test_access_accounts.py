@@ -260,11 +260,24 @@ def test_real_routes_tunnel_account_password_settings_and_logout(setup, monkeypa
         conn.execute("UPDATE users SET role='admin' WHERE id=?", (int(user['user_id']),))
         conn.commit()
     assert tunnel.get('/api/admin/access-settings').status_code == 200
-    saved = tunnel.put('/api/admin/access-settings', json={'application_audience': 'rc-aud'}).json()['data']
-    assert saved['has_worker_key'] is True
-    assert 'worker_key' not in saved
+    settings_update = {'application_audience': 'updated-audience'}
+    refused = tunnel.put('/api/admin/access-settings', json=settings_update)
+    assert refused.status_code == 403
+    assert s.settings.public()['application_audience'] == 'rc-aud'
     logout = tunnel.post('/api/auth/logout')
     assert logout.json()['data']['logout_url'] == 'https://lab.cloudflareaccess.com/cdn-cgi/access/logout'
+
+    local = TestClient(app, client=('127.0.0.1', 5000), headers={'X-Requested-With': 'RobotControl'})
+    assert local.post('/api/auth/login', json={
+        'username': user['username'], 'password': 'LabPassword123!',
+    }).status_code == 200
+    response = local.put('/api/admin/access-settings', json=settings_update)
+    assert response.status_code == 200
+    saved = response.json()['data']
+    assert saved['application_audience'] == 'updated-audience'
+    assert s.settings.public()['application_audience'] == 'updated-audience'
+    assert saved['has_worker_key'] is True
+    assert 'worker_key' not in saved
 
 
 def test_me_reports_home_access_approval(setup):

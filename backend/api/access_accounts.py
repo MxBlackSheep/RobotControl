@@ -4,6 +4,7 @@ import asyncio
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from backend.api.dependencies import ConnectionContext, require_local_access
 from backend.api.response_formatter import ResponseFormatter
 from backend.services.auth import get_current_user, get_current_admin_user, get_auth_service
 from backend.services.access_accounts import get_access_accounts
@@ -28,7 +29,11 @@ def read_settings(user=Depends(get_current_admin_user)):
 
 
 @router.put('/admin/access-settings')
-def save_settings(body: AccessSettingsUpdate, user=Depends(get_current_admin_user)):
+def save_settings(
+    body: AccessSettingsUpdate,
+    user=Depends(get_current_admin_user),
+    connection: ConnectionContext = Depends(require_local_access),
+):
     try:
         value = get_access_accounts().settings.save(body.model_dump(exclude_none=True))
     except ValueError as exc:
