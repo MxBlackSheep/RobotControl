@@ -87,11 +87,8 @@ def teardown_function():
     app.dependency_overrides.clear()
 
 
-def test_tip_tracking_read_remote_is_allowed_but_read_only():
-    response = client.get(
-        "/api/labware/tip-tracking",
-        headers={"x-forwarded-for": "8.8.8.8"},
-    )
+def test_tip_tracking_read_remote_is_allowed_but_read_only(tunnel_client):
+    response = tunnel_client().get("/api/labware/tip-tracking")
 
     assert response.status_code == 200
     payload = response.json()
@@ -149,11 +146,8 @@ def test_tip_tracking_role_guard():
     assert response.json()["detail"] == "Admin or user role required"
 
 
-def test_cytomat_read_remote_is_allowed_but_read_only():
-    response = client.get(
-        "/api/labware/cytomat",
-        headers={"x-forwarded-for": "8.8.8.8"},
-    )
+def test_cytomat_read_remote_is_allowed_but_read_only(tunnel_client):
+    response = tunnel_client().get("/api/labware/cytomat")
 
     assert response.status_code == 200
     payload = response.json()

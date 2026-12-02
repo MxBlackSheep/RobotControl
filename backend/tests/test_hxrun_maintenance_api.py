@@ -53,14 +53,11 @@ def teardown_function():
     app.dependency_overrides.clear()
 
 
-def test_hxrun_maintenance_read_remote_is_allowed(monkeypatch):
+def test_hxrun_maintenance_read_remote_is_allowed(monkeypatch, tunnel_client):
     fake_service = FakeHxRunMaintenanceService()
     monkeypatch.setattr(maintenance_api, "get_hxrun_maintenance_service", lambda: fake_service)
 
-    response = client.get(
-        "/api/maintenance/hxrun",
-        headers={"x-forwarded-for": "8.8.8.8"},
-    )
+    response = tunnel_client().get("/api/maintenance/hxrun")
 
     assert response.status_code == 200
     payload = response.json()
