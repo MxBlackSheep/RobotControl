@@ -194,23 +194,27 @@ function MoreActions({ items }: { items: PanelAction[] }) {
 
 /**
  * A panel's 40px header band, never two lines. Left to right: label, chip (`children`), then text
- * actions (`moreActions`), then `actions` with at most one filled primary button at the right
- * edge. In a panel under 640px the text actions go into a More menu; the label and `actions` stay.
+ * actions (`moreActions`), then `actions` with at most one filled primary button, then a More
+ * menu holding `menuActions` at the right edge. In a panel under 640px the text actions join the
+ * More menu; the label and `actions` stay.
  */
-export function PanelHeader({ title, actions, moreActions, tone, children }: {
-  title: React.ReactNode; actions?: React.ReactNode; moreActions?: PanelAction[]; tone?: 'attention'; children?: React.ReactNode;
+export function PanelHeader({ title, actions, moreActions, menuActions, tone, children }: {
+  title: React.ReactNode; actions?: React.ReactNode; moreActions?: PanelAction[]; menuActions?: PanelAction[]; tone?: 'attention'; children?: React.ReactNode;
 }) {
   const more = moreActions && moreActions.length > 0;
+  const menu = menuActions && menuActions.length > 0;
   return <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, height: layout.header, boxSizing: 'border-box', px: `${layout.inset}px`, minWidth: 0,
     bgcolor: tone === 'attention' ? 'attentionSurface.head' : 'surface.head', borderBottom: 1, borderColor: 'surface.headLine' }}>
     {typeof title === 'string' ? <PanelLabel tone={tone}>{title}</PanelLabel> : title}
     {children}
-    {(actions || more) && <Stack direction="row" alignItems="center" gap={1} sx={{ ml: 'auto', flexShrink: 0 }}>
+    {(actions || more || menu) && <Stack direction="row" alignItems="center" gap={1} sx={{ ml: 'auto', flexShrink: 0 }}>
       {more && <Stack direction="row" alignItems="center" gap={1} sx={{ [narrowPanel]: { display: 'none' } }}>
         {moreActions.map(item => <Button key={item.label} size="small" disabled={item.disabled} onClick={item.onClick}>{item.label}</Button>)}
       </Stack>}
-      {more && <Box sx={{ display: 'none', [narrowPanel]: { display: 'block' } }}><MoreActions items={moreActions} /></Box>}
+      {more && !menu && <Box sx={{ display: 'none', [narrowPanel]: { display: 'block' } }}><MoreActions items={moreActions} /></Box>}
       {actions}
+      {menu && <Box sx={{ [narrowPanel]: { display: 'none' } }}><MoreActions items={menuActions} /></Box>}
+      {menu && <Box sx={{ display: 'none', [narrowPanel]: { display: 'block' } }}><MoreActions items={[...(moreActions ?? []), ...menuActions]} /></Box>}
     </Stack>}
   </Box>;
 }
@@ -224,8 +228,8 @@ export function PanelHeader({ title, actions, moreActions, tone, children }: {
  * rows) and its body scrolls; while the page scrolls instead (narrow, short window, phone) it is
  * content height. `inset` pads the body by 16px; lists pass `inset={false}`.
  */
-export function Panel({ title, label, description, actions, moreActions, headerExtra, tone, span, footer, inset = true, bounded = false, fill = false, component = 'section', sx, bodySx, children }: {
-  title: React.ReactNode; label?: string; description?: React.ReactNode; actions?: React.ReactNode; moreActions?: PanelAction[]; headerExtra?: React.ReactNode;
+export function Panel({ title, label, description, actions, moreActions, menuActions, headerExtra, tone, span, footer, inset = true, bounded = false, fill = false, component = 'section', sx, bodySx, children }: {
+  title: React.ReactNode; label?: string; description?: React.ReactNode; actions?: React.ReactNode; moreActions?: PanelAction[]; menuActions?: PanelAction[]; headerExtra?: React.ReactNode;
   tone?: 'attention'; span?: Span; footer?: React.ReactNode; inset?: boolean; bounded?: boolean;
   /** @deprecated v3's stretch-to-row; a panel is content height now, `bounded` for a growing list. */
   fill?: boolean;
@@ -244,7 +248,7 @@ export function Panel({ title, label, description, actions, moreActions, headerE
     maxHeight: scrolls ? maxHeight : undefined,
     bgcolor: 'background.paper', border: 1, borderColor: tone === 'attention' ? 'attentionSurface.line' : 'divider', borderRadius: `${layout.radius}px`,
   }, ...(Array.isArray(sx) ? sx : [sx])]}>
-    <PanelHeader title={title} actions={actions} moreActions={moreActions} tone={tone}>{headerExtra}</PanelHeader>
+    <PanelHeader title={title} actions={actions} moreActions={moreActions} menuActions={menuActions} tone={tone}>{headerExtra}</PanelHeader>
     {description && <Typography sx={{ gridRow: 2, px: `${layout.inset}px`, pt: 1.5, pb: inset ? 0 : 1.5, fontSize: 13, color: 'text.secondary' }}>{description}</Typography>}
     <Box sx={[{ gridRow: 3, minWidth: 0, minHeight: 0, ...(scrolls && { overflow: 'auto' }), ...(inset && { p: `${layout.inset}px` }) }, ...(Array.isArray(bodySx) ? bodySx : [bodySx])]}>{children}</Box>
     {footer && <Box sx={{ gridRow: 4, display: 'flex', alignItems: 'center', gap: 2, px: `${layout.inset}px`, minWidth: 0, borderTop: 1, borderColor: 'surface.headLine', fontSize: 13, whiteSpace: 'nowrap', overflow: 'hidden' }}>{footer}</Box>}

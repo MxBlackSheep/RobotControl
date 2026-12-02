@@ -142,6 +142,19 @@ export const databaseAPI = {
     api.get('/api/database/stored-procedures', { params: { source_id: sourceId } }),
 };
 
+/** `data_folder` is present only for an administrator. */
+export type AboutInfo = {
+  robotcontrol_version: string;
+  robotcontrol_build: 'packaged' | 'development';
+  pyhsl_release: string;
+  packages: { id: string; name: string; version: string }[];
+  data_folder?: string;
+};
+
+export const systemAPI = {
+  getAbout: (signal?: AbortSignal) => api.get<AboutInfo>('/api/system/about', { signal }),
+};
+
 export const experimentsAPI = {
   getLatest: () => api.get('/api/experiments/latest'),
 };

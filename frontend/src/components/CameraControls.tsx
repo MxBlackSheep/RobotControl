@@ -1,9 +1,11 @@
 import StatusChip from './StatusChip';
-import { layout, type StatusTone } from '../theme';
-import { Panel } from './PageLayout';
+import { type StatusTone } from '../theme';
+import { PageGrid, Panel } from './PageLayout';
 import { useEffect, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
-import { Box, Button, MenuItem, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, MenuItem, TextField, Typography } from '@mui/material';
+import FiberManualRecord from '@mui/icons-material/FiberManualRecord';
+import Stop from '@mui/icons-material/Stop';
 import { api } from '@/services/api';
 import { useAuth } from '@/context/AuthContext';
 import { useSerialPolling } from '@/hooks/useSerialPolling';
@@ -28,8 +30,8 @@ export const cameraStateLabels: Record<string, string> = {
   reconnecting: 'Reconnecting', error: 'Error', recording: 'Recording', starting: 'Starting', stopped: 'Stopped',
 };
 
-// The summary reads as a phrase and a chip under a titled panel gives only the state, so no
-// label repeats its own value ("Recording: Recording").
+// On the picture a chip has no panel title above it, so it reads as a phrase; under a titled
+// panel it gives only the state, so no label repeats its own value ("Recording: Recording").
 const cameraPhrases: Record<string, string> = {
   connected: 'Camera connected', disconnected: 'Camera disconnected', connecting: 'Camera connecting',
   reconnecting: 'Camera reconnecting', no_frames: 'Camera sends no frames', error: 'Camera error',
@@ -41,15 +43,14 @@ export const cameraAttentionStates = ['disconnected', 'no_frames', 'no_picture']
 const recordingPhrases: Record<string, string> = { recording: 'Recording', stopped: 'Not recording', starting: 'Recording starting', error: 'Recording error' };
 const recordingStates: Record<string, string> = { recording: 'On', stopped: 'Off', starting: 'Starting', error: 'Error' };
 
-/** `recording` is the Recording panel's own chip, so a phone's sheet trigger shows the same state. */
-export interface CameraSummary { text: string; error: string | null; recording: { label: string; tone: StatusTone } }
+type Chip = { label: string; phrase: string; tone: StatusTone };
+export type CameraControl = ReturnType<typeof useCameraControl>;
 
-// Two equal columns when there is room; one column on a narrow phone rather than overflowing labels.
-const buttonGrid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 1, '& .MuiButton-root': { px: 1, whiteSpace: 'nowrap' } } as const;
-
-export default function CameraControls({ admin, onSourceChange, active = true, onSummaryChange }: {
-  admin: boolean; onSourceChange: () => void; active?: boolean; onSummaryChange: (summary: CameraSummary) => void;
-}) {
+/**
+ * The camera's status and its admin actions, polled while `active`. One instance per page, so the
+ * picture's chips, the recording buttons and the setup panels read and change the same state.
+ */
+export function useCameraControl({ active, onSourceChange }: { active: boolean; onSourceChange: () => void }) {
   const [status, setStatus] = useState<CameraStatus>();
   const [selection, setSelection] = useState('');
   const edited = useRef(false);
@@ -117,39 +118,59 @@ export default function CameraControls({ admin, onSourceChange, active = true, o
     }
   };
   const saved = health?.device_identity ?? '';
-  const changed = selection !== saved;
-  const devices = status?.cameras ?? [];
-  const selectedExists = devices.some(device => device.device_identity === selection);
-  const recordingRequested = Boolean(health?.recording_requested);
-  const selectionLocked = recordingRequested && Boolean(saved);
-  const error = actionError || health?.operation?.error || health?.error || polling.error;
   const reason = noPictureReasons[health?.no_picture_reason ?? ''];
-  const summary = `${cameraPhrases[health?.capture_state ?? ''] ?? 'Checking camera'}${reason ? ` (${reason})` : ''} · ${recordingPhrases[health?.recording_state ?? ''] ?? 'Checking recording'}`;
-  const recordingChip = { label: recordingStates[health?.recording_state ?? ''] ?? 'Checking',
-    tone: (health?.recording_state === 'recording' ? 'running' : health?.recording_state === 'error' ? 'fault' : 'neutral') as StatusTone };
-  useEffect(() => {
-    onSummaryChange({ text: summary, error: error || null, recording: { label: recordingChip.label, tone: recordingChip.tone } });
-  }, [summary, error, recordingChip.label, recordingChip.tone, onSummaryChange]);
-  const cameraChip = { label: cameraStateLabels[health?.capture_state ?? ''] ?? 'Checking',
-    tone: (health?.capture_state === 'connected' ? 'completed' : health?.capture_state === 'error' ? 'fault' : cameraAttentionStates.includes(health?.capture_state ?? '') ? 'attention' : 'neutral') as StatusTone };
+  const capture = health?.capture_state ?? '';
+  const camera: Chip = { label: cameraStateLabels[capture] ?? 'Checking', phrase: `${cameraPhrases[capture] ?? 'Checking camera'}${reason ? ` (${reason})` : ''}`,
+    tone: capture === 'connected' ? 'completed' : capture === 'error' ? 'fault' : cameraAttentionStates.includes(capture) ? 'attention' : 'neutral' };
+  const recording: Chip = { label: recordingStates[health?.recording_state ?? ''] ?? 'Checking', phrase: recordingPhrases[health?.recording_state ?? ''] ?? 'Checking recording',
+    tone: health?.recording_state === 'recording' ? 'running' : health?.recording_state === 'error' ? 'fault' : 'neutral' };
+  return {
+    health, devices: status?.cameras ?? [], saved, selection, pending, act, camera, recording,
+    changed: selection !== saved,
+    select: (value: string) => { edited.current = true; setSelection(value); },
+    error: actionError || health?.operation?.error || health?.error || polling.error || null,
+  };
+}
+
+/** Start and Stop recording; admin only, on Camera setup. */
+function RecordingButtons({ control }: { control: CameraControl }) {
+  const { health, pending, saved, changed, act } = control;
+  return <>
+    <Button variant="outlined" startIcon={<FiberManualRecord sx={{ color: 'error.main' }} />} disabled={pending || !saved || changed || health?.recording_state === 'recording'}
+      onClick={() => void act('recording/start')}>Start recording</Button>
+    <Button variant="outlined" startIcon={<Stop />} disabled={pending || !health?.recording_requested} onClick={() => void act('recording/stop')}>Stop recording</Button>
+  </>;
+}
+
+// Two equal columns when there is room; one column on a narrow phone rather than overflowing labels.
+const buttonGrid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 1, '& .MuiButton-root': { px: 1, whiteSpace: 'nowrap' } } as const;
+const bodySx = { display: 'flex', flexDirection: 'column', gap: 1.5 } as const;
+/**
+ * Start and Stop as two large, equal buttons that fill the Recording panel, which is as tall as the
+ * Camera panel beside it: the main actions of the page, not two small links in an empty box.
+ */
+const recordingGrid = { ...buttonGrid, flex: '1 1 auto', gap: 1.5, gridAutoRows: 'minmax(96px, 1fr)',
+  '& .MuiButton-root': { flexDirection: 'column', gap: 1, fontSize: 15, fontWeight: 600 },
+  '& .MuiButton-startIcon': { m: 0 }, '& .MuiButton-startIcon > svg': { fontSize: 32 }, '& .Mui-disabled .MuiButton-startIcon > svg': { color: 'action.disabled' } } as const;
+
+/** Camera setup (admin only): Recording beside Camera (choice and Reconnect), four columns each. */
+export default function CameraControls({ control }: { control: CameraControl }) {
+  const { devices, selection, saved, changed, pending, act, health } = control;
+  const selectedExists = devices.some(device => device.device_identity === selection);
+  const selectionLocked = Boolean(health?.recording_requested) && Boolean(saved);
   // Connect and Reconnect are one backend action; the button names what it will do now.
   // In these states the camera is open (connecting also covers a reopened picture not yet seen to
   // change), so the button reconnects it: the way out of no frames or no picture.
   const connected = ['connected', 'connecting', 'no_frames', 'no_picture'].includes(health?.capture_state ?? '');
-  // Both groups are panels: beside the image, under it, or in a phone's sheet. A viewer sees the chips and a disabled list.
-  const bodySx = { display: 'flex', flexDirection: 'column', gap: 1.5 } as const;
-  return <Stack spacing={`${layout.gutter}px`}>
-    <Panel title="Recording" actions={<StatusChip tone={recordingChip.tone} label={recordingChip.label} />} inset={admin} bodySx={bodySx}>
-      {admin && <Box sx={buttonGrid}>
-        <Button variant="outlined" disabled={pending || !saved || changed || health?.recording_state === 'recording'}
-          onClick={() => void act('recording/start')}>Start recording</Button>
-        <Button variant="outlined" disabled={pending || !recordingRequested} onClick={() => void act('recording/stop')}>Stop recording</Button>
-      </Box>}
+  return <PageGrid>
+    {control.error && <Alert severity="warning" sx={{ gridColumn: '1 / -1' }}>{control.error}</Alert>}
+    <Panel span={6} title="Recording" headerExtra={<StatusChip tone={control.recording.tone} label={control.recording.label} />} bodySx={bodySx}>
+      <Box sx={recordingGrid}><RecordingButtons control={control} /></Box>
     </Panel>
-    <Panel title="Camera" actions={<StatusChip tone={cameraChip.tone} label={cameraChip.label} />} bodySx={bodySx}>
+    <Panel span={6} title="Camera" headerExtra={<StatusChip tone={control.camera.tone} label={control.camera.label} />} bodySx={bodySx}>
       <TextField select fullWidth label="Selected camera" value={selection}
-        disabled={!admin || pending || selectionLocked}
-        onChange={event => { edited.current = true; setSelection(event.target.value); }}
+        disabled={pending || selectionLocked}
+        onChange={event => control.select(event.target.value)}
         helperText={selectionLocked ? 'Stop recording before changing cameras.' : undefined}>
         <MenuItem value="">Select a camera</MenuItem>
         {selection && !selectedExists && <MenuItem value={selection}>Saved camera — unavailable</MenuItem>}
@@ -158,19 +179,17 @@ export default function CameraControls({ admin, onSourceChange, active = true, o
             {device.name} · Device {device.id + 1}
           </MenuItem>)}
       </TextField>
-      {admin && <>
-        <Box sx={buttonGrid}>
-          <Button variant="outlined" disabled={pending} onClick={() => void act('devices/refresh')}>Refresh cameras</Button>
-          <Button variant="outlined" disabled={pending || selectionLocked || !selection || !changed || !selectedExists}
-            onClick={() => void act('selection', 'PATCH', { device_identity: selection })}>Save selection</Button>
-        </Box>
-        <Button variant={connected ? 'outlined' : 'contained'} disabled={pending || !saved || changed}
-          onClick={() => void act(connected ? 'reconnect' : 'connect')}>{connected ? 'Reconnect camera' : 'Connect'}</Button>
-        {connected && <Typography variant="caption" color="text.secondary">
-          Reconnect briefly interrupts all viewers and may leave the current clip incomplete.
-        </Typography>}
-      </>}
+      <Box sx={buttonGrid}>
+        <Button variant="outlined" disabled={pending} onClick={() => void act('devices/refresh')}>Refresh cameras</Button>
+        <Button variant="outlined" disabled={pending || selectionLocked || !selection || !changed || !selectedExists}
+          onClick={() => void act('selection', 'PATCH', { device_identity: selection })}>Save selection</Button>
+      </Box>
+      <Button variant={connected ? 'outlined' : 'contained'} disabled={pending || !saved || changed}
+        onClick={() => void act(connected ? 'reconnect' : 'connect')}>{connected ? 'Reconnect camera' : 'Connect'}</Button>
+      {connected && <Typography variant="caption" color="text.secondary">
+        Reconnect briefly interrupts all viewers and may leave the current clip incomplete.
+      </Typography>}
+      {pending && <Typography role="status">Camera operation in progress…</Typography>}
     </Panel>
-    {pending && <Typography role="status">Camera operation in progress…</Typography>}
-  </Stack>;
+  </PageGrid>;
 }

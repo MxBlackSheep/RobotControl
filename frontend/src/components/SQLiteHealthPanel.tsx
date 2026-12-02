@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Alert, Box, Button, Card, CardContent, Stack, Typography } from '@mui/material';
+import { Alert, Box, Button } from '@mui/material';
 import { api } from '../services/api';
+import { EmptyRow, ListRow, PageGrid, Panel } from './PageLayout';
 
 interface Issue { kind: string; id: string | number; description: string; repairable: boolean }
 interface Preview { healthy: boolean; structural_error: boolean; token: string | null; message: string; issues: Issue[] }
@@ -34,30 +35,29 @@ function DatabaseHealth({ database, label }: { database: string; label: string }
       setPreview(null); // Require a fresh preview after any failed or stale request.
     } finally { setBusy(false); }
   };
-  return <Card><CardContent><Stack spacing={1.5}>
-    <Typography variant="h6">{label}</Typography>
-    <Button disabled={busy} onClick={() => void perform('preview')}>Preview {label.toLowerCase()} health</Button>
-    {error && <Alert severity="error">{error}</Alert>}
-    {backup && <Alert severity="success">Verified backup saved: {backup}</Alert>}
-    {preview && <>
-      <Alert severity={preview.healthy ? 'success' : 'warning'}>{preview.message}</Alert>
-      {preview.issues.map((issue, index) => <Stack key={`${issue.kind}-${index}`} spacing={0.5}>
-        <Typography>{issue.description} Record: {issue.id}</Typography>
-        <Typography variant="caption">{issue.repairable ? 'Included in reviewed repair' : 'Requires separate review'}</Typography>
-        {['unfinished_execution', 'unfinished_archived_execution'].includes(issue.kind) && <Button disabled={busy} onClick={() => void perform('reconcile', issue)}>Reconcile abandoned run</Button>}
-      </Stack>)}
-      <Button variant="contained" disabled={busy || !preview.token || preview.structural_error || !preview.issues.some(i => i.repairable)}
-        onClick={() => void perform('repair')}>Back up and apply reviewed repairs</Button>
-    </>}
-  </Stack></CardContent></Card>;
+  // Until a preview, the body says what Preview is for; the repair waits in the footer.
+  return <Panel span={6} title={label} inset={false}
+    actions={<Button size="small" variant="outlined" disabled={busy} onClick={() => void perform('preview')}>Preview {label.toLowerCase()} health</Button>}
+    footer={preview && <Button size="small" variant="contained" sx={{ ml: 'auto' }} disabled={busy || !preview.token || preview.structural_error || !preview.issues.some(i => i.repairable)}
+      onClick={() => void perform('repair')}>Back up and apply reviewed repairs</Button>}>
+    {error && <Alert severity="error" sx={{ m: 2 }}>{error}</Alert>}
+    {backup && <Alert severity="success" sx={{ m: 2 }}>Verified backup saved: {backup}</Alert>}
+    {preview ? <>
+      <Alert severity={preview.healthy ? 'success' : 'warning'} sx={{ m: 2 }}>{preview.message}</Alert>
+      {preview.issues.map((issue, index) => <ListRow key={`${issue.kind}-${index}`} columns="minmax(0, 1fr) auto auto">
+        <span title={`${issue.description} Record: ${issue.id}`}>{issue.description} Record: {issue.id}</span>
+        <Box component="span" sx={{ color: 'text.secondary' }}>{issue.repairable ? 'Included in reviewed repair' : 'Requires separate review'}</Box>
+        {['unfinished_execution', 'unfinished_archived_execution'].includes(issue.kind)
+          ? <Button size="small" disabled={busy} onClick={() => void perform('reconcile', issue)}>Reconcile abandoned run</Button> : <span />}
+      </ListRow>)}
+    </> : <EmptyRow>Preview repairs first. Recovery stays blocked until explicitly acknowledged.</EmptyRow>}
+  </Panel>;
 }
 
+/** Storage health: one panel per local database, side by side, content height. */
 export default function SQLiteHealthPanel() {
-  return <Stack spacing={1.5}>
-    <Typography variant="body2" color="text.secondary">Preview repairs first. Recovery stays blocked until explicitly acknowledged.</Typography>
-    <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "repeat(2, minmax(0, 1fr))" }, gap: 1.5, alignItems: "start" }}>
+  return <PageGrid>
     <DatabaseHealth database="scheduling" label="Scheduling storage" />
     <DatabaseHealth database="authentication" label="Authentication storage" />
-    </Box>
-  </Stack>;
+  </PageGrid>;
 }

@@ -64,9 +64,9 @@ it('preserves navigation shortcuts and leaves open dialogs in control', () => {
   fireEvent.keyDown(document, {key: '1', altKey: true}); expect(screen.getByLabelText('Location').textContent).toBe('/');
 });
 
-it('keeps Database restore admin-or-local and operations local-only', () => {
-  expect(allowedSections('/database', {role:'admin', session_is_local:false}).map(s=>s.id)).toEqual(['tables','procedures','restore','retrieval']);
-  expect(allowedSections('/database', {role:'viewer', session_is_local:false}).map(s=>s.id)).toEqual(['tables','procedures','retrieval']);
-  expect(allowedSections('/database', {role:'admin', session_is_local:true}).map(s=>s.id)).toEqual(['tables','procedures','restore','operations','retrieval','packages','settings']);
+it('keeps Database backups admin-or-local and packages local-only', () => {
+  expect(allowedSections('/database', {role:'admin', session_is_local:false}).map(s=>s.id)).toEqual(['tables','procedures','tools','restore']);
+  expect(allowedSections('/database', {role:'viewer', session_is_local:false}).map(s=>s.id)).toEqual(['tables','procedures','tools']);
+  expect(allowedSections('/database', {role:'admin', session_is_local:true}).map(s=>s.id)).toEqual(['tables','procedures','tools','restore','packages']);
   expect(allowedSections('/logfile', {role:'user', session_is_local:false}).map(s=>s.id)).toEqual(['python','hamilton']);
 });

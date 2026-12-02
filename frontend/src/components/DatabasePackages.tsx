@@ -1,9 +1,12 @@
+import DetailClose from './DetailClose';
 import Details from './Details';
 import InspectionWorkspace from './InspectionWorkspace';
-import { Panel, EmptyPanel, DetailTitle, ListRow } from './PageLayout';
+import { Panel, PanelLabel, EmptyRow, DetailTitle, ListRow } from './PageLayout';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, TextField, Stack, Typography, ListItemButton, Menu, MenuItem } from '@mui/material';
+import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, LinearProgress, Link as MuiLink, TextField, Stack, Typography, ListItemButton, Menu, MenuItem } from '@mui/material';
+import ExpandMore from '@mui/icons-material/ExpandMore';
+import { fontMono } from '../theme';
 import { api } from '../services/api';
 import { saveBlob, toolsBase } from './ReportInputs';
 import ToolAuthoring from './ToolAuthoring';
@@ -24,7 +27,9 @@ const hasPython = (pkg: Package) => pkg.tools.some(tool => tool.kind !== 'experi
 const reviewScope = (pkg: Package) => hasPython(pkg)
   ? 'Package structure and declared libraries checked. Python code has not been run.'
   : 'Package structure checked. No Python code.';
-const recoveryNote = 'Keep the previous ZIP before updating. Reinstalling it does not undo database changes.';
+// Where the guideline for packages kept outside RobotControl's repository will live is still open; the authoring README for now.
+const packageGuideline = 'https://github.com/MxBlackSheep/RobotControl/blob/main/database_packages/README.md';
+const recoveryNote ='Keep the previous ZIP before updating. Reinstalling it does not undo database changes.';
 const older = (a: string, b: string) => {
   const left = a.split('.').map(Number), right = b.split('.').map(Number);
   for (let i = 0; i < 3; i++) if (left[i] !== right[i]) return left[i] < right[i];
@@ -102,9 +107,10 @@ export default function DatabasePackages({ active }: { active: boolean }) {
   const finished = (notice?:string) => {setToolEditor(undefined);setError('');if(notice)setNotice(notice);void load().catch(e=>setError(message(e)));};
   if (toolEditor !== undefined) return <ToolAuthoring draftId={toolEditor || undefined} onClose={finished} />;
   return <Stack spacing={2}>
-    <Stack direction="row" gap={1} flexWrap="wrap">
+    <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center">
       <Button variant="contained" disabled={busy} onClick={() => input.current?.click()}>Import package ZIP</Button>
       <Button disabled={busy} onClick={() => setToolEditor('')}>Add tool</Button>
+      <MuiLink href={packageGuideline} target="_blank" rel="noopener" underline="hover" sx={{ ml: 'auto', fontSize: 14 }}>Package development guideline</MuiLink>
     </Stack>
     <input ref={input} hidden type="file" accept=".zip" onChange={event => {
       const selected = event.target.files?.[0]; event.target.value = ''; if (selected) void inspect(selected);
@@ -113,8 +119,8 @@ export default function DatabasePackages({ active }: { active: boolean }) {
     {notice && <Alert severity="success">{notice}</Alert>}
     {busy && <LinearProgress />}
     <InspectionWorkspace label="Manage packages" variant="table" selectorLabel="Packages" detailOpen={detailOpen && !!pkg} onBack={() => setDetailOpen(false)}
-      selector={<Panel title="Packages" fill inset={false} sx={{ height: '100%' }} bodySx={{ overflow: 'auto' }}>
-        {!packages.length && !busy && <Typography sx={{ p: 2 }}>No packages installed.</Typography>}
+      selector={<Panel title="Packages" inset={false} bounded>
+        {!packages.length && !busy && <EmptyRow>No packages installed.</EmptyRow>}
         {([['report', 'Reports'], ['operation', 'Operations'], ['preparation', 'Preparation steps'], ['experiment', 'Experiment types']] as const).map(([kind, label]) => {
           const group = packages.filter(pkg => pkg.tools[0]?.kind === kind);
           return <Box component="details" open key={kind} sx={{ borderBottom: 1, borderColor: 'divider' }}>
@@ -127,48 +133,58 @@ export default function DatabasePackages({ active }: { active: boolean }) {
           </Box>;
         })}
       </Panel>}>
-      {pkg ? <Panel title="Details" fill sx={{ height: '100%' }} bodySx={{ overflow: 'auto' }}>
+      {pkg && <Panel title="Details" bounded
+        actions={<>
+          <DetailClose onClose={() => setDetailOpen(false)} />
+          <Button id="package-more" variant="outlined" size="small" endIcon={<ExpandMore />} aria-haspopup="menu" aria-controls={menuAnchor ? 'package-actions' : undefined}
+            aria-expanded={!!menuAnchor} onClick={event => setMenuAnchor(event.currentTarget)}>More</Button>
+        </>}>
         <Stack spacing={2} alignItems="flex-start">
           <DetailTitle>{pkg.name}</DetailTitle>
           <StatusChip {...packageState[pkg.state]} />
           {pkg.reason && <Alert severity="warning">{pkg.reason}</Alert>}
           {pkg.state === 'ready' && <Typography variant="body2" color="text.secondary">{pkg.running > 0 ? 'In use. Update, Connections and Remove wait until it finishes.' : 'Available to use.'}</Typography>}
-          <Button id="package-more" aria-haspopup="menu" aria-controls={menuAnchor ? 'package-actions' : undefined}
-            aria-expanded={!!menuAnchor} onClick={event => setMenuAnchor(event.currentTarget)}>More</Button>
-          <Menu id="package-actions" anchorEl={menuAnchor} open={!!menuAnchor} onClose={() => setMenuAnchor(null)} MenuListProps={{ 'aria-labelledby': 'package-more' }}>
-            <MenuItem disabled={busy || pkg.running > 0} onClick={() => { setMenuAnchor(null); input.current?.click(); }}>Update package</MenuItem>
-            {pkg.tools.some(tool => tool.kind === 'experiment') && <MenuItem component={Link} to="/database?section=settings" onClick={() => setMenuAnchor(null)}>Experiments connection</MenuItem>}
+          {/* One menu: what opens something about the package, what moves its file, and Remove, each apart. */}
+          <Menu id="package-actions" anchorEl={menuAnchor} open={!!menuAnchor} onClose={() => setMenuAnchor(null)}
+            anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+            MenuListProps={{ 'aria-labelledby': 'package-more', dense: true, sx: { minWidth: 220 } }}>
             {pkg.tools.filter(tool => ['report', 'operation'].includes(tool.kind)).map(tool => <MenuItem key={tool.id} disabled={busy} onClick={async () => { setMenuAnchor(null);
               setBusy(true); setError('');
               try { const r = await api.post(`${toolsBase}/authoring/${tool.kind}/${tool.id}/edit`, {}); setToolEditor(r.data.id); }
               catch(e) { setError(message(e)); } finally { setBusy(false); }
             }}>{pkg.tools.length === 1 ? `Edit ${tool.kind}` : `Edit ${tool.name}`}</MenuItem>)}
-            <MenuItem disabled={busy} onClick={async () => { setMenuAnchor(null); try { const r = await api.get(`${toolsBase}/packages/${pkg.id}/export`, { responseType: 'blob' }); saveBlob(r.data, /filename="([^"]+)"/.exec(r.headers['content-disposition'] || '')?.[1] || `${pkg.id}-${pkg.version}.zip`); } catch (e) { setError(message(e)); } }}>Download package</MenuItem>
             {hasPython(pkg) && <MenuItem disabled={busy || pkg.running > 0} onClick={async () => { setMenuAnchor(null);
               try {
                 const [mapping, profiles] = await Promise.all([api.get(`${toolsBase}/packages/${pkg.id}/sources`), api.get(`${toolsBase}/sources`)]);
                 setSources(profiles.data); setBinding({ id: pkg.id, name: pkg.name, ...mapping.data });
               } catch (e) { setError(message(e)); }
             }}>Connections</MenuItem>}
+            {pkg.tools.some(tool => tool.kind === 'experiment') && <MenuItem component={Link} to="/settings" onClick={() => setMenuAnchor(null)}>Experiments connection</MenuItem>}
             <MenuItem disabled={busy} aria-label={`History for ${pkg.name}`} onClick={async()=>{ setMenuAnchor(null);
               setBusy(true);setError('');try{const r=await api.get(`${toolsBase}/packages/${pkg.id}/history`);setHistory({name:pkg.name,tools:pkg.tools,changes:r.data});}
               catch(e){setError(message(e));}finally{setBusy(false);}
             }}>History</MenuItem>
+            <Divider />
+            <MenuItem disabled={busy || pkg.running > 0} onClick={() => { setMenuAnchor(null); input.current?.click(); }}>Update package</MenuItem>
+            <MenuItem disabled={busy} onClick={async () => { setMenuAnchor(null); try { const r = await api.get(`${toolsBase}/packages/${pkg.id}/export`, { responseType: 'blob' }); saveBlob(r.data, /filename="([^"]+)"/.exec(r.headers['content-disposition'] || '')?.[1] || `${pkg.id}-${pkg.version}.zip`); } catch (e) { setError(message(e)); } }}>Download package</MenuItem>
+            <Divider />
             <MenuItem sx={{ color: 'error.main' }} disabled={busy || pkg.running > 0} aria-label={`Remove ${pkg.name}`} onClick={() => { setMenuAnchor(null); setError(''); setRemove(pkg); }}>Remove</MenuItem>
           </Menu>
           <Details key={pkg.id}>
-            <Stack spacing={1}>
-              <Typography>Version {pkg.version}</Typography>
-              <Typography variant="body2">{toolSummary(pkg.tools)}</Typography>
-              <Typography variant="body2">{reviewScope(pkg)}</Typography>
-              <Typography variant="body2">{recoveryNote}</Typography>
-              <Typography variant="caption" sx={{ overflowWrap: 'anywhere' }}>{pkg.id}<br />
-                {hasPython(pkg) && <>Libraries: {pkg.libraries.join(', ') || 'Standard library'}<br /></>}
-                SHA-256: {pkg.sha256}</Typography>
+            <Stack spacing={1.5} sx={{ mt: 1 }}>
+              <Box component="dl" sx={{ m: 0, display: 'grid', gridTemplateColumns: 'max-content minmax(0, 1fr)', columnGap: 2, rowGap: 0.75, alignItems: 'baseline', '& dd': { m: 0, fontSize: 14, overflowWrap: 'anywhere' } }}>
+                <PanelLabel component="dt">Version</PanelLabel><dd>{pkg.version}</dd>
+                <PanelLabel component="dt">Tools</PanelLabel><dd>{toolSummary(pkg.tools)}</dd>
+                {hasPython(pkg) && <><PanelLabel component="dt">Libraries</PanelLabel><dd>{pkg.libraries.join(', ') || 'Standard library'}</dd></>}
+                <PanelLabel component="dt">ID</PanelLabel><Box component="dd" sx={{ fontFamily: fontMono }}>{pkg.id}</Box>
+                <PanelLabel component="dt">SHA-256</PanelLabel><Box component="dd" sx={{ fontFamily: fontMono, fontSize: '12px !important' }}>{pkg.sha256}</Box>
+              </Box>
+              <Typography variant="body2" color="text.secondary">{reviewScope(pkg)}</Typography>
+              <Typography variant="body2" color="text.secondary">{recoveryNote}</Typography>
             </Stack>
           </Details>
         </Stack>
-      </Panel> : <EmptyPanel>Select a package.</EmptyPanel>}
+      </Panel>}
     </InspectionWorkspace>
     {!!drafts.length && <Box component="details"><Typography component="summary" sx={{ cursor: 'pointer' }}>Saved drafts ({drafts.length})</Typography>
       {drafts.map(d => <Stack key={d.id} direction="row" alignItems="center" gap={1}><Box sx={{ flex: 1, minWidth: 0 }}><Typography>{d.name}</Typography>

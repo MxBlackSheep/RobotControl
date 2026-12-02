@@ -14,21 +14,22 @@ import {
   DialogContent,
   DialogTitle,
   FormControlLabel,
+  IconButton,
   LinearProgress,
-  Menu,
-  MenuItem,
-  Paper,
   Stack,
   Switch,
   TextField,
+  Tooltip,
   Typography,
 } from "@mui/material";
+import { CloseFullscreen, OpenInFull, Search } from "@mui/icons-material";
 import {
   logFileApi,
   LogReaderSection,
   LogReaderStatus,
 } from "../services/logFileApi";
-import { fontMono } from "../theme";
+import { fontMono, layout } from "../theme";
+import { Panel, PanelHeader } from "./PageLayout";
 import { requestErrorMessage } from "../services/requestError";
 
 export type LogSelection = {
@@ -71,8 +72,7 @@ export default function LogReader({
     [expanded, setExpanded] = useState(false),
     [details, setDetails] = useState(false),
     [copied, setCopied] = useState("");
-  const [menu, setMenu] = useState<HTMLElement | null>(null),
-    [jump, setJump] = useState(false);
+  const [jump, setJump] = useState(false);
   const readerId = useRef(""),
     requestVersion = useRef(0),
     initialCursor = useRef("last"),
@@ -368,44 +368,27 @@ export default function LogReader({
       });
     }
   }, []);
+  // The file's name takes the band (the expanded dialog's too); on the right Follow latest, Find
+  // and Expand, then the More menu.
+  const name = <Typography component="h2" title={selected.name} noWrap sx={{ minWidth: 0, fontWeight: 500, fontFamily: fontMono, fontSize: 13 }}>{selected.name}</Typography>;
+  const menuActions = [
+    { label: wrap ? "Turn wrapping off" : "Wrap lines", onClick: () => setWrap(v => !v) },
+    { label: "Details", onClick: () => setDetails(true) },
+    { label: "Refresh", onClick: reopen, disabled: loading },
+  ];
+  const bandActions = <>
+    {canFollow && <FormControlLabel label="Follow latest" sx={{ mr: 0, "& .MuiFormControlLabel-label": { fontSize: 13, whiteSpace: "nowrap" } }}
+      control={<Switch size="small" checked={follow} onChange={(_, value) => setMode(value ? "following" : "reading")} />} />}
+    <Tooltip title="Find"><IconButton size="small" aria-label="Find in log" aria-expanded={findOpen} onClick={() => setFindOpen(value => !value)}><Search fontSize="small" /></IconButton></Tooltip>
+    <Tooltip title={expanded ? "Close expanded view" : "Expand"}>
+      <IconButton size="small" ref={expanded ? undefined : expandButton} aria-label={expanded ? "Close expanded log" : "Expand log"} onClick={() => setExpanded((v) => !v)}>
+        {expanded ? <CloseFullscreen fontSize="small" /> : <OpenInFull fontSize="small" />}
+      </IconButton>
+    </Tooltip>
+  </>;
   const body = (
     <>
-      <Stack gap={0.5} sx={{ px: 1, py: 0.5, flexShrink: 0 }}>
-        <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
-        <Typography variant="subtitle1" title={selected.name} sx={{ flex: "1 1 140px", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 500, fontFamily: fontMono, fontSize: 14 }}>
-          {selected.name}
-        </Typography>
-        <Stack direction="row" gap={0.5} flexWrap="wrap" alignItems="center">
-          <Button aria-expanded={findOpen} onClick={() => setFindOpen(value => !value)}>Find</Button>
-          <Button onClick={reopen} disabled={loading}>
-            Refresh
-          </Button>
-          <Button
-            ref={expanded ? undefined : expandButton}
-            onClick={() => setExpanded((v) => !v)}
-          >
-            {expanded ? "Close expanded reader" : "Expand"}
-          </Button>
-          <Button
-            aria-haspopup="menu"
-            onClick={(e) => setMenu(e.currentTarget)}
-          >
-            More
-          </Button>
-          {canFollow && (
-            <FormControlLabel
-              label="Follow latest"
-              control={
-                <Switch
-                  size="small"
-                  checked={follow}
-                  onChange={(_, value) => setMode(value ? "following" : "reading")}
-                />
-              }
-            />
-          )}
-        </Stack>
-        </Stack>
+      <Stack gap={0.5} sx={{ px: 1, py: findOpen ? 0.5 : 0, flexShrink: 0 }}>
         {findOpen && <Stack direction="row" gap={0.5} flexWrap="wrap" alignItems="center">
           <TextField
             autoFocus
@@ -581,20 +564,14 @@ export default function LogReader({
   );
   return (
     <>
+      {/* The reader takes the workspace's bounded height and its text pane scrolls; Panel has no
+          non-deprecated option for that, so the body row is set here. */}
       {!expanded && (
-        <Paper
-          variant="outlined"
-          sx={{
-            display: "flex",
-            flexDirection: "column",
-            flex: 1,
-            minHeight: 0,
-            overflow: "auto",
-            borderRadius: 2,
-          }}
-        >
+        <Panel title={name} label="Log reader" menuActions={menuActions} actions={bandActions} inset={false}
+          sx={{ flex: 1, gridTemplateRows: `${layout.header}px auto minmax(0, 1fr)` }}
+          bodySx={{ display: "flex", flexDirection: "column" }}>
           {body}
-        </Paper>
+        </Panel>
       )}
       <Dialog
         fullScreen
@@ -610,26 +587,11 @@ export default function LogReader({
         }}
         TransitionProps={{ onExited: () => expandButton.current?.focus() }}
       >
-        {expanded && body}
+        {expanded && <>
+          <PanelHeader title={name} menuActions={menuActions} actions={bandActions} />
+          {body}
+        </>}
       </Dialog>
-      <Menu anchorEl={menu} open={!!menu} onClose={() => setMenu(null)}>
-        <MenuItem
-          onClick={() => {
-            setWrap((v) => !v);
-            setMenu(null);
-          }}
-        >
-          {wrap ? "Turn wrapping off" : "Wrap lines"}
-        </MenuItem>
-        <MenuItem
-          onClick={() => {
-            setDetails(true);
-            setMenu(null);
-          }}
-        >
-          Details
-        </MenuItem>
-      </Menu>
       <Dialog
         open={details}
         onClose={() => setDetails(false)}

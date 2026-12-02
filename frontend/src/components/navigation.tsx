@@ -19,8 +19,8 @@ export const schedulingSections = [
 export type Section = {id: string; label: string; index: number; local?: boolean; admin?: boolean; adminOrLocal?: boolean; source?: string};
 export const sectionRegistry: Record<string, Section[]> = {
   '/scheduling': schedulingSections,
-  '/database': [{id: 'tables', label: 'Tables', index: 0}, {id: 'procedures', label: 'Stored procedures', index: 1}, {id: 'restore', label: 'Restore', index: 2, adminOrLocal: true}, {id: 'operations', label: 'Operations', index: 3, local: true, admin: true}, {id: 'retrieval', label: 'Data retrieval', index: 4}, {id: 'packages', label: 'Manage packages', index: 5, local: true, admin: true}, {id: 'settings', label: 'Database settings', index: 6, local: true, admin: true}],
-  '/camera': [{id: 'live', label: 'Live view', index: 0}, {id: 'archive', label: 'Video archive', index: 1}],
+  '/database': [{id: 'tables', label: 'Tables', index: 0}, {id: 'procedures', label: 'Stored procedures', index: 1}, {id: 'tools', label: 'Tools', index: 3}, {id: 'restore', label: 'Backups', index: 2, adminOrLocal: true}, {id: 'packages', label: 'Packages', index: 5, local: true, admin: true}],
+  '/camera': [{id: 'live', label: 'Live view', index: 0}, {id: 'archive', label: 'Video archive', index: 1}, {id: 'setup', label: 'Camera setup', index: 2, admin: true}],
   '/labware': [{id: 'tips', label: 'Tip tracking', index: 0}, {id: 'cytomat', label: 'Cytomat', index: 1}],
   '/logfile': [{id: 'python', label: 'Python logs', index: 0, source: 'python_log'}, {id: 'hamilton', label: 'Hamilton traces', index: 1, source: 'hamilton_logfiles'}, {id: 'robotcontrol', label: 'RobotControl logs', index: 2, adminOrLocal: true, source: 'robotcontrol_logs'}],
   '/admin': [{id: 'users', label: 'User accounts', index: 0}, {id: 'password-resets', label: 'Password reset requests', index: 1}, {id: 'storage', label: 'Storage health', index: 2, local: true}],
@@ -73,7 +73,7 @@ export const phoneBack = (path: string) => {
 export const moreItems: PhoneLink[] = [
   { label: 'Tip racks', to: '/labware' }, { label: 'Cytomat', to: '/labware?section=cytomat' },
   { label: 'Run logs', to: '/logfile?section=hamilton' }, { label: 'Database tables', to: '/database' },
-  { label: 'Reports', to: '/database?section=retrieval' }, { label: 'System status', to: '/system-status' }, { label: 'Account', to: '/account' },
+  { label: 'Reports', to: '/database?section=tools' }, { label: 'System status', to: '/system-status' }, { label: 'Account', to: '/account' },
 ];
 export const visibleMoreItems = (user: NavigationUser) => moreItems.filter(permitted(user));
 /** The More entry for a page and section, so the page is titled with the name that was tapped. */
