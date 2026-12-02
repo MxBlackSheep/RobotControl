@@ -72,6 +72,23 @@ export interface ScheduledExperiment {
   last_run?: string | null; // ISO format
   /** Set when the stored record fails its check: it never runs until it is edited or deleted. */
   review_reason?: string | null;
+  /** The newest earlier-start request from a completed PyHSL run for this booking, and what the scheduler did. */
+  earlier_start?: EarlierStart | null;
+}
+
+export interface EarlierStart {
+  source_run_id: string;
+  /** The display name of the protocol that asked, or its id when the run carries no name. */
+  source_protocol_name: string | null;
+  protocol_id: string | null;
+  mode: ScheduleMode | null;
+  start_time: string | null;
+  note: string | null;
+  outcome: 'moved' | 'not_moved' | 'none' | 'unreadable';
+  reason: string;
+  old_start: string | null;
+  new_start: string | null;
+  recorded_at: string;
 }
 
 export interface TimeoutConfig {

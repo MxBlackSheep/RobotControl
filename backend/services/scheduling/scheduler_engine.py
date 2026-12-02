@@ -21,7 +21,7 @@ from backend.utils.logging_setup import run_log_context
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional, Set
 from dataclasses import dataclass
 from queue import Queue, Empty
@@ -33,9 +33,11 @@ from backend.models import (
     NotificationContact,
     NotificationLogEntry,
 )
+from backend.services.pyhsl_client import PyHslError
+from backend.services.scheduling.earlier_start import earlier_start_record
 from backend.services.scheduling.database_manager import get_scheduling_database_manager
 from backend.services.scheduling.process_monitor import get_hamilton_process_monitor
-from backend.services.scheduling.pyhsl_runner import UNAVAILABLE_REASON, venus_dispatch_reason
+from backend.services.scheduling.pyhsl_runner import UNAVAILABLE_REASON, validate_protocol, venus_dispatch_reason
 from backend.services.scheduling.venus_start_lock import VenusStartLock
 from backend.services.notifications import get_notification_service
 from backend.services.scheduling.run_log_monitor import NOT_REPORTED_COMPLETE, RunLogMonitor
@@ -350,6 +352,113 @@ class SchedulerEngine:
             logger.error(f"Error updating schedule: {e}")
             return False
     
+    def record_earlier_start(self, run):
+        """Consume a completed protocol result independently of run finalization."""
+        if run.get('status') != 'completed' or not run.get('run_id'):
+            return
+        try:
+            result = run.get('protocol_result')
+            if isinstance(result, dict) and 'earlier_start' in result:
+                self._apply_earlier_start(*earlier_start_record(run, result['earlier_start']))
+        except Exception:
+            # Do not let storage or upstream errors change the source run's status or alerts.
+            logger.warning('Could not record earlier_start for run %s', run['run_id'])
+
+    def _apply_earlier_start(self, row, parameters):
+        store = self.db_manager.sqlite_db
+        if store.get_earlier_start(row['source_run_id']):
+            return
+        matches = store.earlier_start_matches(row, parameters)
+        initial = matches[0] if len(matches) == 1 else None
+        initial_schedule_id = initial.schedule_id if initial is not None else None
+        candidate = None
+        if row['reason'] is None:
+            if initial is None:
+                row['reason'] = 'multiple_matches' if matches else 'no_match'
+            elif isinstance(initial, ScheduleReview):
+                row['reason'] = 'invalid_schedule'
+            else:
+                candidate = initial
+                proposed = datetime.fromisoformat(row['start_time'])
+                start_time = self._ensure_naive_datetime(proposed)
+                with self._schedules_lock, self._jobs_lock:
+                    row['reason'] = self._earlier_start_blocked(candidate, proposed, start_time)
+                if row['reason'] is None:
+                    try:
+                        result = validate_protocol(candidate.protocol_id, candidate.parameters, candidate.mode)
+                        if result['protocol']['revision'] != candidate.protocol_revision:
+                            row['reason'] = 'protocol_changed'
+                    except PyHslError:
+                        row['reason'] = 'validation_failed'
+
+        with self._schedules_lock, self._jobs_lock:
+            with store.earlier_start_transaction(row['source_run_id']) as conn:
+                if conn is None:
+                    return
+                matches = store.earlier_start_matches(row, parameters, conn)
+                current = matches[0] if len(matches) == 1 else None
+                current_schedule_id = current.schedule_id if current is not None else None
+                row['schedule_id'] = initial_schedule_id
+                if current_schedule_id != initial_schedule_id:
+                    row.update(reason='match_changed', schedule_id=None)
+                elif candidate is not None:
+                    if isinstance(current, ScheduleReview) or current.start_time != candidate.start_time:
+                        row['reason'] = 'schedule_changed'
+                    else:
+                        row['reason'] = self._earlier_start_move_reason(
+                            conn, candidate, current, proposed, start_time, row['reason'])
+                        if row['reason'] == 'earlier_start':
+                            # Sample the clock again at the write boundary, after taking the SQLite write lock.
+                            updated_at = datetime.now()
+                            reason = self._earlier_start_time_reason(current, proposed, start_time, updated_at)
+                            if reason:
+                                row['reason'] = reason
+                            else:
+                                conn.execute('UPDATE ScheduledExperiments SET start_time=?, updated_at=? WHERE schedule_id=?',
+                                             (start_time.isoformat(), updated_at.isoformat(), current.schedule_id))
+                                row.update(outcome='moved', old_start=current.start_time.astimezone().isoformat(),
+                                           new_start=row['start_time'])
+                                current.start_time = start_time
+                                current.updated_at = updated_at
+                row['recorded_at'] = datetime.now().astimezone(timezone.utc).isoformat()
+                store.insert_earlier_start(conn, row)
+            if row['outcome'] == 'moved':
+                self._active_schedules[current.schedule_id] = current
+        logger.info('Earlier start %s run=%s schedule=%s', row['outcome'], row['source_run_id'], row.get('schedule_id'))
+
+    def _earlier_start_move_reason(self, conn, candidate, current, proposed, start_time, early_reason):
+        store = self.db_manager.sqlite_db
+        try:
+            store.check_schedule_update(conn, current, candidate.updated_at.isoformat())
+        except SafetyConflict:
+            return 'schedule_changed'
+        return early_reason or self._earlier_start_blocked(current, proposed, start_time, conn) or 'earlier_start'
+
+    def _earlier_start_blocked(self, current, proposed, start_time, conn=None):
+        if self._database_restore_active:
+            return 'scheduler_hold'
+        if current.schedule_id in self._running_jobs or current.schedule_id in self._queued_backlog:
+            return 'already_picked'
+        blocked = self.db_manager.sqlite_db.earlier_start_booking_blocked(current.schedule_id, conn)
+        if blocked:
+            return blocked
+        return self._earlier_start_time_reason(current, proposed, start_time, datetime.now())
+
+    @staticmethod
+    def _earlier_start_time_reason(current, proposed, start_time, now):
+        if not current.start_time or current.start_time <= now:
+            return 'booking_due'
+        # Stored wall times do not retain the fold of a repeated hour.
+        first = start_time.replace(fold=0).astimezone()
+        second = start_time.replace(fold=1).astimezone()
+        if first != proposed or first.utcoffset() != second.utcoffset():
+            return 'ambiguous_start'
+        if start_time <= now or proposed <= now.astimezone():
+            return 'proposal_past'
+        if start_time >= current.start_time or proposed >= current.start_time.astimezone():
+            return 'already_early_enough'
+        return None
+
     def get_active_schedules(self) -> List[ScheduledExperiment]:
         """
         Get all active scheduled experiments
@@ -1197,9 +1306,8 @@ class SchedulerEngine:
     def _load_schedules_from_database(self):
         """Load active schedules from database on startup"""
         try:
-            schedules = self.db_manager.get_active_schedules()
-            
             with self._schedules_lock:
+                schedules = self.db_manager.get_active_schedules()
                 for schedule in schedules:
                     # Ensure all datetime fields are timezone-naive
                     if schedule.start_time:

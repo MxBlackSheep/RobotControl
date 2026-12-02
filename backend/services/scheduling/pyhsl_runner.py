@@ -274,6 +274,8 @@ class PyHslRunner:
             if terminal is not None:
                 unknown = terminal['status'] in {'outcome_unknown', 'reconciliation_required'}
                 if review is not None or time.monotonic() - terminal_since >= self.review_seconds:
+                    if terminal.get('run_id') == run_id:
+                        self.engine.record_earlier_start(terminal)
                     if unknown or review is None:
                         self._finish(schedule, execution, 'failed',
                             'PyHSL run outcome or Run review is unknown; check Run Control', 'aborted', hold=True)
