@@ -71,7 +71,6 @@ fixtures. No installed PyHSL, Hamilton, SQL Server or instrument is accessed.
 from contextlib import contextmanager, ExitStack
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import asyncio
 import io
 import json
 import logging
@@ -1026,10 +1025,10 @@ def catalog_and_experiments():
             ('C:/data/sessions/' + 'c' * 32 + '/host/ManagedHost.hsl', dict(runner='pyhsl')),
             ('C:/methods/normal.hsl', dict(runner='venus')),
             ('C:/data/sessions/invalid/host/ManagedHost.hsl', dict(runner='venus'))):
-            db = SimpleNamespace(execute_query=lambda _: {'rows': [{'MethodName': path}]})
+            db = SimpleNamespace(execute_query=lambda query, params=None: {'rows': [{'MethodName': path}]})
             with patch.object(f.client, 'get', side_effect=AssertionError('Identity must use cached runs')), \
                     patch.object(experiments, 'get_database_service', return_value=db):
-                latest = json.loads(asyncio.run(experiments.get_latest_experiment({})).body)['data']
+                latest = json.loads(experiments.get_latest_experiment({}).body)['data']
                 assert {k: latest[k] for k in ('runner', 'protocol') if k in latest} == expected
 
 

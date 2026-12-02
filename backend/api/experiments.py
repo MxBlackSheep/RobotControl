@@ -111,6 +111,8 @@ def get_latest_experiment(current_user=Depends(get_current_user)):
         "end_time": row.get("EndTime"),
         "run_state": row.get("RunState"),
     }
+    if data.get("protocol") is None:
+        data.pop("protocol", None)
     metadata.add_metadata("method_name", data["method_name"])
     metadata.add_metadata("run_state", data["run_state"])
     return ResponseFormatter.success(data=data, metadata=metadata, message="Latest experiment retrieved successfully")
