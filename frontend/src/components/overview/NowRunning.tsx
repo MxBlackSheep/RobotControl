@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { Box, Button, LinearProgress, Skeleton, Stack, Typography } from '@mui/material';
 import { Link } from 'react-router-dom';
 import StatusChip from '../StatusChip';
-import { DetailTitle, Panel } from '../PageLayout';
+import { DetailTitle, Panel, type Span } from '../PageLayout';
 import { fontMono } from '../../theme';
 import { clockTime } from '../../utils/displayTime';
 import type { RobotStatus } from '../../hooks/useRobotStatus';
@@ -64,7 +64,7 @@ function LogActivity({ job, heldFor }: { job: RunningJobDetail; heldFor: number 
 }
 
 /** The scheduler's current run, with elapsed time against the user's estimate. */
-export default function NowRunning({ status, error, span }: { status: RobotStatus | null; error: string | null; span?: number }) {
+export default function NowRunning({ status, error, span }: { status: RobotStatus | null; error: string | null; span?: Span }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 15000); return () => clearInterval(timer); }, []);
   const job = status?.running[0];

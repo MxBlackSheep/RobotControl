@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Box, Button, Link as MuiLink, Typography } from '@mui/material';
 import { Link } from 'react-router-dom';
 import StatusChip from '../StatusChip';
-import { headerLink, ListRow, Panel, ReadProblem, StatusDot } from '../PageLayout';
+import { headerLink, ListRow, Panel, ReadProblem, StatusDot, type Span } from '../PageLayout';
 import { cameraAttentionStates, cameraStateLabels } from '../CameraControls';
 import { api } from '../../services/api';
 import { schedulingService, schedulingAPI } from '../../services/schedulingApi';
@@ -41,7 +41,7 @@ function EmptyRow({ children }: { children: React.ReactNode }) {
 }
 
 /** Shown only while the scheduler is holding runs for an operator. */
-export function NeedsAttention({ status, span }: { status: RobotStatus | null; span?: number }) {
+export function NeedsAttention({ status, span }: { status: RobotStatus | null; span?: Span }) {
   const attention = robotAttention(status);
   // Recovery is refused remotely (the tunnel), so a remote session gets the evidence instead.
   const local = isLocalUser(useAuth().user);
@@ -69,7 +69,7 @@ export function NeedsAttention({ status, span }: { status: RobotStatus | null; s
 }
 
 /** `rows`: phones show fewer so two panels fit one card; the full lists are a link away. */
-export function UpNext({ canOpenScheduling, span, rows = LIST_ROWS }: { canOpenScheduling: boolean; span?: number; rows?: number }) {
+export function UpNext({ canOpenScheduling, span, rows = LIST_ROWS }: { canOpenScheduling: boolean; span?: Span; rows?: number }) {
   const [schedules, setSchedules] = useState<ScheduledExperiment[] | null>(null);
   const polling = useSerialPolling<ScheduledExperiment[]>({
     interval: PANEL_REFRESH_MS,
@@ -157,7 +157,7 @@ export function InstrumentHealth({ status, pyhsl }: { status: RobotStatus | null
 
 type Run = { id: string; name: string; started?: string | null; minutes: number | null; status: string; runner: ScheduleRunner; pyhslRun: string | null };
 
-export function RecentRuns({ canOpenScheduling, span, rows = LIST_ROWS }: { canOpenScheduling: boolean; span?: number; rows?: number }) {
+export function RecentRuns({ canOpenScheduling, span, rows = LIST_ROWS }: { canOpenScheduling: boolean; span?: Span; rows?: number }) {
   const [runs, setRuns] = useState<Run[] | null>(null);
   const polling = useSerialPolling<Run[]>({
     interval: PANEL_REFRESH_MS,

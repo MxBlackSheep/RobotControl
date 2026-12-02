@@ -269,7 +269,7 @@ const SchedulingPage: React.FC = () => {
   // Schedules and Archived share the list and the detail; each shows the selection only when it lists it.
   const scheduleWorkspace = (title: string, schedules: ScheduledExperiment[], onRefresh: () => void, loading: boolean, error: string | null, statusFilter: boolean) => {
     const selected = schedules.find(schedule => schedule.schedule_id === state.selectedSchedule?.schedule_id) ?? null;
-    return <InspectionWorkspace label={`${title} workspace`} selectorLabel={title} layout="table" detailOpen={detailOpen && Boolean(selected)}
+    return <InspectionWorkspace label={`${title} workspace`} selectorLabel={title} variant="table" detailOpen={detailOpen && Boolean(selected)}
       onBack={() => setDetailOpen(false)} selector={<ScheduleCollection title={title} statusFilter={statusFilter} schedules={schedules}
         selected={selected} onSelect={schedule => { actions.selectSchedule(schedule); setDetailOpen(true); }}
         onRefresh={onRefresh} loading={loading} error={error} />}>

@@ -3,7 +3,7 @@ import { Alert, Box, Button, LinearProgress, Typography, useMediaQuery, type The
 import StatusChip from '../components/StatusChip';
 import { fontMono, layout } from '../theme';
 import { dayTime } from '../utils/displayTime';
-import { ListRow, PageContent, PageGrid, PageHeader, Panel } from '../components/PageLayout';
+import { ListRow, PageContent, PageGrid, PageHeader, Panel, type Span } from '../components/PageLayout';
 import type { StatusTone } from '../theme';
 import useMonitoring, { type DatabaseConnection } from '../hooks/useMonitoring';
 
@@ -83,7 +83,7 @@ export default function MonitoringPage() {
   </PageContent>;
 }
 
-function ServiceCard({ title, span, state, rows, children }: { title: string; span: number; state: [string, StatusTone] | null; rows: [string, string][]; children?: React.ReactNode }) {
+function ServiceCard({ title, span, state, rows, children }: { title: string; span: Span; state: [string, StatusTone] | null; rows: [string, string][]; children?: React.ReactNode }) {
   return <Panel title={title} span={span} inset={false} actions={state && <StatusChip tone={state[1]} label={state[0]} />}>
     <Box component="dl" sx={{ m: 0 }}>
       {/* Identifiers can be long (server names); these rows grow rather than clip. */}

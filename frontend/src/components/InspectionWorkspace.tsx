@@ -4,7 +4,7 @@ import ChevronLeft from '@mui/icons-material/ChevronLeft';
 import ChevronRight from '@mui/icons-material/ChevronRight';
 import type { SystemStyleObject } from "@mui/system";
 import type { Theme } from "@mui/material/styles";
-import { heightBelow, observeScrollArea } from "./appShell";
+import { useBoundedHeight, useNarrowWorkspace } from "./appShell";
 import { layout } from "../theme";
 
 /** Phones: under 600 px (MUI's xs). */
@@ -52,11 +52,16 @@ interface InspectionWorkspaceProps {
   label: string;
   selector?: ReactNode;
   selectorLabel?: string;
+  /** A row is chosen. A "table" page shows no detail until then; a narrow workspace shows one side at a time. */
   detailOpen?: boolean;
   onBack?: () => void;
   onDetailVisibilityChange?: (visible: boolean) => void;
-  /** "table": the selector is a wide table and the detail a fixed side panel (Scheduling). */
-  layout?: 'list' | 'table';
+  /**
+   * "table": the selector is a table across the page; a chosen row opens a 4-column detail beside
+   * 8 columns of table (Schedules, Packages, Methods). "list": a 3-column catalogue beside a
+   * 9-column reader (Logs, Tables, Video archive).
+   */
+  variant?: 'list' | 'table';
   /**
    * The detail is a text reader with its own scrolling pane (SQL, log). On phones it keeps the
    * measured height while lists and tables flow with the page.
@@ -66,9 +71,16 @@ interface InspectionWorkspaceProps {
 }
 
 /**
- * A bounded reading area. The app header and page heading determine its height. On phones it
- * has no height of its own: lists and tables scroll with the page (one scroll), apart from a
- * `boundedDetail` reader.
+ * The last panel of a column grows to the column's height, so a list and its detail share one bottom edge.
+ * Only the column's own child: a page that wraps its panel sizes it, and a reader's bottom toolbar keeps its height.
+ */
+const fillsColumn = { '& > :last-child': { flex: '1 1 auto' } } as const;
+
+/**
+ * A list and the chosen item on the 12-column grid, reaching the screen bottom (up to
+ * `layout.fillMax`); both sides share that height and the panels inside scroll. While the page scrolls instead (narrow workspace, short window,
+ * phone) it is content height, and a narrow workspace shows one side at a time with Back. On
+ * phones lists and tables scroll with the page (one scroll), apart from a `boundedDetail` reader.
  */
 export default function InspectionWorkspace({
   label,
@@ -77,51 +89,26 @@ export default function InspectionWorkspace({
   detailOpen = true,
   onBack,
   onDetailVisibilityChange,
-  layout = 'list',
+  variant = 'list',
   boundedDetail = false,
   children,
 }: InspectionWorkspaceProps) {
-  const tableLayout = layout === 'table';
+  const tableLayout = variant === 'table';
   const workspace = useRef<HTMLDivElement>(null);
   const detail = useRef<HTMLDivElement>(null);
   const catalogue = useRef<HTMLDivElement>(null);
   const previousOpen = useRef(detailOpen);
-  const [height, setHeight] = useState<number>();
-  const [narrow, setNarrow] = useState(false);
+  const narrow = useNarrowWorkspace(workspace);
   const [selectorVisible, setSelectorVisible] = useState(true);
-  const [selectorWidth, setSelectorWidth] = useState(300);
-  const resizeStart = useRef<{ x: number; width: number } | null>(null);
-  const resize = (value: number) => setSelectorWidth(Math.max(240, Math.min(480, value)));
-  const detailVisible = !selector || !narrow || detailOpen;
+  const detailVisible = !selector || detailOpen || (!narrow && !tableLayout);
+  const height = useBoundedHeight(workspace, true, boundedDetail && detailVisible);
+  const selectorShown = Boolean(selector) && (narrow ? !detailOpen : selectorVisible);
   const phone = usePhoneWorkspace();
   const flow = phone && !(boundedDetail && detailVisible);
 
   useLayoutEffect(() => {
     onDetailVisibilityChange?.(detailVisible);
   }, [detailVisible, onDetailVisibilityChange]);
-
-  useLayoutEffect(() => {
-    const element = workspace.current;
-    if (!element) return;
-    const measure = () => {
-      const bounds = element.getBoundingClientRect();
-      if (!bounds.width) return; // A visited, hidden section keeps its previous size.
-      setHeight(Math.max(320, Math.floor(heightBelow(element))));
-      setNarrow(bounds.width < 900);
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    if (element.parentElement) observer.observe(element.parentElement);
-    observeScrollArea(element, observer);
-    window.addEventListener("resize", measure);
-    window.visualViewport?.addEventListener("resize", measure);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", measure);
-      window.visualViewport?.removeEventListener("resize", measure);
-    };
-  }, []);
 
   useLayoutEffect(() => {
     if (narrow && detailOpen !== previousOpen.current) {
@@ -136,56 +123,49 @@ export default function InspectionWorkspace({
     previousOpen.current = detailOpen;
   }, [detailOpen, narrow]);
 
+  // Whole columns of the 12: table 8 + detail 4, catalogue 3 + reader 9; one side at a time when narrow.
+  const selectorColumn = narrow || !detailVisible ? "1 / -1" : tableLayout ? "span 8" : "span 3";
+  const detailColumn = narrow || !selectorShown ? "1 / -1" : tableLayout ? "span 4" : "span 9";
+  const toggleName = `${selectorVisible ? 'Hide' : 'Show'} ${selectorLabel.toLowerCase()}`;
   return (
     <Box
       ref={workspace}
       aria-label={label}
       sx={{
-        height: flow ? "auto" : height ?? "70dvh",
-        minHeight: flow ? 0 : 320,
+        height: flow ? undefined : height,
         minWidth: 0,
         width: "100%",
-        display: "flex",
-        gap: narrow ? 0 : tableLayout ? 2 : 0.5,
+        position: "relative",
+        display: "grid",
+        gridTemplateColumns: "repeat(12, minmax(0, 1fr))",
+        gridTemplateRows: "minmax(0, 1fr)",
+        gap: `${layout.gutter}px`,
       }}
     >
-      {selector && (
+      {selectorShown && (
         <Box
           ref={catalogue}
           component="aside"
           aria-label={selectorLabel}
-          sx={{
-            display: (narrow ? !detailOpen : selectorVisible) ? "flex" : "none",
-            flexDirection: "column",
-            width: narrow ? "100%" : tableLayout ? "auto" : selectorWidth,
-            flex: tableLayout && !narrow ? 1 : undefined,
-            flexShrink: 0,
-            minWidth: 0,
-            minHeight: 0,
-          }}
+          sx={{ gridColumn: selectorColumn, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, ...fillsColumn }}
         >
           {selector}
         </Box>
       )}
-      {selector && !narrow && !tableLayout && <Box sx={{ width: 28, flexShrink: 0, position: 'relative' }}>
-        <Tooltip title={`${selectorVisible ? 'Hide' : 'Show'} ${selectorLabel.toLowerCase()}`}>
-          <IconButton size="small" aria-label={`${selectorVisible ? 'Hide' : 'Show'} ${selectorLabel.toLowerCase()}`} aria-expanded={selectorVisible} onClick={() => setSelectorVisible(value => !value)} sx={{ position: 'relative', zIndex: 1, width: 28 }}>
-            {selectorVisible ? <ChevronLeft fontSize="small" /> : <ChevronRight fontSize="small" />}
-          </IconButton>
-        </Tooltip>
-        {selectorVisible && <Box role="separator" aria-label={`Resize ${selectorLabel.toLowerCase()}`} aria-orientation="vertical" aria-valuenow={selectorWidth} aria-valuemin={240} aria-valuemax={480} tabIndex={0}
-          onKeyDown={event => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); resize(selectorWidth + (event.key === 'ArrowLeft' ? -20 : 20)); } }}
-          onPointerDown={event => { resizeStart.current = { x: event.clientX, width: selectorWidth }; event.currentTarget.setPointerCapture(event.pointerId); }}
-          onPointerMove={event => { if (resizeStart.current) resize(resizeStart.current.width + event.clientX - resizeStart.current.x); }}
-          onPointerUp={() => { resizeStart.current = null; }} onPointerCancel={() => { resizeStart.current = null; }}
-          sx={{ position: 'absolute', top: 44, bottom: 0, left: 4, right: 4, cursor: 'col-resize', touchAction: 'none', '&:hover, &:focus-visible': { bgcolor: 'action.hover' }, '&::after': { content: '""', position: 'absolute', left: '50%', top: 0, bottom: 0, borderLeft: 1, borderColor: 'divider' } }} />}
-      </Box>}
+      {/* The catalogue's handle sits in the gutter beside it (in the page margin while it is hidden). */}
+      {selector && !narrow && !tableLayout && <Tooltip title={toggleName} placement="right">
+        <IconButton size="small" aria-label={toggleName} aria-expanded={selectorVisible} onClick={() => setSelectorVisible(value => !value)}
+          sx={{ position: 'absolute', zIndex: 1, top: '50%', transform: 'translateY(-50%)', width: layout.gutter, height: layout.header, borderRadius: `${layout.radius}px`, p: 0,
+            left: selectorVisible ? `calc((100% + ${layout.gutter}px) * 3 / 12 - ${layout.gutter}px)` : -18, bgcolor: 'surface.head', border: 1, borderColor: 'divider' }}>
+          {selectorVisible ? <ChevronLeft sx={{ fontSize: 14 }} /> : <ChevronRight sx={{ fontSize: 14 }} />}
+        </IconButton>
+      </Tooltip>}
       <Box
         ref={detail}
         tabIndex={-1}
         sx={{
           display: detailVisible ? "flex" : "none",
-          flex: tableLayout && !narrow ? "0 0 400px" : 1,
+          gridColumn: detailColumn,
           flexDirection: "column",
           minWidth: 0,
           minHeight: 0,
@@ -206,6 +186,7 @@ export default function InspectionWorkspace({
             flex: 1,
             minWidth: 0,
             minHeight: 0,
+            ...fillsColumn,
           }}
         >
           {children}
