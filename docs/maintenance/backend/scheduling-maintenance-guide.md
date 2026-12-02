@@ -71,8 +71,9 @@ started, stale or unavailable occurrence with 409. A failed storage write return
 503. Success returns the standard `ApiResponse` with the cancelled execution in
 `data`, including `execution_id`, `due_time`, `cancelled_by`, null `start_time` and
 the cancellation `end_time`. History and next-time advancement commit together.
-The schedule stays enabled; a repeating schedule advances one interval from the
-cancelled due time. A once schedule has no following occurrence (`start_time: null`).
+A repeating schedule stays enabled and advances one interval from the cancelled
+due time. Cancelling a `once` schedule's only run ends the schedule
+(`is_active = False`, `start_time: null`).
 
 Queue details include `due_time`; a queued entry behind a running job reports
 `waiting_reason: "Behind <experiment_name>"`. History adds `due_time`, `cancelled_by`
