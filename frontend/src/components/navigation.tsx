@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import { useSearchParams } from 'react-router-dom';
-import { Dashboard, Storage, Schedule, Videocam, Science, Build, Description, MonitorHeart, AdminPanelSettings } from '@mui/icons-material';
+import { Dashboard, PlayCircleOutline, Storage, Schedule, Videocam, Science, Build, Description, MonitorHeart, AdminPanelSettings } from '@mui/icons-material';
 export type NavigationUser = { role?: string; session_is_local?: boolean } | null;
 /** Roles that may open a page; any other page is open to every signed-in role. The server still refuses what a role may not do. */
 const pageRoles: Record<string, string[]> = { '/scheduling': ['admin', 'user'], '/pyhsl': ['admin', 'user'], '/labware': ['admin', 'user'], '/admin': ['admin'] };
@@ -40,7 +40,8 @@ export const localOnlySections = (path: string, user: NavigationUser) => {
 export const allowedSchedulingSections = (user: NavigationUser) => allowedSections('/scheduling', user);
 export const moduleSectionUrl = (path: string, index: number) => index === 0 ? path : `${path}?section=${sectionRegistry[path]?.find(section => section.index === index)?.id || ''}`;
 export const navigationItems = [
-  { label: 'Overview', path: '/', icon: Dashboard }, { label: 'Database', path: '/database', icon: Storage },
+  { label: 'Overview', path: '/', icon: Dashboard }, { label: 'PyHSL run', path: '/pyhsl', icon: PlayCircleOutline },
+  { label: 'Database', path: '/database', icon: Storage },
   { label: 'Scheduling', path: '/scheduling', icon: Schedule },
   { label: 'Camera', path: '/camera', icon: Videocam }, { label: 'Labware', path: '/labware', icon: Science },
   { label: 'Maintenance', path: '/maintenance', icon: Build }, { label: 'Logs', path: '/logfile', icon: Description },

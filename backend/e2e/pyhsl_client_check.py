@@ -117,6 +117,7 @@ def run():
                   patch('backend.services.pyhsl_monitor.REVIEW_READ_SECONDS', -1)):
                 monitor.poll()
                 assert monitor.status()['state'] == 'not_running'
+                assert monitor.status()['last_run'] is None
                 app_dir.mkdir(parents=True)
                 monitor.poll()
                 (app_dir / 'instance.json').write_text('{bad')
@@ -133,6 +134,8 @@ def run():
                     assert monitor.status()['state'] == 'unknown'
                 assert len(server.requests) == before
                 discover()
+                monitor.poll()
+                assert monitor.status()['state'] == 'running' and monitor.status()['last_run'] is None
                 summary = 'The transfer failed.'
                 error = 'Transfer failed\nTraceback detail'
                 server.runs = [dict(row('failed'), error_summary=summary, error=error)]
@@ -159,9 +162,10 @@ def run():
                 monitor.poll()
                 assert not monitor.status()['reviews']['known'] and 'cached' in monitor.status()['reason']
                 server.reviews = {'cases': [], 'blocked': False, 'active': False}
-                server.runs = [row('completed', 'complete'), row('stopped', 'stop'), row('failed', 'old', 2)]
+                server.runs = [row('completed', 'complete', 1), row('stopped', 'stop'), row('failed', 'old', 2)]
                 monitor.poll()
                 assert len(email.messages) == 4 and monitor.status()['run'] is None
+                assert monitor.status()['last_run'] == dict(server.runs[1], error_summary=None)
                 server.runs = [row('future_status', 'future')]
                 monitor.poll()
                 assert monitor.status()['run']['status'] == 'future_status'
@@ -174,6 +178,7 @@ def run():
                 server.code = 401
                 monitor.poll()
                 assert monitor.status()['state'] == 'unknown' and '401' in monitor.status()['reason']
+                assert monitor.status()['last_run'] is None
                 server.code = 409
                 try:
                     client.get('/runs')
@@ -211,9 +216,11 @@ def run():
                     started = time.monotonic()
                     response = http.get('/api/pyhsl/status')
                     assert response.status_code == 200 and time.monotonic() - started < 0.3
+                    assert response.json()['last_run'] == response.json()['run'] == dict(server.runs[0], error_summary=None)
                     with patch('backend.services.pyhsl_monitor.time.monotonic', return_value=time.monotonic() + 61):
                         stale = http.get('/api/pyhsl/status').json()
                     assert stale['state'] != 'running' and not stale['reviews']['known']
+                    assert stale['last_run'] is None
                 polling.join(2)
                 assert not polling.is_alive() and monitor.status()['state'] == 'unknown'
                 server.release.set()
