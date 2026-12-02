@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { createContext, useContext, useState } from 'react';
 import { api } from '../services/api';
 import { useSerialPolling } from './useSerialPolling';
 import type { StatusTone } from '../theme';
@@ -13,19 +13,27 @@ export type PyHslStatus = {
   reason: string;
   checked_at: string | null;
   run: PyHslRun | null;
+  /** The newest run Run Control lists, ended or not; null whenever `run` cannot be trusted either. */
+  last_run: PyHslRun | null;
   reviews: { known: boolean; blocked: boolean; run_ids: string[] };
 };
 
 /** The backend's stored reading; a failed read clears it, so old data never reads as current. */
-export function usePyHslStatus() {
+export function usePyHslPolling(owner: string | null) {
   const [status, setStatus] = useState<PyHslStatus | null>(null);
   const polling = useSerialPolling<PyHslStatus>({
     interval: 15000,
+    enabled: owner !== null,
+    identity: owner,
     request: async () => (await api.get('/api/pyhsl/status')).data,
     onSuccess: setStatus,
   });
   return polling.error ? null : status;
 }
+
+/** Read once by the app shell; the menu, Overview and the run page share it. */
+export const PyHslStatusContext = createContext<PyHslStatus | null>(null);
+export const usePyHslStatus = () => useContext(PyHslStatusContext);
 
 /** The PyHSL run of an execution history row, when it has one. */
 export function pyhslRunId(record: { pyhsl?: unknown }): string | null {

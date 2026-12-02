@@ -25,6 +25,7 @@ import { signIn as signInCookie } from './sign-in';
  *   does not return without a reload once Run Control answers again.
  * - An ended run has no Show report, a failed report hides its reason, or PyHSL's report runs script inside
  *   RobotControl's page.
+ * - With no run going the last run is not kept marked ended, or stays on screen after PyHSL closes.
  * PyHSL's own drawing is checked in PyHSL; here a stub with the same global shows what it receives.
  * Server-side cases are in backend/e2e/pyhsl_runner_check.py and pyhsl_client_check.py.
  */
@@ -438,6 +439,20 @@ test('the page follows the active run in place, reads its deck, and a warning ne
   fake.states[otherRun] = null;
   await expect(page.getByText(/PyHSL not reachable since \d\d:\d\d/)).toBeVisible({ timeout: 15000 });
   await expect.poll(() => pageScrolls(page)).toBe(false);
+});
+
+test('with no run going the last run stays marked ended, and leaves when PyHSL closes', async ({ page }) => {
+  await signIn(page);
+  const fake = await runControl(page);
+  fake.status = { ...fake.status, state: 'running', run: null, last_run: { run_id: runId, status: 'completed' } };
+  fake.states[runId] = { run_id: runId, status: 'completed', revision: 40 };
+  await page.goto('/pyhsl');
+  await expect(view(page).getByText(/Stub view · completed ·/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Show report', exact: true })).toBeVisible();
+
+  fake.status = { ...fake.status, state: 'not_running', last_run: null };
+  await expect(page.getByText('PyHSL is not running.', { exact: true })).toBeVisible({ timeout: 25000 });
+  await expect(page.getByRole('button', { name: 'Show report', exact: true })).toHaveCount(0);
 });
 
 test('a report that cannot be read says why', async ({ page }) => {
