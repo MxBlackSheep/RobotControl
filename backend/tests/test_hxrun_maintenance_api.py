@@ -69,14 +69,13 @@ def test_hxrun_maintenance_read_remote_is_allowed(monkeypatch):
     assert payload["data"]["enabled"] is False
 
 
-def test_hxrun_maintenance_write_requires_local_access(monkeypatch):
+def test_hxrun_maintenance_write_requires_local_access(monkeypatch, tunnel_client):
     fake_service = FakeHxRunMaintenanceService()
     monkeypatch.setattr(maintenance_api, "get_hxrun_maintenance_service", lambda: fake_service)
 
-    response = client.put(
+    response = tunnel_client().put(
         "/api/maintenance/hxrun",
         json={"enabled": True, "reason": "Prevent manual starts"},
-        headers={"x-forwarded-for": "8.8.8.8"},
     )
 
     assert response.status_code == 403

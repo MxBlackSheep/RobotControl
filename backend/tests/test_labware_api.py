@@ -99,8 +99,8 @@ def test_tip_tracking_read_remote_is_allowed_but_read_only():
     assert payload["data"]["permissions"]["can_update"] is False
 
 
-def test_tip_tracking_update_requires_local_access():
-    response = client.put(
+def test_tip_tracking_update_requires_local_access(tunnel_client):
+    response = tunnel_client().put(
         "/api/labware/tip-tracking",
         json={
             "family": "1000ul",
@@ -108,7 +108,6 @@ def test_tip_tracking_update_requires_local_access():
                 {"labware_id": "VER_HT_0001", "position_id": 1, "status": "dirty"}
             ],
         },
-        headers={"x-forwarded-for": "8.8.8.8"},
     )
 
     assert response.status_code == 403
@@ -163,15 +162,14 @@ def test_cytomat_read_remote_is_allowed_but_read_only():
     assert payload["data"]["plate_options"][0] == ""
 
 
-def test_cytomat_update_requires_local_access():
-    response = client.put(
+def test_cytomat_update_requires_local_access(tunnel_client):
+    response = tunnel_client().put(
         "/api/labware/cytomat",
         json={
             "updates": [
                 {"cytomat_pos": "A02", "plate_id": "1001"},
             ],
         },
-        headers={"x-forwarded-for": "8.8.8.8"},
     )
 
     assert response.status_code == 403
