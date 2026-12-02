@@ -251,9 +251,6 @@ const reviewContact = { contact_id: 'night', display_name: 'Night shift', email_
   created_at: '2026-09-25T10:00:00', updated_at: '2026-09-25T10:00:00', review_reason: contactReason };
 for (const accepted of [true, false]) {
   test(`a contact under review: ${accepted ? 'saving an address clears the chip' : 'a refused save keeps the draft and the chip'}`, async ({ page }) => {
-    // Notification contacts left Scheduling and have no page until Admin settings lists them;
-    // this case moves there with them.
-    test.fixme(true, 'Notification contacts have no section until Admin settings lists them');
     mkdirSync(evidence, { recursive: true });
     let current: Record<string, unknown> = reviewContact;
     const writes: any[] = [];
@@ -263,7 +260,7 @@ for (const accepted of [true, false]) {
       current = { ...reviewContact, ...writes[0], review_reason: null };
       await route.fulfill({ json: { success: true, data: current } });
     } });
-    await page.goto('/scheduling?section=notifications');
+    await page.goto('/admin?section=settings');
     const row = page.getByRole('listitem').filter({ hasText: 'Night shift' });
     await expect(row).toContainText('Needs review');
     await expect(row).toContainText(contactReason);
