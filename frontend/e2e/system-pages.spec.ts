@@ -30,13 +30,20 @@ import { signIn } from './sign-in';
 // - A failed or malformed first read looks like "all clear" instead of "Robot status unavailable";
 //   a reply without the scheduler's is_running is malformed. One reply (/status/queue) is read.
 // - An acknowledged recovery whose queued jobs still wait for Resume shows as all clear.
+// - On desktop the band carries the whole hold: the held run's name and the one action (Review
+//   recovery on the workstation, What happened remotely); no Overview card repeats it.
 // Overview:
 // - A failed PyHSL status read keeps showing PyHSL as running or idle instead of Unknown.
 // - A PyHSL run that needs a review is not shown as needing one.
 // - A run past the user's estimate shows a bar stuck at 100 % or reads the estimate as a
 //   promised end; the bar must stop claiming progress and say how far past the estimate it is.
 // - A running job without a known start or estimate shows NaN, "0 min" or a false bar.
-// - One panel's failed read (e.g. Recent runs) blanks the page instead of offering Retry.
+// - One panel's failed read (e.g. Runs on the robot) blanks the page instead of offering Retry.
+// - Runs on the robot asks for a fixed number of runs instead of as many as fit the panel (the
+//   request's limit must match the rows shown and grow with the window), shows a held run
+//   (recovery_required) as anything but Held, or a run without a starter or start as a value.
+// - The title row hides HxRun or PyHSL, or shows Scheduler, Storage or Camera while they are
+//   fine; a camera not giving a picture must show there and link to System status.
 // - A failed robot status read shows "Nothing running" as if the robot were idle.
 // - A camera not giving a picture shows as Recording or Connected, or a good one says it is not.
 // - The phone tabs (Pages) disappear with the status bar.
@@ -101,9 +108,10 @@ test('robot status keeps a recovery visible on every page and never reads a fail
   const banner = page.getByRole('region', { name: 'Robot status' });
 
   await page.goto('/database');
-  const recovery = banner.getByRole('link', { name: '1 run needs recovery' });
+  const recovery = banner.getByRole('link', { name: 'What happened', exact: true });
   // The fixture session is remote (the tunnel), where recovery is refused: the hold leads to What happened.
   await expect(recovery).toHaveAttribute('href', '/held');
+  await expect(banner).toContainText('Cell feeding stack 2 held');
   await expect(page.getByRole('link', { name: 'Scheduling, recovery requires attention' })).toBeVisible();
   await page.screenshot({ path: info.outputPath('status-recovery.png'), animations: 'disabled' });
 
@@ -139,13 +147,16 @@ test('robot status keeps a Resume hold visible and clears only when the reply do
   const rail = page.getByRole('link', { name: 'Scheduling, recovery requires attention' });
 
   await page.goto('/database');
-  await expect(banner.getByRole('link', { name: '1 run needs recovery' })).toBeVisible();
+  const action = banner.getByRole('link', { name: 'What happened', exact: true });
+  await expect(banner).toContainText('Cell feeding stack 2 held');
+  await expect(action).toBeVisible();
   await expect(rail).toBeVisible();
 
   // Acknowledged: no pending run, but queued jobs wait for Resume.
   recovery = { ...clear(10), resume_required: true };
   await page.clock.fastForward(16000);
-  await expect(banner.getByRole('link', { name: 'Queued jobs paused until Resume' })).toBeVisible();
+  await expect(banner).toContainText('Queued jobs paused until Resume');
+  await expect(action).toBeVisible();
   await expect(rail).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('status-resume-hold.png'), animations: 'disabled' });
 
@@ -172,10 +183,11 @@ test('Overview shows elapsed time against the estimate and keeps other panels wh
   ] } }));
   const healthReads: string[] = [];
   page.on('request', request => { if (request.url().includes('/api/monitoring/system-health')) healthReads.push(request.url()); });
-  let historyFails = true;
-  await page.route('**/api/scheduling/executions/history?*', route => historyFails
-    ? route.fulfill({ status: 503, json: { detail: 'History unavailable' } })
-    : route.fulfill({ json: { success: true, data: [{ execution_id: 'e1', experiment_name: 'Daily tip wash', status: 'completed', start_time: '2026-09-29T13:45:00', duration_minutes: 58 }] } }));
+  let runsFail = true;
+  await page.route('**/api/experiments/recent?*', route => runsFail
+    ? route.fulfill({ status: 503, json: { success: false, message: 'HxRun database unavailable', data: null } })
+    : route.fulfill({ json: { success: true, data: [{ run_guid: 'g1', name: 'Daily tip wash', runner: 'venus', started_by: 'schedule',
+      start_time: '2026-09-29T13:45:00', duration_minutes: 58, status: 'completed', pyhsl_run_id: null }] } }));
 
   await page.goto('/');
   const running = page.getByRole('region', { name: 'Now running' });
@@ -189,14 +201,15 @@ test('Overview shows elapsed time against the estimate and keeps other panels wh
   await expect(health).not.toContainText('SQL Server');
   expect(healthReads).toEqual([]);
   await expect(health).toContainText('HxRunRunning');
-  await expect(health).toContainText('CameraRecording');
-  const recent = page.getByRole('region', { name: 'Recent runs' });
-  await expect(recent).toContainText('Could not load recent runs.');
+  // A recording camera is fine, so only System status lists it.
+  await expect(health).not.toContainText('Camera');
+  const recent = page.getByRole('region', { name: 'Runs on the robot' });
+  await expect(recent).toContainText('Could not load runs.');
   await expect(page.getByRole('region', { name: 'Needs attention' })).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Robot status' })).toHaveCount(0);
   await page.screenshot({ path: info.outputPath('overview-within-estimate.png'), fullPage: true, animations: 'disabled' });
 
-  historyFails = false;
+  runsFail = false;
   await recent.getByRole('button', { name: 'Retry' }).click();
   await expect(recent).toContainText('Completed');
   await page.setViewportSize({ width: 390, height: 844 });
@@ -247,10 +260,13 @@ test('Overview says when the camera is not giving a picture, and not when it is'
   await page.goto('/');
   const health = page.getByRole('region', { name: 'Instrument health' });
   await expect(health).toContainText('CameraNot giving a picture');
+  await expect(health.getByRole('link')).toHaveAttribute('href', '/system-status');
   await health.screenshot({ path: info.outputPath('overview-no-picture.png'), animations: 'disabled' });
   capture = 'connected';
-  await page.reload();
-  await expect(health).toContainText('CameraRecording');
+  // A camera giving a picture is fine, so it leaves the title row (System status lists it).
+  await Promise.all([page.waitForResponse('**/api/camera/control-status'), page.reload()]);
+  await expect(health).toContainText('HxRun');
+  await expect(health).not.toContainText('Camera');
   await expect(health).not.toContainText('Not giving a picture');
 });
 
@@ -283,30 +299,40 @@ test('Overview reports a PyHSL run and review, and never reads a failed status a
   await expect(panel).toHaveCount(0);
 });
 
-test('Latest experiment never shows a PyHSL run as running unless PyHSL confirms it', async ({ page }) => {
-  const run = { run_id: 'r1', protocol: 'pyhsl_test_automation', status: 'running', mode: 'simulation', completed_count: 4, error: null, origin: 'person', created_at: '2026-11-09T15:36:00+00:00' };
-  let status: Record<string, unknown> = { fails: true };
-  await page.route('**/api/pyhsl/status', route => status.fails
-    ? route.fulfill({ status: 503, json: { detail: 'Unavailable' } })
-    : route.fulfill({ json: status }));
-  await page.route('**/api/experiments/latest', route => route.fulfill({ json: { success: true, data: {
-    run_guid: 'g1', method_name: 'C:\\sessions\\x\\host\\ManagedHost.hsl', runner: 'pyhsl', protocol: 'pyhsl_test_automation',
-    start_time: '2026-11-09T15:36:00+00:00', end_time: null, run_state: 1 } } }));
+test('Runs on the robot asks for as many runs as fit and shows each run\'s record', async ({ page }) => {
+  const limits: number[] = [];
+  const run = (index: number) => ({ run_guid: `g${index}`, name: `Run ${index}`, runner: 'venus', started_by: 'venus',
+    start_time: '2026-11-09T15:36:00+00:00', duration_minutes: 12, status: 'completed', pyhsl_run_id: null });
+  await page.route('**/api/experiments/recent?*', route => {
+    const limit = Number(new URL(route.request().url()).searchParams.get('limit'));
+    limits.push(limit);
+    return route.fulfill({ json: { success: true, data: [
+      { run_guid: 'held', name: 'Cell feeding · stack 2', runner: 'venus', started_by: 'schedule', start_time: '2026-11-09T14:10:00+00:00',
+        duration_minutes: 47, status: 'recovery_required', pyhsl_run_id: null },
+      { run_guid: 'py', name: 'pyhsl_test_automation', runner: 'pyhsl', started_by: null, start_time: null, duration_minutes: null,
+        status: 'completed', pyhsl_run_id: 'r1' },
+      ...Array.from({ length: 48 }, (_, index) => run(index)),
+    ].slice(0, limit) } });
+  });
+  const runs = page.getByRole('region', { name: 'Runs on the robot' });
+  // The two fixed rows above, then the numbered ones.
+  const shown = async () => 2 + await runs.getByText(/^Run \d+$/).count();
+  const fits = async () => {
+    await expect(async () => expect(await shown()).toBe(limits.at(-1))).toPass();
+    return limits.at(-1)!;
+  };
+  await page.setViewportSize({ width: 1920, height: 1080 });
   await page.goto('/');
-  const latest = page.getByRole('region', { name: 'Latest experiment' });
-  await expect(latest).toContainText('pyhsl_test_automation');
-  await expect(latest).toContainText('State unknown');
-  await expect(latest).not.toContainText('Running');
-  status = { state: 'running', reason: '', checked_at: '2026-11-09T15:37:00+00:00', run, reviews: { known: false, blocked: false, run_ids: [] } };
-  await page.reload();
-  await expect(latest).toContainText('Running');
-  await expect(latest.getByRole('link', { name: 'Open run' })).toBeVisible();
-  status = { ...status, run: null, reviews: { known: true, blocked: false, run_ids: [] } };
-  await page.reload();
-  // Wait for the idle reply itself: before it arrives the status is null and any guard shows State unknown.
-  await expect(page.getByRole('region', { name: 'Instrument health' })).toContainText('PyHSLIdle');
-  await expect(latest).toContainText('State unknown');
-  await expect(latest).not.toContainText('Running');
+  const at1080 = await fits();
+  await page.setViewportSize({ width: 1920, height: 1440 });
+  await expect.poll(() => limits.at(-1)).toBeGreaterThan(at1080);
+  await fits();
+  expect(Math.max(...limits)).toBeLessThanOrEqual(50);
+  // The scheduler's hold reads Held; a run without a starter or start says so instead of guessing.
+  await expect(runs.getByText('Held', { exact: true })).toBeVisible();
+  await expect(runs.getByRole('link', { name: 'pyhsl_test_automation', exact: true })).toHaveAttribute('href', '/pyhsl?run=r1');
+  await expect(runs.getByText('Unknown', { exact: true })).toBeVisible();
+  await expect(runs.getByText('—', { exact: true }).first()).toBeVisible();
 });
 
 test('a remote phone gets what happened instead of a recovery dead end', async ({ page }) => {

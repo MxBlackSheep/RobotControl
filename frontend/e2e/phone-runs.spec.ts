@@ -72,7 +72,7 @@ test('history survives a failed read, keeps its view on reload and shows a faile
     ] } }));
   await page.goto('/scheduling');
   await page.getByRole('button', { name: 'History', exact: true }).click();
-  await expect(page).toHaveURL(/section=history/);
+  await expect(page).toHaveURL(/section=runs/);
   await expect(page.getByText('Could not load run history.')).toBeVisible();
   fails = false;
   await page.getByRole('button', { name: 'Retry' }).click();

@@ -13,6 +13,10 @@ import { mkdirSync } from 'node:fs';
  *   read-only; an administrator's change sends tool and inputs; a rejected save keeps them.
  * - The Simulation switch: it opens with the saved mode, an edit sends the mode shown, and a
  *   rejected save keeps it. A queued schedule shows why it is waiting.
+ * - Cancel this run: it cancels without confirmation, Keep run still sends a cancel, the
+ *   request carries the schedule's next run instead of the queue's due time, a refusal hides
+ *   the reason or drops the queued run, or a remote session is offered the cancel. Server-side
+ *   cancel cases are in backend/tests/test_scheduler_single_worker.py.
  * - A contact under review reads as Active or hides its reason; Edit opens without its stored
  *   values; a successful save keeps the chip, a refused save drops the draft or the chip.
  *   In the schedule form it counts as an alert recipient (no warning) or hides its review.
@@ -26,7 +30,7 @@ const stored = (extra: Record<string, unknown>) => ({ schedule_type: 'once', est
   notification_contacts: [], preparation: null, review_reason: null, ...extra });
 
 /** A local session and the Scheduling routes; a write goes to `write` (default: 409, the draft stays open). */
-async function scheduling(page: Page, options: { role?: 'admin' | 'user'; list: () => object[]; queued?: object[];
+async function scheduling(page: Page, options: { role?: 'admin' | 'user'; list: () => object[]; queued?: () => object[];
   contacts?: () => object[]; write?: (route: Route) => Promise<void> }) {
   await signIn(page);
   await page.route('**/api/auth/me', route => route.fulfill({ json: { success: true, data: {
@@ -38,7 +42,7 @@ async function scheduling(page: Page, options: { role?: 'admin' | 'user'; list: 
     }
     let data: unknown = [];
     if (path.endsWith('/list')) data = new URL(route.request().url()).searchParams.get('archived_only') === 'true' ? [] : options.list();
-    else if (path.endsWith('/status/queue')) data = { is_running: true, queue: { running_jobs: 0, queued_jobs: options.queued?.length ?? 0, queued_job_details: options.queued ?? [] },
+    else if (path.endsWith('/status/queue')) data = { is_running: true, queue: { running_jobs: 0, queued_jobs: options.queued?.().length ?? 0, queued_job_details: options.queued?.() ?? [] },
       manual_recovery: { active: false, storage_healthy: true, pending_recoveries: [] } };
     else if (path.endsWith('/experiments/available')) data = { experiments: options.list().map((item: any) => ({ name: item.experiment_name, path: item.experiment_path })) };
     else if (path.endsWith('/experiments/library')) data = { methods: [] };
@@ -103,7 +107,8 @@ test('a record under review shows its reason, cannot run, and saving it with a t
     current = { ...review, schedule_type: writes[0].schedule_type, review_reason: null, updated_at: '2026-09-25T11:00:00' };
     await route.fulfill({ json: { success: true, data: current } });
   } });
-  await page.goto('/scheduling?section=calendar');
+  await page.goto('/scheduling?section=runs');
+  await page.getByRole('group', { name: 'Runs view' }).getByRole('button', { name: 'Calendar', exact: true }).click();
   await expect(page.getByText('Daily wash', { exact: true })).toBeVisible();
   await expect(page.getByText('Old cron method', { exact: true })).toHaveCount(0);
   await page.goto('/scheduling?section=schedules');
@@ -218,7 +223,8 @@ for (const [saved, sent] of [['real', 'simulation'], ['simulation', 'real']] as 
     const schedule = stored({ schedule_id: 'nightly', experiment_name: 'Nightly method', experiment_path: 'C:\\Methods\\nightly.med', mode: saved });
     const writes: any[] = [];
     await page.route('**/api/database/tools/catalogue?kind=preparation', route => route.fulfill({ json: [] }));
-    await scheduling(page, { list: () => [schedule], queued: [{ schedule_id: 'nightly', experiment_name: 'Nightly method', waiting_reason: waiting }],
+    // The queue names the due time of every queued run (the schedule's stored start).
+    await scheduling(page, { list: () => [schedule], queued: () => [{ schedule_id: 'nightly', experiment_name: 'Nightly method', due_time: '2026-12-01T09:00:00', waiting_reason: waiting }],
       write: async route => {
         writes.push(route.request().postDataJSON());
         await route.fulfill({ status: 409, json: { detail: 'Fixture keeps this draft open.' } });
@@ -226,7 +232,7 @@ for (const [saved, sent] of [['real', 'simulation'], ['simulation', 'real']] as 
     await page.goto('/scheduling?section=schedules');
     await page.getByRole('button', { name: 'Open Nightly method', exact: true }).click();
     const detail = page.getByTestId('schedule-detail');
-    await expect(detail.getByText(`Waiting: ${waiting}`)).toBeVisible();
+    await expect(detail.getByText(waiting, { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Edit schedule', exact: true }).click();
     const editor = page.getByRole('dialog', { name: 'Edit schedule', exact: true });
     const toggle = editor.getByLabel('Run in VENUS Simulation Mode');
@@ -245,6 +251,9 @@ const reviewContact = { contact_id: 'night', display_name: 'Night shift', email_
   created_at: '2026-09-25T10:00:00', updated_at: '2026-09-25T10:00:00', review_reason: contactReason };
 for (const accepted of [true, false]) {
   test(`a contact under review: ${accepted ? 'saving an address clears the chip' : 'a refused save keeps the draft and the chip'}`, async ({ page }) => {
+    // Notification contacts left Scheduling and have no page until Admin settings lists them;
+    // this case moves there with them.
+    test.fixme(true, 'Notification contacts have no section until Admin settings lists them');
     mkdirSync(evidence, { recursive: true });
     let current: Record<string, unknown> = reviewContact;
     const writes: any[] = [];
@@ -294,4 +303,58 @@ test('a contact under review is not an alert recipient in the schedule form', as
   await expect(editor.getByText('Log monitoring will continue, but no alert emails will be sent.')).toBeVisible();
   await editor.getByRole('combobox', { name: 'Email alert recipients' }).click();
   await expect(page.getByRole('option', { name: /Night shift/ })).toContainText('Needs review');
+});
+
+test('a queued run is cancelled only after confirmation, with the queue\'s due time, and a refusal keeps it', async ({ page }) => {
+  // The queue's due time differs from the schedule's next run: the server compares it with the stored start.
+  const due = '2026-12-01T09:00:00';
+  const reasonShown = 'Behind Cell feeding · stack 1';
+  const schedule = stored({ schedule_id: 'nightly', experiment_name: 'Nightly method', experiment_path: 'C:\\Methods\\nightly.med',
+    schedule_type: 'daily', next_run: '2026-12-02T09:00:00' });
+  let queued = [{ schedule_id: 'nightly', experiment_name: 'Nightly method', due_time: due, waiting_reason: reasonShown }];
+  let refuse = true;
+  const writes: { path: string; body: unknown }[] = [];
+  await scheduling(page, { list: () => [schedule], queued: () => queued, write: async route => {
+    writes.push({ path: new URL(route.request().url()).pathname, body: route.request().postDataJSON() });
+    if (refuse) return route.fulfill({ status: 409, json: { detail: 'The run has already started.' } });
+    queued = [];
+    await route.fulfill({ json: { success: true, data: {} } });
+  } });
+  await page.goto('/scheduling?section=schedules');
+  await page.getByRole('button', { name: 'Open Nightly method', exact: true }).click();
+  const detail = page.getByTestId('schedule-detail');
+  const cancel = detail.getByRole('button', { name: 'Cancel this run', exact: true });
+  await expect(detail.getByText(reasonShown, { exact: true })).toBeVisible();
+
+  // Keep run leaves the run untouched.
+  await cancel.click();
+  await detail.getByRole('button', { name: 'Keep run', exact: true }).click();
+  await expect(cancel).toBeVisible();
+  expect(writes).toEqual([]);
+
+  // A refusal keeps the run queued and shows the server's reason.
+  await cancel.click();
+  await detail.getByRole('button', { name: 'Cancel run', exact: true }).click();
+  const refusal = page.getByRole('dialog', { name: 'Server Error', exact: true });
+  await expect(refusal).toContainText('The run has already started.');
+  await refusal.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(cancel).toBeVisible();
+
+  refuse = false;
+  await cancel.click();
+  await detail.getByRole('button', { name: 'Cancel run', exact: true }).click();
+  await expect(detail.getByText(reasonShown, { exact: true })).toHaveCount(0);
+  await expect(cancel).toHaveCount(0);
+  const sent = { path: '/api/scheduling/nightly/cancel-run', body: { due_time: due } };
+  expect(writes).toEqual([sent, sent]);
+
+  // A remote session sees the queued run but cannot cancel it (the server refuses it too).
+  queued = [{ schedule_id: 'nightly', experiment_name: 'Nightly method', due_time: due, waiting_reason: reasonShown }];
+  await page.route('**/api/auth/me', route => route.fulfill({ json: { success: true, data: {
+    user_id: 'operator', username: 'operator', role: 'admin', session: { is_local: false } } } }));
+  await page.reload();
+  await page.getByRole('button', { name: 'Open Nightly method', exact: true }).click();
+  await expect(detail.getByText(reasonShown, { exact: true })).toBeVisible();
+  await expect(cancel).toHaveCount(0);
+  expect(writes).toHaveLength(2);
 });

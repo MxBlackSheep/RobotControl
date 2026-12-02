@@ -14,6 +14,8 @@ async function login(page: any) {
 }
 
 test('Delivery Logs displays pending, sent, error and partial results', async ({ page }) => {
+  // Notifications left Scheduling and have no page until Admin settings lists them; this case moves there with them.
+  test.fixme(true, 'Notifications have no section until Admin settings lists them');
   await login(page);
   let requests = 0;
   await page.route('**/api/scheduling/notifications/logs*', route => { requests++; const filter = new URL(route.request().url()).searchParams.get('status'); return route.fulfill({ json: { success: true, data: ['pending', 'sent', 'error', 'partial'].filter(status => !filter || status === filter).map((status, i) => ({

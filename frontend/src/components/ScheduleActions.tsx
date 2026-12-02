@@ -50,7 +50,7 @@ const DeleteConfirmationDialog: React.FC<DeleteConfirmationDialogProps> = ({
   return (
     <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
       <DialogTitle>
-        <Typography variant="h6">Delete Schedule</Typography>
+        <Typography variant="h6">Delete schedule</Typography>
       </DialogTitle>
       <DialogContent>
         <Stack spacing={2}>
