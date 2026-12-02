@@ -101,21 +101,6 @@ class ChoiceRequest(Inputs):
     page: int = Field(default=1, ge=1, le=100000)
 
 
-@router.post('/reports/{tool_id}/choices/{field_name}')
-def report_choices(tool_id: str, field_name: str, payload: ChoiceRequest, service=Depends(get_database_tools)):
-    return service.choices(tool_id, field_name, payload.inputs, payload.search, payload.page)
-
-
-@router.post('/operations/{tool_id}/choices/{field_name}')
-def operation_choices(tool_id: str, field_name: str, payload: ChoiceRequest, user=Depends(local_admin), service=Depends(get_database_tools)):
-    return service.choices(tool_id, field_name, payload.inputs, payload.search, payload.page, kind='operation')
-
-
-@router.post('/preparations/{tool_id}/choices/{field_name}')
-def preparation_choices(tool_id: str, field_name: str, payload: ChoiceRequest, user=Depends(local_admin), service=Depends(get_database_tools)):
-    return service.choices(tool_id, field_name, payload.inputs, payload.search, payload.page, kind='preparation')
-
-
 @router.get('/sources')
 def sources(user=Depends(local_admin), service=Depends(get_database_tools)):
     return service.sources.list()
@@ -347,6 +332,23 @@ def review_draft(key: str, user=Depends(local_admin), service=Depends(get_databa
 @router.post('/drafts/{key}/choices/{field_name}')
 def draft_choices(key: str, field_name: str, payload: ChoiceRequest, user=Depends(local_admin), service=Depends(get_database_tools)):
     return service.draft_choices(key, owner(user), field_name, payload.inputs, payload.search, payload.page)
+
+
+async def installed_choice_kind(
+    kind: Literal['reports', 'operations', 'preparations'],
+    user=Depends(get_current_user),
+    connection: ConnectionContext=Depends(get_connection_context),
+):
+    kind = kind.removesuffix('s')
+    if kind in WRITING_KINDS:
+        local_admin(user, await require_local_access(connection))
+    return kind
+
+
+@router.post('/{kind}/{tool_id}/choices/{field_name}')
+def installed_choices(tool_id: str, field_name: str, payload: ChoiceRequest,
+                      kind=Depends(installed_choice_kind), service=Depends(get_database_tools)):
+    return service.choices(tool_id, field_name, payload.inputs, payload.search, payload.page, kind=kind)
 
 
 class DraftTrial(Inputs):

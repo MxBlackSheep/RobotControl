@@ -49,7 +49,7 @@ versions, bundled tool details and authoring steps are owned by
 
 ## Backup and restore
 
-`LOCAL_BACKUP_PATH` resolves to `BACKUP_DIR` (default `data/backups`, relative to the application folder).
+The Backup folder setting defaults to `data/backups` under the application folder. It is read at startup.
 SQL Server writes the `.bak` directly to that path, so the SQL Server service account needs
 write access there and RobotControl needs read and delete access. Both must see the folder
 under the same path. The unused `SQL_BACKUP_PATH` setting has been removed; old values in

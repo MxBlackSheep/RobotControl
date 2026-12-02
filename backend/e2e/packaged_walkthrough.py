@@ -50,9 +50,8 @@ with packaged_app.isolated_install(candidate, 'relocated-walkthrough-', 'RobotCo
     summary.update(sql_server=target["server"], database=target["database"])
     password = secrets.token_urlsafe(24)
     packaged_app.seed_auth_storage(relocated, "walkthrough", password)
-    environment = {**os.environ, 'ROBOTCONTROL_AUTO_RECORDING_ENABLED': 'false',
-                   'ROBOTCONTROL_SCHEDULER_AUTOSTART_DELAY_SECONDS': 'disabled',
-                   'PACKAGED_E2E_PORT': str(PORT)}
+    packaged_app.disable_automation(relocated)
+    environment = {**os.environ, 'PACKAGED_E2E_PORT': str(PORT)}
     proc = packaged_app.launch(relocated, environment, PORT)
     try:
         packaged_app.wait_until_serving(proc, PORT, lambda: request('/health'))

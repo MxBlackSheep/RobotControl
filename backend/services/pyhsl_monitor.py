@@ -26,7 +26,7 @@ class PyHslMonitor:
         self.email = email
         self._reading = self._unavailable('unknown', 'PyHSL has not been checked')
         self._checked = None
-        self._protocols = {}
+        self._sessions = {}
         self._read_results = set()
         self._review_rows = None
         self._review_read = None
@@ -46,8 +46,8 @@ class PyHslMonitor:
             result['reviews']['known'] = False
         return result
 
-    def protocol_for_session(self, session_id):
-        return self._protocols.get(session_id.lower())
+    def run_for_session(self, session_id):
+        return self._sessions.get(session_id.lower(), {})
 
     def _reviews(self, runs):
         """Run Control parses every journal for this list, so read it when a run changes or every two minutes."""
@@ -64,8 +64,10 @@ class PyHslMonitor:
         try:
             runs = self.client.get('/runs')['runs']
             if isinstance(runs, list):
-                self._protocols = {row['session_id'].lower(): row['protocol'] for row in runs
-                                   if row.get('session_id') and row.get('protocol')}
+                self._sessions = {
+                    row['session_id'].lower(): {key: row.get(key) for key in ('run_id', 'protocol', 'origin')}
+                    for row in runs if row.get('session_id')
+                }
             reviews = self._reviews(runs)
             if not isinstance(runs, list) or not isinstance(reviews['cases'], list):
                 raise ValueError
@@ -162,9 +164,7 @@ def experiment_runner(method_name):
     match = re.search(r'[\\/]sessions[\\/]([0-9a-f]{32})[\\/]host[\\/]ManagedHost\.hsl$',
                       method_name or '', re.IGNORECASE)
     if not match:
-        return {'runner': 'venus'}
-    result = {'runner': 'pyhsl'}
-    protocol = get_pyhsl_monitor().protocol_for_session(match.group(1))
-    if protocol is not None:
-        result['protocol'] = protocol
-    return result
+        return {'runner': 'venus', 'started_by': 'venus'}
+    run = get_pyhsl_monitor().run_for_session(match.group(1))
+    return {'runner': 'pyhsl', 'protocol': run.get('protocol'), 'run_id': run.get('run_id'),
+            'started_by': 'pyhsl' if run.get('origin') == 'person' else None}

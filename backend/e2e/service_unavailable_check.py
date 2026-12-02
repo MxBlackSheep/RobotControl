@@ -1,4 +1,4 @@
-"""Service-unavailable answers over HTTP for the latest experiment and backup list.
+"""Service-unavailable answers over HTTP for recent experiments and backup list.
 
 Run: .venv/Scripts/python.exe -m backend.e2e.service_unavailable_check
 Needs no SQL Server: the HamiltonVectorDB query is replaced, the backup service is real and
@@ -17,7 +17,7 @@ import shutil
 import tempfile
 import traceback
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -36,7 +36,7 @@ class FakeVectorDb:
     def __init__(self, answer):
         self.answer = answer
 
-    def execute_query(self, query):
+    def execute_query(self, query, params):
         return self.answer
 
 
@@ -59,7 +59,7 @@ def run():
         with TestClient(app, client=('127.0.0.1', 1234)) as client:
             down = FakeVectorDb({'error': 'Login timeout expired'})
             with patch.object(experiments_api, 'get_database_service', return_value=down):
-                response = client.get('/api/experiments/latest')
+                response = client.get('/api/experiments/recent')
             body = response.json()
             check('failing experiment query answers 503', response.status_code == 503, body)
             check('experiment 503 names the database and the reason',
@@ -71,10 +71,11 @@ def run():
 
             row = {'RunGUID': 'g-1', 'MethodName': 'Fixture', 'StartTime': '2026-09-30T08:00:00',
                    'EndTime': None, 'RunState': 'Running'}
-            with patch.object(experiments_api, 'get_database_service', return_value=FakeVectorDb({'rows': [row]})):
-                response = client.get('/api/experiments/latest')
+            with (patch.object(experiments_api, 'get_database_service', return_value=FakeVectorDb({'rows': [row]})),
+                  patch.object(experiments_api, 'get_run_log_store', return_value=Mock(**{'match_recent_runs.return_value': {}}))):
+                response = client.get('/api/experiments/recent')
             check('found experiment still answers 200',
-                  response.status_code == 200 and response.json()['data']['method_name'] == 'Fixture',
+                  response.status_code == 200 and response.json()['data'][0]['name'] == 'Fixture',
                   response.json())
 
             service.backup_dir = str(folder)

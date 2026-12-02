@@ -48,6 +48,14 @@ def isolated_install(candidate, prefix, folder_name):
         yield relocated, target
 
 
+def disable_automation(relocated):
+    config = relocated / "data/config"
+    config.mkdir(parents=True, exist_ok=True)
+    (config / "lab-settings.json").write_text(json.dumps({
+        "automatic_recording": "Off", "scheduler_start_delay": "Off",
+    }), encoding="utf-8")
+
+
 def seed_auth_storage(relocated, username, password):
     from backend.e2e.auth_fixture import seed_admin
     from backend.services.auth import _key_file
