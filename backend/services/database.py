@@ -12,10 +12,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-import pyodbc
-
 from backend.config import settings
-from backend.utils.odbc_driver import build_connection_string
+from backend.utils.odbc_driver import build_connection_string, pyodbc
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +67,8 @@ class DatabaseService:
     # ------------------------------------------------------------------
     def _open_connection(self) -> Tuple[pyodbc.Connection, str]:
         config = self._primary_config
+        if config.get("error"):
+            raise DatabaseConnectionError(config["error"])
         conn_str = build_connection_string(config)
         timeout = config.get("timeout", 5)
 

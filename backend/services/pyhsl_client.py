@@ -1,7 +1,6 @@
 """Machine-token access to the local Run Control instance; never follows redirects."""
 import http.client
 import json
-import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -22,18 +21,19 @@ class PyHslRefusal(PyHslError):
     """Run Control refused the request (HTTP 409)."""
 
 
+PYHSL_INSTALL = Path(r'C:\PyHSL')
+
+
+def pyhsl_install_directory():
+    return PYHSL_INSTALL
+
+
 def pyhsl_data_directory():
-    override = os.environ.get('ROBOTCONTROL_PYHSL_DATA_DIR', '').strip()
-    if override:
-        return Path(override)
-    base = Path(r'C:\PyHSL')
-    try:
-        data = json.loads((base / 'current.json').read_text(encoding='utf-8')).get('data')
-        if isinstance(data, str) and data.strip():
-            return Path(data)
-    except (OSError, ValueError, AttributeError):
-        pass
-    return base / 'data'
+    manifest = pyhsl_install_directory() / 'current.json'
+    data = json.loads(manifest.read_text(encoding='utf-8')).get('data')
+    if not isinstance(data, str) or not data.strip():
+        raise ValueError('Missing PyHSL data folder')
+    return Path(data)
 
 
 class PyHslClient:
@@ -79,8 +79,8 @@ class PyHslClient:
             connection.close()
 
     def _discover(self):
-        folder = Path(self.data_dir or pyhsl_data_directory()) / 'sessions' / 'app'
         try:
+            folder = Path(self.data_dir or pyhsl_data_directory()) / 'sessions' / 'app'
             instance = json.loads((folder / 'instance.json').read_text(encoding='utf-8'))
             # Only these discovery fields are accessed. Bootstrap is never used.
             url = urlsplit(instance['url'])
@@ -92,7 +92,7 @@ class PyHslClient:
                 raise PyHslError('PyHSL discovery URL or identity is invalid')
         except OSError:
             raise PyHslUnavailable('PyHSL discovery is unavailable') from None
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             raise PyHslError('PyHSL discovery is invalid') from None
         health = self._request(url, '/api/v1/health')
         if not isinstance(health, dict) or health.get('instance_id') != instance_id:

@@ -6,10 +6,8 @@ from contextlib import contextmanager
 import logging
 from typing import Iterator, Type
 
-import pyodbc
-
 from backend.config import settings
-from backend.utils.odbc_driver import build_connection_string, resolve_driver_clause
+from backend.utils.odbc_driver import build_connection_string, pyodbc, resolve_driver_clause
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +22,8 @@ def labware_connection(database: str, error_type: Type[Exception], name: str) ->
     inside the ``with`` block) become ``error_type``.
     """
     config = {"trust_server_certificate": "yes", **settings.DB_CONFIG_PRIMARY, "database": database}
+    if config.get("error"):
+        raise error_type(config["error"])
     config["driver"] = resolve_driver_clause(config.get("driver"))
     if not config["driver"]:
         raise error_type("No SQL Server ODBC driver is available")

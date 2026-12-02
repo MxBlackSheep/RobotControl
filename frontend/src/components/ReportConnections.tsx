@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem, Stack, TextField, Typography } from '@mui/material';
+import { AdminSignIn, ChangePassword, FindOutWhy, NewPassword, RemoveConnection, noAuthority } from './SqlAdministratorTasks';
 import { api } from '../services/api';
 import { toolsBase, requestMessage, saveBlob } from './ReportInputs';
 export type Source = { id: string; name: string; server: string; database: string; username: string; driver: string; trust_certificate: boolean; password?: string; revision?: string; access?: 'read' | 'operation' };
@@ -11,28 +12,39 @@ export default function ReportConnections({ open, onClose }: { open: boolean; on
   const [sources, setSources] = useState<Source[]>([]), [source, setSource] = useState<Source>(blank);
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false);
   const [mode, setMode] = useState('existing'), [review, setReview] = useState<any>();
-  const [authority, setAuthority] = useState({ username: '', password: '', windows_auth: false });
+  const [authority, setAuthority] = useState(noAuthority);
+  // The connection SQL Server refused to sign in, and the administrator task open on a connection.
+  const [refused, setRefused] = useState<Source>(), [why, setWhy] = useState<Source>();
+  const [passwordFor, setPasswordFor] = useState<Source>(), [removing, setRemoving] = useState<Source>();
+  const [created, setCreated] = useState<{ account: string; password: string }>();
   const load = () => api.get(`${toolsBase}/sources`).then(r => setSources(r.data));
-  useEffect(() => { if (open) { setError(''); void load().catch(e => setError(requestMessage(e))); } else { setAuthority({ username: '', password: '', windows_auth: false }); setReview(undefined); } }, [open]);
-  const reset = () => { setSource(blank()); setReview(undefined); setMode('existing'); setAuthority({ username: '', password: '', windows_auth: false }); };
-  const work = async (action: () => Promise<void>) => { setBusy(true); setError(''); setNotice(''); try { await action(); } catch (e) { setError(requestMessage(e)); } finally { setBusy(false); } };
+  useEffect(() => { if (open) { setError(''); void load().catch(e => setError(requestMessage(e))); } else { setAuthority(noAuthority()); setReview(undefined); setRefused(undefined); setSource(s => ({ ...s, password: undefined })); } }, [open]);
+  const reset = () => { setSource(blank()); setReview(undefined); setMode('existing'); setAuthority(noAuthority()); };
+  const work = async (action: () => Promise<void>) => { setBusy(true); setError(''); setNotice(''); setRefused(undefined); try { await action(); } catch (e) { setError(requestMessage(e)); } finally { setBusy(false); } };
   const save = () => work(async () => {
     if (mode === 'create') {
       const r = await api.post(`${toolsBase}/sources/access/review`, { ...source, password: undefined, access: 'read' }); setReview(r.data);
     } else {
-      const r = await api.post(`${toolsBase}/sources`, source, { timeout: 120000 }); setNotice(r.data.message); rememberTrust(source); await load(); reset();
+      try {
+        const r = await api.post(`${toolsBase}/sources`, source, { timeout: 120000 }); setNotice(r.data.message); rememberTrust(source); await load(); reset();
+      } catch (e: any) {
+        // Only a refused sign-in has a cause an administrator lookup can name.
+        if (e?.response?.data?.cause === 'sign_in_refused') setRefused({ ...source, password: undefined });
+        throw e;
+      }
     }
   });
   const editing = sources.some(s => s.id === source.id);
   return <Dialog open={open} onClose={() => !busy && onClose()} fullWidth maxWidth="lg">
     <DialogTitle>Database connections</DialogTitle><DialogContent>
-      {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}{notice && <Alert severity="success" sx={{ mb: 2 }}>{notice}</Alert>}
+      {error && <Alert severity="error" sx={{ mb: 2, fontSize: 15 }}
+        action={refused && <Button color="inherit" variant="outlined" size="small" sx={{ whiteSpace: "nowrap" }} onClick={() => setWhy(refused)}>Find out why</Button>}>{error}</Alert>}{notice && <Alert severity="success" sx={{ mb: 2 }}>{notice}</Alert>}
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(220px, 1fr) minmax(0, 2fr)' }, gap: 3, pt: 1 }}>
         <Stack spacing={1}><Typography variant="subtitle1">Saved connections</Typography>
           {sources.map(item => <Box key={item.id} sx={{ p: 1, border: 1, borderColor: 'divider', borderRadius: 1 }}>
             <Typography sx={{ overflowWrap: 'anywhere' }}>{item.name}</Typography><Typography variant="caption">{item.database} · {item.access === 'operation' ? 'Operations' : 'Read-only'}</Typography>
             <Stack direction="row"><Button disabled={busy || !!review} onClick={() => { const { id, name, server, database, username, driver, trust_certificate, access } = item; setSource({ id, name, server, database, username, driver, trust_certificate, access: access || 'read' }); setMode('existing'); }}>Edit</Button>
-              <Button disabled={busy || !!review} color="error" onClick={() => work(async () => { await api.delete(`${toolsBase}/sources/${item.id}`); await load(); if (source.id === item.id) reset(); })}>Remove</Button></Stack>
+              <Button disabled={busy || !!review} color="error" onClick={() => setRemoving(item)}>Remove</Button></Stack>
           </Box>)}
           <Button disabled={busy} onClick={reset}>New connection</Button>
         </Stack>
@@ -43,9 +55,7 @@ export default function ReportConnections({ open, onClose }: { open: boolean; on
           <Typography>Can read tables and view definitions. Cannot change data or run stored procedures.</Typography>
           <Box component="details"><Typography component="summary">Technical details</Typography><Typography variant="body2">{review.grants.join(' · ')}</Typography></Box>
           <Typography variant="body2">Choose an account allowed to create SQL logins. Its credentials are not saved.</Typography>
-          <FormControlLabel label="Use RobotControl's Windows account" control={<Checkbox checked={authority.windows_auth} disabled={busy} onChange={(_, v) => setAuthority(a => ({ ...a, windows_auth: v }))} />} />
-          {!authority.windows_auth && <><TextField label="SQL administrator" autoComplete="off" value={authority.username} disabled={busy} onChange={e => setAuthority(a => ({ ...a, username: e.target.value }))} />
-            <TextField label="Administrator password" type="password" autoComplete="new-password" value={authority.password} disabled={busy} onChange={e => setAuthority(a => ({ ...a, password: e.target.value }))} /></>}
+          <AdminSignIn value={authority} onChange={setAuthority} disabled={busy} />
           <Button onClick={() => saveBlob(new Blob([review.sql], { type: 'text/plain' }), 'create-read-only.sql')}>Download SQL for your administrator</Button>
         </Stack> : <Stack spacing={2}>
           <TextField select size="small" label="Account setup" value={mode} disabled={busy || editing} onChange={e => { setMode(e.target.value); if (e.target.value === 'create') setSource(s => ({ ...s, access: 'read' })); }}>
@@ -57,6 +67,7 @@ export default function ReportConnections({ open, onClose }: { open: boolean; on
             type={key === 'password' ? 'password' : 'text'} value={source[key] || ''} autoComplete={key === 'password' ? 'new-password' : 'off'}
             helperText={key === 'username' && mode === 'create' ? 'A new SQL login, e.g. RobotControl_ReadOnly. Do not enter an existing administrator login.' : key === 'password' && editing ? 'Leave blank to keep the saved password.' : undefined}
             onChange={e => setSource(s => ({ ...s, [key]: key === 'password' && !e.target.value ? undefined : e.target.value, ...(key === 'server' && !editing ? { trust_certificate: trustPreferences()[e.target.value] ?? false } : {}) }))} />)}
+          {editing && source.access === 'read' && <Button disabled={busy} sx={{ alignSelf: 'flex-start' }} onClick={() => setPasswordFor(sources.find(s => s.id === source.id))}>Change password</Button>}
           <Box component="details"><Typography component="summary">Details</Typography><Stack spacing={2} sx={{ mt: 2 }}>
             <TextField size="small" label="Connection ID" value={source.id} disabled={busy || editing} onChange={e => setSource(s => ({ ...s, id: e.target.value }))} />
             <TextField size="small" label="ODBC driver" value={source.driver} disabled={busy} onChange={e => setSource(s => ({ ...s, driver: e.target.value }))} />
@@ -67,12 +78,21 @@ export default function ReportConnections({ open, onClose }: { open: boolean; on
         </Stack>}
       </Box>
     </DialogContent><DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}>
-      {review && <><Button disabled={busy} onClick={() => { setReview(undefined); setAuthority({ username: '', password: '', windows_auth: false }); }}>Back</Button>
+      {review && <><Button disabled={busy} onClick={() => { setReview(undefined); setAuthority(noAuthority()); }}>Back</Button>
         <Button variant="contained" disabled={busy} onClick={() => work(async () => {
-          try { const r = await api.post(`${toolsBase}/sources/access/create`, { token: review.token, ...authority }, { timeout: 120000 }); setNotice(r.data.message); rememberTrust(source); await load(); reset(); }
-          finally { setAuthority({ username: '', password: '', windows_auth: false }); setReview(undefined); }
+          try { const r = await api.post(`${toolsBase}/sources/access/create`, { token: review.token, ...authority }, { timeout: 120000 }); setNotice(r.data.message); setCreated({ account: review.account, password: r.data.password }); rememberTrust(source); await load(); reset(); }
+          finally { setAuthority(noAuthority()); setReview(undefined); }
         })}>Create account</Button></>}
       <Button disabled={busy} onClick={onClose}>Close</Button></DialogActions>
+    <Dialog open={!!created} fullWidth maxWidth="sm">
+      <DialogTitle sx={{ overflowWrap: 'anywhere' }}>Password for {created?.account}</DialogTitle>
+      <DialogContent>{created && <NewPassword password={created.password} />}</DialogContent>
+      <DialogActions><Button variant="contained" onClick={() => setCreated(undefined)}>Done</Button></DialogActions>
+    </Dialog>
+    {why && <FindOutWhy source={why} onClose={() => setWhy(undefined)} />}
+    {passwordFor && <ChangePassword source={passwordFor} onClose={() => void load().catch(e => setError(requestMessage(e))).finally(() => setPasswordFor(undefined))} />}
+    {removing && <RemoveConnection source={removing} onClose={() => setRemoving(undefined)}
+      onRemoved={message => { setRemoving(undefined); void work(async () => { setNotice(message); if (source.id === removing.id) reset(); await load(); }); }} />}
   </Dialog>;
 }
 

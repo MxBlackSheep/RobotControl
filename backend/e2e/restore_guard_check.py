@@ -28,9 +28,9 @@ def queued_during_restore():
             paused, release = threading.Event(), threading.Event()
             execute = engine._execute_job
 
-            def dispatch(schedule, execution):
+            def dispatch(schedule, execution, start_lock):
                 try:
-                    execute(schedule, execution)
+                    execute(schedule, execution, start_lock)
                 finally:
                     engine._running = False
                     paused.set()

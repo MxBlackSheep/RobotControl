@@ -14,15 +14,61 @@ identity, and no production route is added for tests. Failure cases:
 Each caller stops only the process it started (in its finally block); nothing here stops
 or calls a shutdown route on a server it did not start.
 """
+from contextlib import contextmanager
 from http.cookies import SimpleCookie
 import json
 import os
+from pathlib import Path
+import secrets
+import shutil
 import socket
 import subprocess
+import tempfile
 import time
 import urllib.request
+from unittest.mock import patch
 
 import psutil
+
+
+@contextmanager
+def isolated_install(candidate, prefix, folder_name):
+    """Keep the test SQL port exclusively bound, without a listener, through shutdown."""
+    output = Path(__file__).resolve().parents[2] / 'test-output'
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=output) as temp, socket.socket() as reservation:
+        relocated = Path(temp) / folder_name
+        shutil.copytree(candidate, relocated, ignore=shutil.ignore_patterns('data'))
+        reservation.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        reservation.bind(('127.0.0.1', 0))
+        target = dict(server=f'127.0.0.1,{reservation.getsockname()[1]}',
+                      database='rc_packaged_' + secrets.token_hex(12))
+        folder = relocated / 'data/config'
+        folder.mkdir(parents=True)
+        (folder / 'built-in-connection.json').write_text(json.dumps(target), encoding='utf-8')
+        yield relocated, target
+
+
+def seed_auth_storage(relocated, username, password):
+    from backend.e2e.auth_fixture import seed_admin
+    from backend.services.auth import _key_file
+    from backend.services.auth_database import AuthDatabase
+    from backend.utils.data_paths import get_path_manager
+
+    data = relocated / "data"
+    with patch.multiple(get_path_manager(), data_path=data, config_path=data / "config"):
+        seed_admin(AuthDatabase(), username, password)
+        _key_file()
+
+
+def check_sql_target(request, token, target):
+    failure = "the app's built-in SQL target is not the test target"
+    try:
+        entry = request('/api/monitoring/databases', token=token)['data']['built_in']
+        observed = {key: entry[key] for key in ('id', 'server', 'database', 'state')}
+    except Exception as error:
+        raise AssertionError(f'{failure}: {error}') from error
+    if observed != dict(target, id='built-in', state='failed'):
+        raise AssertionError(f'{failure}: expected {target} to be disconnected, got {observed}')
 
 
 def port(default):

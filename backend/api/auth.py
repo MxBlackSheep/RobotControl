@@ -192,6 +192,11 @@ async def login(
     )
     return signed_in_reply(result, http_request)
 
+@router.get("/sign-up")
+async def sign_up_availability(connection: ConnectionContext = Depends(get_connection_context)):
+    return ResponseFormatter.success(data={"allowed": connection.is_local})
+
+
 @router.post("/register")
 async def register(
     request: RegisterRequest,
@@ -202,6 +207,13 @@ async def register(
     """
     Register a new user account and issue tokens.
     """
+    if not connection.is_local:
+        logger.warning("Refused remote registration from %s", connection.client_ip)
+        return ResponseFormatter.error(
+            message="Accounts are created at the lab PC.",
+            error_code="REGISTRATION_REMOTE",
+            status_code=403,
+        )
     try:
         auth_service.register_user(request.username.strip(), request.email.lower(), request.password)
         client_info = {

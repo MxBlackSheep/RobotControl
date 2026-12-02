@@ -839,9 +839,11 @@ def list_schedules(
 
     next_run_times = scheduler.get_next_run_times()
     last_run_times = db_mgr.get_last_run_times()
+    latest_earlier_starts = db_mgr.latest_earlier_starts()
     schedule_list = []
     for schedule in schedules:
         payload = _schedule_payload(schedule)
+        payload['earlier_start'] = latest_earlier_starts.get(schedule.schedule_id)
         payload['last_run'] = last_run_times.get(schedule.schedule_id)
         payload['next_run'] = (
             next_run_times.get(schedule.schedule_id)
@@ -1035,6 +1037,25 @@ def update_schedule(
             details={"schedule_id": schedule_id, "error": str(e)},
         )
         raise HTTPException(status_code=500, detail="Internal server error")
+
+
+class CancelRunRequest(BaseModel):
+    due_time: datetime
+
+
+@router.post("/{schedule_id}/cancel-run")
+def cancel_schedule_run(schedule_id: str, payload: CancelRunRequest,
+                        current_user: dict = Depends(get_current_user),
+                        connection: ConnectionContext = Depends(require_local_access)):
+    if current_user.get('role') not in ('admin', 'user'):
+        raise HTTPException(status_code=403, detail='Insufficient permissions')
+    scheduler, _, _ = get_services()
+    actor = current_user.get('username') or current_user.get('user_id', 'system')
+    execution = scheduler.cancel_run(schedule_id, payload.due_time, actor)
+    log_action(actor=actor, action='cancel_schedule_run', scope='scheduling',
+               client_ip=connection.client_ip, success=True,
+               details={'schedule_id': schedule_id, 'execution_id': execution.execution_id})
+    return ApiResponse(success=True, message='Run cancelled', data=execution.to_dict())
 
 
 @router.post("/{schedule_id}/recovery/require")

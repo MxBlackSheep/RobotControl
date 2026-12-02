@@ -113,6 +113,9 @@ class SchedulingDatabaseManager:
     def get_last_run_times(self) -> Dict[str, str]:
         return self.sqlite_db.get_last_run_times()
 
+    def latest_earlier_starts(self) -> Dict[str, dict]:
+        return self.sqlite_db.latest_earlier_starts()
+
     def update_scheduled_experiment(
         self,
         experiment: ScheduledExperiment,

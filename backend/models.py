@@ -121,6 +121,7 @@ class ScheduledExperiment:
     protocol_id: Optional[str] = None
     parameters: Dict[str, Any] = None
     protocol_revision: Optional[str] = None
+    inactive_reason: Optional[str] = None
     
     def __post_init__(self):
         """Initialize default values after creation"""
@@ -168,6 +169,7 @@ class ScheduledExperiment:
             "prerequisites": self.prerequisites,
             "preparation": self.preparation,
             "notification_contacts": self.notification_contacts,
+            "inactive_reason": self.inactive_reason,
             "recovery_required": self.recovery_required,
             "recovery_note": self.recovery_note,
             "recovery_marked_at": self.recovery_marked_at.isoformat() if self.recovery_marked_at else None,
@@ -231,6 +233,7 @@ class ScheduledExperiment:
             prerequisites=data.get("prerequisites", []),
             preparation=data.get("preparation"),
             notification_contacts=data.get("notification_contacts", []),
+            inactive_reason=data.get("inactive_reason"),
             recovery_required=data.get("recovery_required", False),
             recovery_note=data.get("recovery_note"),
             recovery_marked_at=recovery_marked_at,
@@ -503,6 +506,9 @@ class JobExecution:
     hamilton_command: Optional[str] = None
     created_at: Optional[datetime] = None
     pyhsl: Optional[Dict[str, Any]] = None
+    due_time: Optional[datetime] = None
+    cancelled_by: Optional[str] = None
+    schedule_snapshot: Optional[Dict[str, Any]] = None
     
     def __post_init__(self):
         """Initialize default values after creation"""
@@ -523,6 +529,9 @@ class JobExecution:
             "error_message": self.error_message,
             "hamilton_command": self.hamilton_command,
             "pyhsl": self.pyhsl,
+            "due_time": self.due_time.isoformat() if self.due_time else None,
+            "cancelled_by": self.cancelled_by,
+            "schedule_snapshot": self.schedule_snapshot,
             "created_at": self.created_at.isoformat() if self.created_at else None
         }
     
@@ -540,6 +549,10 @@ class JobExecution:
             error_message=data.get("error_message"),
             hamilton_command=data.get("hamilton_command"),
             pyhsl=json.loads(data['pyhsl']) if isinstance(data.get('pyhsl'), str) else data.get('pyhsl'),
+            due_time=parse_iso_datetime_to_local(data.get('due_time')),
+            cancelled_by=data.get('cancelled_by'),
+            schedule_snapshot=(json.loads(data['schedule_snapshot']) if isinstance(data.get('schedule_snapshot'), str)
+                               else data.get('schedule_snapshot')),
             created_at=parse_iso_datetime_to_local(data.get("created_at"))
         )
 

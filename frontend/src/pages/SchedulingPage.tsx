@@ -17,6 +17,7 @@ import InspectionWorkspace, { pinnedBarSx, usePhoneWorkspace } from '../componen
 import PhoneRuns from '../components/scheduling/PhoneRuns';
 import SectionPanel from '../components/SectionPanel';
 import RecoverySafetyPanel from '../components/scheduling/RecoverySafetyPanel';
+import EarlierStartNote from '../components/scheduling/EarlierStartNote';
 import ImprovedScheduleForm from '../components/scheduling/ImprovedScheduleForm';
 import NotificationContactsPanel from '../components/scheduling/NotificationContactsPanel';
 import NotificationEmailSettingsPanel from '../components/scheduling/NotificationEmailSettingsPanel';
@@ -243,12 +244,14 @@ const SchedulingPage: React.FC = () => {
           <Typography variant="body2" color="text.secondary">Expected duration {formatDuration(schedule.estimated_duration)}</Typography>
         </Box>}
         {schedule.review_reason && <Alert severity="warning" sx={{ m: 2 }}>Needs review: {schedule.review_reason}</Alert>}
+        {!schedule.is_active && schedule.inactive_reason && <Alert severity="warning" sx={{ m: 2 }}>{schedule.inactive_reason}</Alert>}
         {preparationBlocked && <Alert severity="warning" sx={{ m: 2 }}>
           <StatusChip {...stateChip[schedule.preparation_state!]} />
           <Typography variant="body2">The next run will not start. {schedule.preparation_review_reason ?? stateChip[schedule.preparation_state!].label}</Typography>
         </Alert>}
         {schedule.recovery_required && <Alert severity="warning" sx={{ m: 2 }} action={<Button color="inherit" onClick={() => setCurrentTab(1)}>Review recovery</Button>}>Held</Alert>}
         {waitingReason && <Alert severity="warning" sx={{ m: 2 }}>Waiting: {waitingReason}</Alert>}
+        {schedule.earlier_start && <EarlierStartNote request={schedule.earlier_start} />}
         <Box component="dl" sx={{ m: 0 }}>
           {facts.map(([name, value]) => <ListRow key={name} columns="136px minmax(0, 1fr)" sx={{ height: 'auto', minHeight: layout.row, py: 1, '& > *': { whiteSpace: 'normal', overflowWrap: 'anywhere' } }}>
             <Typography component="dt" variant="body2" color="text.secondary">{name}</Typography><Typography component="dd" variant="body2" sx={{ m: 0 }}>{value}</Typography>

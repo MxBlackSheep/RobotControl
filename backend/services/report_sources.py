@@ -9,23 +9,69 @@ import uuid
 from pathlib import Path
 from typing import Literal
 
-import pyodbc
 from pydantic import BaseModel, ConfigDict, Field
 from backend.services.database_packages import LOOKUP_ORDERS, PackageError, IDENTIFIER
 from backend.utils.filesystem import replace_file
+from backend.utils.odbc_driver import pyodbc
 from backend.utils.secret_cipher import encrypt_secret, decrypt_secret
 
 
-class ReportSource(BaseModel):
+class ExcessPermissions(PackageError):
+    pass
+
+
+class SignInRefused(PackageError):
+    pass
+
+
+_KEEP_WRITER = object()
+
+
+def odbc_connection_string(settings):
+    # Brace every value so credentials and names cannot add connection settings.
+    def quoted(value):
+        return '{' + str(value).replace('}', '}}') + '}'
+    return ';'.join(f'{key}={quoted(value)}' for key, value in settings.items())
+
+
+def sql_error_codes(exc):
+    args = getattr(exc, 'args', ())
+    state = str(args[0]) if args and re.fullmatch(r'[A-Z0-9]{5}', str(args[0])) else None
+    return state, {int(n) for arg in args[1:] for n in re.findall(r'\((-?\d+)\)', str(arg))}
+
+
+def connection_failure(source, exc, *, signing_in):
+    """A plain reason for a failed ODBC connection or query, from the driver's codes only."""
+    state, native = sql_error_codes(exc)
+    account, server, database = source['username'], source['server'], source['database']
+    if 4060 in native:
+        return PackageError(f"'{account}' cannot open database '{database}'. Check the database name and that the account has access to it.")
+    if signing_in and state == '28000' and 18456 in native:
+        # SQL Server gives one answer for an unknown account, a wrong password and a disabled account, on purpose.
+        return SignInRefused(f"SQL Server refused the sign-in as '{account}'. The account name, its upper and lower case, "
+                "or the password is wrong, or the account is disabled.")
+    # 08001 also covers a certificate this PC does not trust (a Windows security code); that is not "not reachable".
+    if state == '08001' and any(code < -1000 for code in native):
+        return PackageError(f"SQL Server '{server}' answered, but this PC does not trust its certificate. "
+                "Turn on Trust server certificate only for a server you know.")
+    if state in ('08001', 'HYT00'):
+        return PackageError(f"Cannot reach SQL Server '{server}'. Check the server name and that the server is running.")
+    return PackageError(f"Cannot use connection '{source['name']}'. Check the connection settings, account permissions and query.")
+
+
+class ConnectionSettings(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    id: str = Field(pattern=IDENTIFIER)
-    name: str = Field(min_length=1, max_length=100)
     server: str = Field(min_length=1, max_length=300)
     database: str = Field(min_length=1, max_length=128)
     username: str = Field(min_length=1, max_length=128)
-    password: str | None = Field(default=None, max_length=1000)
     driver: str = Field(default='ODBC Driver 17 for SQL Server', max_length=128)
     trust_certificate: bool = False
+
+
+class ReportSource(ConnectionSettings):
+    id: str = Field(pattern=IDENTIFIER)
+    name: str = Field(min_length=1, max_length=100)
+    password: str | None = Field(default=None, max_length=1000)
     access: Literal['read', 'operation'] = 'read'
 
 
@@ -33,11 +79,11 @@ def _check_database_permissions(cursor, allowed):
     permissions = {r[0] for r in cursor.execute("SELECT permission_name FROM sys.fn_my_permissions(NULL, 'DATABASE')").fetchall()}
     denied = permissions - allowed['DATABASE']
     if denied:
-        raise PackageError(f'Report account has database permission {sorted(denied)[0]}. Use a dedicated SELECT-only account.')
+        raise ExcessPermissions(f'Report account has database permission {sorted(denied)[0]}. Use a dedicated SELECT-only account.')
     # Per-user IMPERSONATE and other securables are outside database/object grants.
     extra = cursor.execute("SELECT TOP 1 permission_name FROM sys.database_permissions WHERE grantee_principal_id IN (SELECT principal_id FROM sys.user_token) AND state IN ('G','W') AND class NOT IN (0,1,3)").fetchone()
     if extra:
-        raise PackageError(f'Report account has additional permission {extra[0]}. Use a dedicated SELECT-only account.')
+        raise ExcessPermissions(f'Report account has additional permission {extra[0]}. Use a dedicated SELECT-only account.')
     for scope, objects in (
         # SQL Server's guest owns an empty guest schema in system databases.
         # It has no CREATE TABLE permission; ignore that empty placeholder only.
@@ -46,10 +92,10 @@ def _check_database_permissions(cursor, allowed):
     ):
         denied = cursor.execute(f"SELECT TOP 1 securable, permission_name FROM ({objects}) AS objects CROSS APPLY sys.fn_my_permissions(securable, '{scope}') AS permissions WHERE permission_name NOT IN ('SELECT','VIEW DEFINITION')").fetchone()
         if denied:
-            raise PackageError(f'Report account has {denied[1]} on {denied[0]}. Use SELECT-only access.')
+            raise ExcessPermissions(f'Report account has {denied[1]} on {denied[0]}. Use SELECT-only access.')
 
 
-def assert_read_only(conn):
+def assert_read_only(cursor, *, mapped_databases=()):
     """Conservatively reject effective grants beyond reading, at every SQL scope.
 
     No probe writes or permission changes. Called for each opened connection, so
@@ -63,26 +109,25 @@ def assert_read_only(conn):
         'SCHEMA': {'SELECT', 'VIEW DEFINITION'},
         'OBJECT': {'SELECT', 'VIEW DEFINITION'},
     }
-    with conn.cursor() as cursor:
-        permissions = {r[0] for r in cursor.execute("SELECT permission_name FROM sys.fn_my_permissions(NULL, 'SERVER')").fetchall()}
-        denied = permissions - allowed['SERVER']
-        if denied:
-            raise PackageError(f'Report account has server permission {sorted(denied)[0]}. Use a dedicated SELECT-only account.')
-        if 'VIEW ANY DATABASE' not in permissions:
-            raise PackageError('Report account needs VIEW ANY DATABASE so access to other databases can be checked.')
-        extra = cursor.execute("SELECT TOP 1 permission_name FROM sys.server_permissions WHERE grantee_principal_id IN (SELECT principal_id FROM sys.login_token) AND state IN ('G','W') AND class<>100 AND NOT (class=105 AND permission_name='CONNECT')").fetchone()
-        if extra:
-            raise PackageError(f'Report account has additional server permission {extra[0]}. Use a dedicated SELECT-only account.')
-        original = cursor.execute('SELECT DB_NAME()').fetchone()[0]
-        # Check all accessible user databases, including permissions reached by
-        # three-part table names. System temp objects are outside report data.
-        names = [r[0] for r in cursor.execute("SELECT name FROM sys.databases WHERE database_id<>2 AND HAS_DBACCESS(name)=1").fetchall()]
-        try:
-            for name in set(names + [original]):
-                cursor.execute('USE [' + name.replace(']', ']]') + ']')
-                _check_database_permissions(cursor, allowed)
-        finally:
-            cursor.execute('USE [' + original.replace(']', ']]') + ']')
+    permissions = {r[0] for r in cursor.execute("SELECT permission_name FROM sys.fn_my_permissions(NULL, 'SERVER')").fetchall()}
+    denied = permissions - allowed['SERVER']
+    if denied:
+        raise ExcessPermissions(f'Report account has server permission {sorted(denied)[0]}. Use a dedicated SELECT-only account.')
+    if 'VIEW ANY DATABASE' not in permissions:
+        raise PackageError('Report account needs VIEW ANY DATABASE so access to other databases can be checked.')
+    extra = cursor.execute("SELECT TOP 1 permission_name FROM sys.server_permissions WHERE grantee_principal_id IN (SELECT principal_id FROM sys.login_token) AND state IN ('G','W') AND class<>100 AND NOT (class=105 AND permission_name='CONNECT')").fetchone()
+    if extra:
+        raise ExcessPermissions(f'Report account has additional server permission {extra[0]}. Use a dedicated SELECT-only account.')
+    original = cursor.execute('SELECT DB_NAME()').fetchone()[0]
+    # Check all accessible user databases, including permissions reached by
+    # three-part table names. System temp objects are outside report data.
+    names = [r[0] for r in cursor.execute("SELECT name FROM sys.databases WHERE database_id<>2 AND HAS_DBACCESS(name)=1").fetchall()]
+    try:
+        for name in set(names + [original]).union(mapped_databases):
+            cursor.execute('USE [' + name.replace(']', ']]') + ']')
+            _check_database_permissions(cursor, allowed)
+    finally:
+        cursor.execute('USE [' + original.replace(']', ']]') + ']')
 
 
 def _upgrade_sources(state):
@@ -97,11 +142,16 @@ class ReportSources:
     def __init__(self, root):
         self.path = Path(root) / 'report-sources.json'
         self.lock = threading.RLock()
+        self.account_lock = threading.RLock()
+        self._removing = None
         if self.path.exists():
             from backend.services.stored_data import upgrade_json, UpgradeStopped
             try:
                 upgrade_json(self.path, {2: _upgrade_sources})
                 self.state = json.loads(self.path.read_text('utf-8'))
+                for source in self.state['sources'].values():
+                    if 'revision' not in source:
+                        source['revision'] = uuid.uuid4().hex
             except UpgradeStopped as exc:
                 raise PackageError(str(exc), 409) from exc
         else:
@@ -131,14 +181,12 @@ class ReportSources:
             return self.get(self.state['operation_bindings'].get(package_id), 'operation')
 
     def bind_operation(self, package_id, source_id):
-        with self.lock:
-            if source_id:
-                self.get(source_id, 'operation')
-            state = copy.deepcopy(self.state)
-            state['operation_bindings'][package_id] = source_id
-            self._save(state)
+        self.bind(package_id, operation_source=source_id)
 
     def _save(self, state):
+        if self._removing is not None and self._removal_blocker(state, self._removing):
+            # An assignment cannot claim the login while its SQL deletion is in flight.
+            raise PackageError('This connection is being removed. Choose another connection.', 409)
         temporary = self.path.with_suffix('.tmp')
         temporary.write_text(json.dumps(state), encoding='utf-8')
         replace_file(temporary, self.path)
@@ -151,34 +199,57 @@ class ReportSources:
 
     def save(self, source):
         value = source.model_dump(exclude={'password'})
-        with self.lock:
-            old = self.state['sources'].get(source.id, {})
+        # A verified login must not be rotated or removed before its profile is saved.
+        with self.account_lock:
+            with self.lock:
+                old = self.state['sources'].get(source.id, {})
             if old and old.get('access', 'read') != source.access:
                 raise PackageError('Create a separate connection when changing its access type.')
-        if source.password is not None:
-            value['password_encrypted'] = encrypt_secret(source.password)
-        else:
-            value['password_encrypted'] = old.get('password_encrypted')
-        if not value['password_encrypted']:
-            raise PackageError('Enter the account password.')
-        value['revision'] = uuid.uuid4().hex
-        with self.open(value):
-            pass
-        with self.lock:
-            state = copy.deepcopy(self.state)
-            state['sources'][source.id] = value
-            self._save(state)
+            if source.password is not None:
+                value['password_encrypted'] = encrypt_secret(source.password)
+            else:
+                value['password_encrypted'] = old.get('password_encrypted')
+            if not value['password_encrypted']:
+                raise PackageError('Enter the account password.')
+            value['revision'] = uuid.uuid4().hex
+            with self.open(value):
+                pass
+            with self.lock:
+                state = copy.deepcopy(self.state)
+                state['sources'][source.id] = value
+                self._save(state)
         return {'message': 'Connection and effective read permissions checked.' if source.access == 'read' else 'Operation connection checked and saved.'}
 
-    def remove(self, source_id):
-        with self.lock:
-            if source_id == self.state.get('viewer_source'):
-                raise PackageError('Tables and Stored procedures use this connection. Choose another in Database settings first.', 409)
-            if any(source_id in mapping.values() for mapping in self.state['bindings'].values()) or source_id in self.state['operation_bindings'].values():
-                raise PackageError('This connection is assigned to a package. Change its mappings first.', 409)
-            state = copy.deepcopy(self.state)
-            state['sources'].pop(source_id, None)
-            self._save(state)
+    @staticmethod
+    def _removal_blocker(state, source_id):
+        if source_id == state.get('viewer_source'):
+            return 'Tables and Stored procedures use this connection. Choose another in Database settings first.'
+        if any(source_id in mapping.values() for mapping in state['bindings'].values()) or source_id in state['operation_bindings'].values():
+            return 'This connection is assigned to a package. Change its mappings first.'
+        return None
+
+    def remove(self, source_id, before_remove=None):
+        with self.account_lock:
+            with self.lock:
+                blocker = self._removal_blocker(self.state, source_id)
+                if blocker:
+                    raise PackageError(blocker, 409)
+                self._removing = source_id
+            try:
+                if before_remove:
+                    before_remove()
+                with self.lock:
+                    state = copy.deepcopy(self.state)
+                    state['sources'].pop(source_id, None)
+                    try:
+                        self._save(state)
+                    except OSError:
+                        if before_remove:
+                            raise PackageError('The login was deleted. RobotControl could not remove the saved connection.') from None
+                        raise
+            finally:
+                with self.lock:
+                    self._removing = None
 
     @staticmethod
     def aliases(manifest):
@@ -189,12 +260,18 @@ class ReportSources:
         with self.lock:
             return dict(self.state['bindings'].get(package_id, {}))
 
-    def bind(self, package_id, aliases, mapping):
+    def bind(self, package_id, aliases=(), mapping=None, *, operation_source=_KEEP_WRITER):
+        """Save the supplied assignments together. An explicit None clears the writer."""
         with self.lock:
-            if set(mapping) != set(aliases) or any(x not in self.state['sources'] or self.state['sources'][x].get('access', 'read') != 'read' for x in mapping.values()):
-                raise PackageError('Choose a report connection for every source alias.')
             state = copy.deepcopy(self.state)
-            state['bindings'][package_id] = mapping
+            if mapping is not None:
+                if set(mapping) != set(aliases) or any(x not in state['sources'] or state['sources'][x].get('access', 'read') != 'read' for x in mapping.values()):
+                    raise PackageError('Choose a report connection for every source alias.')
+                state['bindings'][package_id] = dict(mapping)
+            if operation_source is not _KEEP_WRITER:
+                if operation_source:
+                    self.get(operation_source, 'operation')
+                state['operation_bindings'][package_id] = operation_source
             self._save(state)
 
     def unbind(self, package_id):
@@ -213,24 +290,22 @@ class ReportSources:
 
     @contextmanager
     def open(self, source):
-        # Braced ODBC values prevent connection-string injection through passwords.
-        def quoted(value):
-            return '{' + str(value).replace('}', '}}') + '}'
         config = {'DRIVER': source['driver'], 'SERVER': source['server'], 'DATABASE': source['database'],
                   'UID': source['username'], 'PWD': decrypt_secret(source['password_encrypted']),
                   'Encrypt': 'yes', 'TrustServerCertificate': 'yes' if source['trust_certificate'] else 'no'}
         conn = None
         try:
-            conn = pyodbc.connect(';'.join(f'{k}={quoted(v)}' for k, v in config.items()), timeout=8)
+            conn = pyodbc.connect(odbc_connection_string(config), timeout=8)
             conn.timeout = 30
             if source['access'] == 'read':
-                assert_read_only(conn)
+                with conn.cursor() as cursor:
+                    assert_read_only(cursor)
             else:
                 conn.execute('SELECT DB_NAME()').fetchone()
             yield conn
         except pyodbc.Error as exc:
             # Driver errors can disclose addresses/usernames; never expose passwords.
-            raise PackageError(f"Cannot use connection '{source['name']}'. Check the connection settings, account permissions and query.") from exc
+            raise connection_failure(source, exc, signing_in=conn is None) from None
         finally:
             if conn is not None:
                 conn.close()

@@ -10,11 +10,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 import logging
-import os
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 import pyodbc
 
+from backend.legacy_settings import lab_setting
 from backend.services.labware_connection import labware_connection
 
 logger = logging.getLogger(__name__)
@@ -129,7 +129,7 @@ class TipTrackingService:
     """Read/write operations for labware tip tracking."""
 
     def __init__(self) -> None:
-        self._database = os.getenv("ROBOTCONTROL_LABWARE_DATABASE", "Labwares")
+        self._database = lab_setting("ROBOTCONTROL_LABWARE_DATABASE", "Labwares")
 
     def _get_connection(self):
         return labware_connection(self._database, TipTrackingDatabaseError, "Labware")

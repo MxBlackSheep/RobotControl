@@ -16,7 +16,6 @@ import secrets
 import shutil
 import subprocess
 import sys
-import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -46,21 +45,19 @@ def request(path, body=None, token=None):
         return json.loads(response.read())
 
 
-summary = dict(candidate=str(candidate), sql_server='127.0.0.1,1 (deliberately unreachable)', automation_disabled=True)
-with tempfile.TemporaryDirectory(prefix='relocated-walkthrough-', dir=ROOT / 'test-output') as temp:
-    relocated = Path(temp) / 'RobotControl'
-    shutil.copytree(candidate, relocated, ignore=shutil.ignore_patterns('data'))
+summary = dict(candidate=str(candidate), automation_disabled=True)
+with packaged_app.isolated_install(candidate, 'relocated-walkthrough-', 'RobotControl') as (relocated, target):
+    summary.update(sql_server=target["server"], database=target["database"])
     password = secrets.token_urlsafe(24)
+    packaged_app.seed_auth_storage(relocated, "walkthrough", password)
     environment = {**os.environ, 'ROBOTCONTROL_AUTO_RECORDING_ENABLED': 'false',
                    'ROBOTCONTROL_SCHEDULER_AUTOSTART_DELAY_SECONDS': 'disabled',
-                   'ROBOTCONTROL_ADMIN_USERNAME': 'walkthrough', 'ROBOTCONTROL_ADMIN_PASSWORD': password,
-                   'ROBOTCONTROL_ACCESS_TOKEN_SECRET': secrets.token_urlsafe(32),
-                   'ROBOTCONTROL_REFRESH_TOKEN_SECRET': secrets.token_urlsafe(32),
-                   'VM_SQL_SERVER': '127.0.0.1,1', 'PACKAGED_E2E_PORT': str(PORT)}
+                   'PACKAGED_E2E_PORT': str(PORT)}
     proc = packaged_app.launch(relocated, environment, PORT)
     try:
         packaged_app.wait_until_serving(proc, PORT, lambda: request('/health'))
         token = packaged_app.sign_in(PORT, 'walkthrough', password)
+        packaged_app.check_sql_target(request, token, target)
         request('/api/auth/change-password', dict(current_password=password, new_password=secrets.token_urlsafe(24)), token)
         subprocess.run(['node', str(ROOT / 'frontend/e2e/packaged-walkthrough.cjs')], cwd=ROOT / 'frontend', check=True,
                        env={**environment, 'WALKTHROUGH_TOKEN': token, 'WALKTHROUGH_EVIDENCE': str(evidence)})

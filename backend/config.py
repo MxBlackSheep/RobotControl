@@ -2,32 +2,49 @@
 Simplified Configuration Management for RobotControl Backend
 """
 
-import os
+import json
+import logging
 from pathlib import Path
 
+from backend.legacy_settings import lab_setting
 from backend.utils.data_paths import get_path_manager
 
 
-from dotenv import load_dotenv
-load_dotenv(Path(__file__).with_name(".env"))
+def _built_in_target(folder: Path) -> dict:
+    path = folder / "built-in-connection.json"
+    try:
+        target = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(target, dict) or target.keys() != {"server", "database"}:
+            raise ValueError("expected an object with server and database")
+        for key, value in target.items():
+            if not isinstance(value, str) or not value.strip() or not value.isprintable():
+                raise ValueError(f"{key} must be a non-empty, printable string")
+            # Both values enter ODBC attributes. The database also names a backup file
+            # and a bracketed SQL identifier in backup/restore scripts.
+            forbidden = ";{}" if key == "server" else ';{}<>:"/\\|?*]'
+            if any(char in value for char in forbidden) or (key == "database" and "$(" in value):
+                raise ValueError(f"{key} contains an unsupported character")
+            target[key] = value.strip()
+        return target
+    except FileNotFoundError:
+        return {"server": r"LOCALHOST\HAMILTON", "database": "EvoYeast"}
+    except (OSError, ValueError) as exc:
+        error = f"Invalid {path.name}: {exc}"
+        logging.getLogger(__name__).error(error)
+        return {"server": None, "database": None, "error": error}
+
 
 class Settings:
     """Simplified settings configuration"""
     
-    # Database configuration - easily configurable via environment variables
-    # Development VM SQL Server
-    VM_SQL_SERVER: str = os.getenv("VM_SQL_SERVER", "192.168.3.21,50131")
-    VM_SQL_USER: str = os.getenv("VM_SQL_USER", "Hamilton") 
-    VM_SQL_PASSWORD: str = os.getenv("VM_SQL_PASSWORD", "mkdpw:V43")
-    
     # Backup folder, relative to the app root unless absolute. SQL Server writes
     # the .bak to this same path, so it must be reachable under this name by both.
-    LOCAL_BACKUP_PATH: str = os.getenv("LOCAL_BACKUP_PATH", "data/backups")
+    LOCAL_BACKUP_PATH: str = lab_setting("LOCAL_BACKUP_PATH", "data/backups")
     
+    _path_manager = get_path_manager()
     DB_CONFIG_PRIMARY = {
         "driver": "{ODBC Driver 11 for SQL Server}",
-        "server": "LOCALHOST\\HAMILTON",
-        "database": "EvoYeast",
+        **_built_in_target(_path_manager.config_path),
         "user": "Hamilton",
         "password": "mkdpw:V43",
         "trust_connection": "no",
@@ -35,7 +52,6 @@ class Settings:
     }
     
     # File paths
-    _path_manager = get_path_manager()
     VIDEO_PATH: Path = _path_manager.videos_path
 
 # Camera system configuration
@@ -65,7 +81,7 @@ CAMERA_CONFIG = {
 
 # Automatic recording configuration
 AUTO_RECORDING_CONFIG = {
-    "enabled": os.getenv("ROBOTCONTROL_AUTO_RECORDING_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"},
+    "enabled": lab_setting("ROBOTCONTROL_AUTO_RECORDING_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"},
     "startup_delay_seconds": 20,            # Delay before starting recording
     "primary_camera_id": 0,                 # Default camera to use for automatic recording
     "rolling_clips_limit": 120,             # Maximum rolling clips to maintain
@@ -78,8 +94,8 @@ AUTO_RECORDING_CONFIG = {
 LIVE_STREAMING_CONFIG = {
     "max_concurrent_sessions": 10,             # Maximum concurrent streaming sessions
     "session_timeout_seconds": 60,             # Session timeout after inactivity
-    "cpu_soft_limit_percent": int(os.getenv("STREAMING_CPU_SOFT_LIMIT", "75")),  # CPU% to start degrading streams
-    "cpu_hard_limit_percent": int(os.getenv("STREAMING_CPU_HARD_LIMIT", "90")),  # CPU% to stop streaming sessions
+    "cpu_soft_limit_percent": 75,  # CPU% to start degrading streams
+    "cpu_hard_limit_percent": 90,  # CPU% to stop streaming sessions
     # Temporal denoise before encoding (ffmpeg filter on the encoder's thread budget): each pixel is
     # averaged over up to 5 frames, stopping at the first frame where it changes more than the
     # thresholds, so moving parts keep their edges. Sensor noise no longer uses up the bits, so

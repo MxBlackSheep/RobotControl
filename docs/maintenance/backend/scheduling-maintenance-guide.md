@@ -53,6 +53,35 @@ Remote sessions are read-only; the backend enforces this.
   contacts: admin; every change also needs a local session.
 - Laboratory database settings (`/api/database/tools/scheduling-settings`): local admin.
 
+## Editing or cancelling an occurrence
+
+Until the worker commits to starting after dispatch checks, edits change the queued
+occurrence in place, including its runner, parameters and due time. Moving it later
+parks the same execution until the scheduler tick finds it due; other due work can
+proceed. Pending executions are restored from SQLite after restart. At dispatch the
+worker copies the complete schedule under its schedule and job locks. Preparation,
+launch, live queue details and History use that snapshot; later edits affect later
+occurrences. Launch still rechecks current eligibility, recovery, maintenance and
+robot state, and checks Simulation Mode against the chosen snapshot.
+
+`POST /api/scheduling/{schedule_id}/cancel-run` requires the same local admin/user
+access as editing. Its JSON body is `{ "due_time": "<local ISO datetime>" }`, taken
+from the current schedule or queue entry. Under the dispatch locks it refuses a
+started, stale or unavailable occurrence with 409. A failed storage write returns
+503. Success returns the standard `ApiResponse` with the cancelled execution in
+`data`, including `execution_id`, `due_time`, `cancelled_by`, null `start_time` and
+the cancellation `end_time`. History and next-time advancement commit together.
+A repeating schedule stays enabled and advances one interval from the cancelled
+due time. Cancelling a `once` schedule's only run ends the schedule
+(`is_active = False`, `start_time: null`).
+
+Queue details include `due_time`; a queued entry behind a running job reports
+`waiting_reason: "Behind <experiment_name>"`. History adds `due_time`, `cancelled_by`
+and `runner`. A null `start_time` means the run did not start; clients can render
+its due time using their normal date format. SQLite migration 7 adds nullable
+occurrence and snapshot fields to live and archived history. Older records remain
+readable and can have null due times; no historical due time is invented.
+
 ## PyHSL schedules
 
 Schedules default to `runner: "venus"`, including migrated rows. A PyHSL schedule
@@ -67,6 +96,17 @@ refuse cleanup late-start actions.
 The local admin/user protocol list passes through catalog parameter definitions unchanged for input before validation;
 its unattended filter is unchanged. The local admin/user Validate route and its definitions are described in
 [the client guide](pyhsl-client-guide.md).
+
+For a scheduled VENUS method or late-start cleanup, the worker checks the existing dispatch
+gates, takes the shared VENUS start mutex and reads PyHSL's saved review list. This read
+is the same whether Run Control is open or closed. An open entry or an unreadable list
+releases the mutex and leaves the occurrence pending before preparation. The queue shows
+the reason and retries after one dispatch interval (five seconds by default, bounded to
+one to five seconds). An empty list or no configured install permits the other gates to proceed.
+
+The worker rechecks eligibility after the read. Stop, removal, deactivation or a change
+to the scheduled start time prevents stale dispatch. See [VENUS Simulation Mode and launch
+coverage](#venus-simulation-mode-and-launch-coverage) for the mutex lifetime.
 
 The single worker keeps the existing storage, recovery, maintenance and HxRun
 gates. PyHSL uses the monitor's cached reading outside scheduler locks to wait
@@ -203,6 +243,23 @@ Unknown blocks both modes. Scheduled jobs wait when cfg files are missing.
 Dispatch reads these settings last, outside scheduler locks. Notification is attempted when
 its reason changes; the execution/event log deduplicates delivery. Failed delivery does not
 stop the wait. Correcting the setting releases the queued run on the next poll.
+
+On Windows, after local dispatch checks clear, the worker waits up to three seconds for
+`Global\PyHSL.VenusStart` outside the scheduler and database locks. Whichever program creates
+the mutex gives it PyHSL's security descriptor, `D:(A;;0x00100001;;;AU)`, so a
+standard and an elevated program can both open it once both carry this change. A mutex
+created by an older RobotControl or PyHSL keeps its default security until every handle
+to it closes. A timeout or access error
+keeps the same pending occurrence on the busy retry path. After acquisition, including an
+abandoned mutex, the worker reads the saved review list and rechecks local readiness before
+preparation. A blocked occurrence releases the mutex and stays queued. The worker holds
+the mutex through both launch guards, preparation and process creation. It releases when a
+fresh PID list includes its child and the child's name is HxRun.exe, the child exits, or
+launch fails. Output collection and run-log completion follow release.
+
+A retry through Edit schedule uses this same path. A late start can select the cleanup method
+under the same acquisition. For a scheduled PyHSL protocol the service owns the launch mutex.
+Starting a method by hand in VENUS is outside this agreement.
 
 The scheduler checks again before preparation and at the final `launch_guard`, including
 for timeout cleanup, which inherits the schedule's mode and skips preparation. A refusal

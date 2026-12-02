@@ -30,6 +30,7 @@ from backend.utils.datetime import (
 logger = logging.getLogger(__name__)
 
 
+from backend.services.scheduling.earlier_start import equal_json
 from backend.services.scheduling.safety_store import SchedulerSafetyStore
 from backend.services.scheduling.schedule_check import check_schedule
 from backend.services.scheduling.notification_check import check_contact, check_email_settings
@@ -64,7 +65,15 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
         self._upgrade_error = None
         health = SQLiteHealthService(self.db_path, 'scheduling', self.db_path.parent / 'backups/sqlite-safety')
         try:
-            upgrade_sqlite(self._get_connection, [self._upgrade_recovery, self._upgrade_schema, self._upgrade_hourly, self._upgrade_preparation_tokens], health._backup)
+            upgrade_sqlite(self._get_connection, [
+                self._upgrade_recovery,
+                self._upgrade_schema,
+                self._upgrade_hourly,
+                self._upgrade_preparation_tokens,
+                self._upgrade_inactive_reason,
+                self._upgrade_earlier_starts,
+                self._upgrade_execution_occurrences,
+            ], health._backup)
             with self._get_connection() as conn:
                 checks = [row[0] for row in conn.execute('PRAGMA quick_check')]
                 self._integrity_error = None if checks == ['ok'] else 'SQLite integrity check failed; restore a verified backup'
@@ -73,6 +82,86 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
             self._upgrade_error = str(exc)
             self._safety_fault = True
             logger.error('%s', exc)
+
+    @staticmethod
+    def _upgrade_earlier_starts(conn):
+        conn.execute("""CREATE TABLE IF NOT EXISTS EarlierStarts (
+            source_run_id TEXT PRIMARY KEY, source_protocol_name TEXT, schedule_id TEXT, protocol_id TEXT, mode TEXT,
+            start_time TEXT, note TEXT, outcome TEXT NOT NULL, reason TEXT NOT NULL, old_start TEXT, new_start TEXT,
+            recorded_at TEXT NOT NULL)""")
+        conn.execute("CREATE INDEX IF NOT EXISTS earlier_starts_by_schedule ON EarlierStarts(schedule_id, recorded_at DESC)")
+
+    def get_earlier_start(self, run_id, conn=None):
+        if conn is None:
+            with self._get_connection() as reader:
+                return self.get_earlier_start(run_id, reader)
+        row = conn.execute("SELECT * FROM EarlierStarts WHERE source_run_id=?", (run_id,)).fetchone()
+        return dict(row) if row else None
+
+    def latest_earlier_starts(self):
+        with self._get_connection() as conn:
+            rows = conn.execute("""SELECT * FROM EarlierStarts WHERE rowid IN (
+                SELECT MAX(rowid) FROM EarlierStarts WHERE schedule_id IS NOT NULL GROUP BY schedule_id)""")
+            return {row['schedule_id']: dict(row) for row in rows}
+
+    @contextmanager
+    def earlier_start_transaction(self, run_id):
+        with self._get_connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            yield None if self.get_earlier_start(run_id, conn) else conn
+            conn.commit()
+
+    def earlier_start_booking_blocked(self, schedule_id, conn=None):
+        if conn is None:
+            with self._get_connection() as reader:
+                return self.earlier_start_booking_blocked(schedule_id, reader)
+        state = self._safety_row(conn)
+        if (self._safety_fault or state['recovery_required'] or state['resume_required']
+                or state['hxrun_maintenance_enabled'] or not self._storage_healthy(conn)):
+            return 'scheduler_hold'
+        if conn.execute("""SELECT 1 FROM JobExecutions WHERE schedule_id=? AND status IN ('pending','queued','running')
+                           LIMIT 1""", (schedule_id,)).fetchone():
+            return 'already_picked'
+        return None
+
+    def earlier_start_matches(self, row, parameters, conn=None):
+        if not parameters or not row['mode']:
+            return []
+        if conn is None:
+            with self._get_connection() as reader:
+                return self.earlier_start_matches(row, parameters, reader)
+        schedules = conn.execute("""SELECT * FROM ScheduledExperiments
+            WHERE is_active=1 AND archived=0 AND runner='pyhsl' AND protocol_id=? AND mode=?""",
+            (row['protocol_id'], row['mode']))
+        matches = []
+        for item in schedules:
+            try:
+                saved = json.loads(item['parameters'])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(saved, dict) and all(key in saved and equal_json(value, saved[key])
+                                               for key, value in parameters.items()):
+                matches.append(self._row_to_scheduled_experiment(item, conn))
+        return matches
+
+    @staticmethod
+    def insert_earlier_start(conn, row):
+        columns = ', '.join(row)
+        placeholders = ', '.join('?' for _ in row)
+        conn.execute(f'INSERT INTO EarlierStarts ({columns}) VALUES ({placeholders})', tuple(row.values()))
+
+    @staticmethod
+    def _upgrade_execution_occurrences(conn):
+        for table in ('JobExecutions', 'JobExecutionsArchive'):
+            present = {row[1] for row in conn.execute(f'PRAGMA table_info({table})')}
+            for column in ('due_time', 'cancelled_by', 'schedule_snapshot'):
+                if column not in present:
+                    conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} TEXT')
+
+    @staticmethod
+    def _upgrade_inactive_reason(conn):
+        if not any(row[1] == "inactive_reason" for row in conn.execute("PRAGMA table_info(ScheduledExperiments)")):
+            conn.execute("ALTER TABLE ScheduledExperiments ADD COLUMN inactive_reason TEXT")
 
     @staticmethod
     def _upgrade_hourly(conn):
@@ -569,6 +658,17 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
         
         return None
 
+    def check_schedule_update(self, conn, schedule, expected_updated_at):
+        current = conn.execute('SELECT * FROM ScheduledExperiments WHERE schedule_id = ?', (schedule.schedule_id,)).fetchone()
+        if not current:
+            raise SafetyConflict('Schedule no longer exists')
+        check_timestamp(expected_updated_at, current['updated_at'])
+        if schedule.archived and not current['archived']:
+            self._guard_schedule_removal(conn, schedule.schedule_id)
+        if schedule.is_active and current['recovery_required']:
+            raise SafetyConflict('Resolve manual recovery before activating this schedule.')
+        return current
+
     def update_schedule(
         self,
         schedule: ScheduledExperiment,
@@ -588,14 +688,7 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
         try:
             with self._get_connection() as conn:
                 conn.execute('BEGIN IMMEDIATE')
-                current = conn.execute('SELECT * FROM ScheduledExperiments WHERE schedule_id = ?', (schedule.schedule_id,)).fetchone()
-                if not current:
-                    raise SafetyConflict('Schedule no longer exists')
-                check_timestamp(expected_updated_at, current['updated_at'])
-                if schedule.archived and not current['archived']:
-                    self._guard_schedule_removal(conn, schedule.schedule_id)
-                if schedule.is_active and current['recovery_required']:
-                    raise SafetyConflict('Resolve manual recovery before activating this schedule.')
+                current = self.check_schedule_update(conn, schedule, expected_updated_at)
                 cursor = conn.cursor()
                 
                 set_clauses = [
@@ -637,6 +730,9 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
                     json.dumps(schedule.preparation) if schedule.preparation else None,
                 ]
 
+                if schedule.is_active and not current['archived']:
+                    set_clauses.append("inactive_reason = NULL")
+
                 if touch_updated_at:
                     updated_value = self._serialize_timestamp(schedule.updated_at)
                     if not updated_value:
@@ -658,6 +754,7 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
                 conn.commit()
                 
                 if cursor.rowcount > 0:
+                    schedule.inactive_reason = None if schedule.is_active and not current['archived'] else current['inactive_reason']
                     logger.info(f"Updated schedule in SQLite: {schedule.experiment_name}")
                     return True
                 else:
@@ -1110,6 +1207,9 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
                 error_message,
                 hamilton_command,
                 pyhsl,
+                due_time,
+                cancelled_by,
+                schedule_snapshot,
                 created_at,
                 archived_at
             )
@@ -1126,6 +1226,9 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
                 je.error_message,
                 je.hamilton_command,
                 je.pyhsl,
+                je.due_time,
+                je.cancelled_by,
+                je.schedule_snapshot,
                 je.created_at,
                 CURRENT_TIMESTAMP
             FROM JobExecutions je
@@ -1227,6 +1330,44 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
             logger.error(f"Failed to delete schedule from SQLite: {e}")
             return False
     
+    def pending_job_executions(self) -> List[JobExecution]:
+        """Rebuild the queue from each schedule's latest occurrence after restart."""
+        with self._get_connection() as conn:
+            rows = conn.execute("""SELECT * FROM JobExecutions WHERE rowid IN (
+                SELECT MAX(rowid) FROM JobExecutions GROUP BY schedule_id)
+                AND status IN ('pending', 'queued') ORDER BY rowid""")
+            return [JobExecution.from_dict(dict(row)) for row in rows]
+
+    def cancel_job_execution(self, execution: JobExecution, schedule: ScheduledExperiment,
+                             next_run: Optional[datetime]) -> None:
+        """Commit the cancellation and schedule state together."""
+        with self._get_connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            if conn.execute("SELECT 1 FROM JobExecutions WHERE schedule_id = ? AND status = 'running'",
+                            (schedule.schedule_id,)).fetchone():
+                raise SafetyConflict('This run has already started')
+            changed = conn.execute("""UPDATE ScheduledExperiments
+                SET start_time = ?, is_active = (schedule_type <> 'once'), updated_at = ?
+                WHERE schedule_id = ? AND is_active = 1 AND archived = 0 AND recovery_required = 0
+                  AND start_time = ?""", (self._serialize_timestamp(next_run),
+                    self._serialize_timestamp(execution.end_time), schedule.schedule_id,
+                    self._serialize_timestamp(execution.due_time))).rowcount
+            if not changed:
+                raise SafetyConflict('This run is no longer queued or due')
+            changed = conn.execute("""INSERT INTO JobExecutions (execution_id, schedule_id, status,
+                end_time, due_time, cancelled_by, error_message, schedule_snapshot)
+                VALUES (?, ?, 'cancelled', ?, ?, ?, ?, ?)
+                ON CONFLICT(execution_id) DO UPDATE SET status = excluded.status, end_time = excluded.end_time,
+                due_time = excluded.due_time, cancelled_by = excluded.cancelled_by,
+                error_message = excluded.error_message, schedule_snapshot = excluded.schedule_snapshot
+                WHERE JobExecutions.status IN ('pending', 'queued')""", (
+                    execution.execution_id, execution.schedule_id, self._serialize_timestamp(execution.end_time),
+                    self._serialize_timestamp(execution.due_time), execution.cancelled_by, execution.error_message,
+                    json.dumps(execution.schedule_snapshot))).rowcount
+            if not changed:
+                raise SafetyConflict('This run is no longer queued or due')
+            conn.commit()
+
     def create_job_execution(self, execution: JobExecution) -> bool:
         """Upsert live runs; late callbacks only update existing archived history."""
         with self._get_connection() as conn:
@@ -1241,23 +1382,32 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
                     raise StorageUnavailable('Scheduler safety state unavailable; execution was not started')
             values = (execution.status, self._serialize_timestamp(execution.start_time), self._serialize_timestamp(execution.end_time),
                       execution.duration_minutes, execution.retry_count, execution.error_message, execution.hamilton_command,
-                      json.dumps(execution.pyhsl) if execution.pyhsl is not None else None)
+                      json.dumps(execution.pyhsl) if execution.pyhsl is not None else None,
+                      self._serialize_timestamp(execution.due_time), execution.cancelled_by,
+                      json.dumps(execution.schedule_snapshot) if execution.schedule_snapshot is not None else None)
             if not schedule_exists:
                 if execution.status in ('pending', 'queued', 'running'):
                     raise SafetyConflict('Cannot start an execution for a deleted schedule')
                 count = conn.execute("""UPDATE JobExecutionsArchive SET status = ?, start_time = ?, end_time = ?,
-                    duration_minutes = ?, retry_count = ?, error_message = ?, hamilton_command = ?, pyhsl = ?
+                    duration_minutes = ?, retry_count = ?, error_message = ?, hamilton_command = ?, pyhsl = ?,
+                    due_time = COALESCE(?, due_time), cancelled_by = COALESCE(?, cancelled_by),
+                    schedule_snapshot = COALESCE(schedule_snapshot, ?)
                     WHERE execution_id = ? AND status IN ('pending', 'queued', 'running')""", (*values, execution.execution_id)).rowcount
                 conn.commit()
                 return bool(count) or conn.execute('SELECT 1 FROM JobExecutionsArchive WHERE execution_id = ?', (execution.execution_id,)).fetchone() is not None
-            conn.execute("""INSERT INTO JobExecutions (execution_id, schedule_id, status, start_time, end_time,
-                duration_minutes, retry_count, error_message, hamilton_command, pyhsl) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            changed = conn.execute("""INSERT INTO JobExecutions (execution_id, schedule_id, status, start_time, end_time,
+                duration_minutes, retry_count, error_message, hamilton_command, pyhsl, due_time, cancelled_by,
+                schedule_snapshot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(execution_id) DO UPDATE SET status = excluded.status, start_time = excluded.start_time,
                 end_time = excluded.end_time, duration_minutes = excluded.duration_minutes, retry_count = excluded.retry_count,
-                error_message = excluded.error_message, hamilton_command = excluded.hamilton_command, pyhsl = excluded.pyhsl
-                WHERE JobExecutions.status IN ('pending', 'queued', 'running')""", (execution.execution_id, execution.schedule_id, *values))
+                error_message = excluded.error_message, hamilton_command = excluded.hamilton_command, pyhsl = excluded.pyhsl,
+                due_time = COALESCE(excluded.due_time, JobExecutions.due_time),
+                cancelled_by = COALESCE(excluded.cancelled_by, JobExecutions.cancelled_by),
+                schedule_snapshot = COALESCE(JobExecutions.schedule_snapshot, excluded.schedule_snapshot)
+                WHERE JobExecutions.status IN ('pending', 'queued', 'running')""",
+                (execution.execution_id, execution.schedule_id, *values)).rowcount
             conn.commit()
-            return True
+            return bool(changed) or execution.status != 'running'
     
     def import_experiment_methods(self, methods: List[Dict[str, Any]], imported_by: str) -> List[Dict[str, Any]]:
         """Write validated method metadata and report only committed per-file outcomes."""
@@ -1640,6 +1790,9 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
                         je.error_message,
                         je.hamilton_command,
                         je.pyhsl,
+                        CASE WHEN je.status IN ('pending', 'queued') THEN se.start_time ELSE je.due_time END AS due_time,
+                        je.cancelled_by,
+                        je.schedule_snapshot,
                         je.created_at,
                         se.experiment_name AS experiment_name,
                         se.experiment_path AS experiment_path,
@@ -1670,6 +1823,9 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
                         error_message,
                         hamilton_command,
                         pyhsl,
+                        due_time,
+                        cancelled_by,
+                        schedule_snapshot,
                         created_at,
                         experiment_name_snapshot AS experiment_name,
                         experiment_path_snapshot AS experiment_path,
@@ -1725,6 +1881,8 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
 
                 for execution in executions:
                     execution['pyhsl'] = json.loads(execution['pyhsl']) if execution['pyhsl'] is not None else None
+                    snapshot = json.loads(execution.pop('schedule_snapshot') or '{}')
+                    execution['runner'] = snapshot.get('runner') or ('pyhsl' if execution['pyhsl'] is not None else 'venus')
                     if execution.get("start_time") and execution.get("end_time"):
                         try:
                             start = parse_iso_datetime_to_local(execution["start_time"])
@@ -1738,11 +1896,13 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
                     else:
                         execution["calculated_duration_minutes"] = execution.get("duration_minutes")
 
-                    snapshot_name = execution.get("experiment_name_snapshot")
+                    snapshot_name = snapshot.get('experiment_name') or execution.get('experiment_name_snapshot')
                     if snapshot_name:
                         execution["experiment_name"] = snapshot_name
                     elif not execution.get("experiment_name"):
                         execution["experiment_name"] = "Archived Schedule"
+                    if snapshot.get('experiment_path'):
+                        execution['experiment_path'] = snapshot['experiment_path']
 
                     execution["status_display"] = self._format_execution_status(execution["status"])
                 
