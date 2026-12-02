@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { signIn } from './sign-in';
 import { mkdirSync } from 'node:fs';
 
-/** Failure cases for database settings screens:
+/** Failure cases for the Database pages and the database connections in Admin settings:
  * - One viewer database is shown; switching it clears the previous table and leaves Restore
  *   separate. The retired "Schedule preparation" setup does not return (schedules use a
  *   database step instead).
@@ -15,7 +15,7 @@ import { mkdirSync } from 'node:fs';
  *   backend/e2e/database_account_help_check.py).
  * - Several operations in the Tools list each show their own inputs without submitting changes.
  * - Certificate trust is remembered only for the exact server after a successful save.
- * - Assign connections (one dialog, from Database settings and Packages): the Reading
+ * - Assign connections (one dialog, from Admin settings and Packages): the Reading
  *   connection offers an operation account or the Writing connection a read-only one; a save
  *   sends anything but the declared aliases and the writing connection; a failed save closes
  *   the dialog or loses the selection.
@@ -104,8 +104,8 @@ test('simplified settings show one viewer and no scheduling adapter setup', asyn
   await expect(page.getByText('Lab results · EvoYeast',{exact:true})).toBeVisible();
   await expect(page.getByRole('combobox',{name:'Database connection'})).toHaveCount(0);
   await page.screenshot({path:`${evidence}/viewer.png`});
-  await page.goto('/database?section=settings');
-  await expect(page.getByRole('heading',{name:'Package connections'})).toBeVisible();
+  await page.goto('/admin?section=settings');
+  await expect(page.getByRole('heading',{name:'Used by',exact:true})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Schedule preparation'})).toHaveCount(0);
   await page.screenshot({path:`${evidence}/settings.png`,fullPage:true});
 });
@@ -160,7 +160,7 @@ test('a SQL administrator task acts on the named account only, and Remove keeps 
     if (path === 'sources/reader/password') return route.fulfill({ json: { saved: false, password: 'new-fixture-secret', message: 'The password changed. RobotControl did not save it.' } });
     return route.fulfill({ json: { message: 'Connection removed.' } });
   });
-  await page.goto('/database?section=settings');
+  await page.goto('/admin?section=settings');
   await page.getByRole('button', { name: 'Manage connections', exact: true }).click();
   const signInAsAdministrator = async () => {
     await page.getByLabel('SQL administrator', { exact: true }).fill('fixture-admin');
@@ -208,7 +208,7 @@ test('account setup explains a name conflict and retains settings without creden
   await page.route('**/api/database/tools/sources/access/create', route => route.fulfill({ status: 400, json: {
     detail: "SQL login 'Hamilton' already exists. Choose a new name, such as RobotControl_ReadOnly. Existing logins are not changed.",
   } }));
-  await page.goto('/database?section=settings');
+  await page.goto('/admin?section=settings');
   await page.getByRole('button', { name: 'Manage connections', exact: true }).click();
   await page.getByRole('combobox', { name: 'Account setup' }).click();
   await page.getByRole('option', { name: 'Create read-only account', exact: true }).click();
@@ -249,11 +249,13 @@ test('switching viewer database clears the previous table and leaves restore sep
   await page.goto('/database');
   await page.getByRole('button', { name: '[dbo].[Samples]', exact: false }).click();
   await expect(page.getByText('Sample A', { exact: true })).toBeVisible();
-  await page.goto('/database?section=settings');
+  await page.goto('/admin?section=settings');
+  await page.getByRole('button', { name: 'Change', exact: true }).click();
   await page.getByRole('combobox', { name: 'Viewer database' }).click();
   await page.getByRole('option', { name: 'Lab B · ResultsB' }).click();
-  await page.getByRole('button',{name:'Save viewer database',exact:true}).click();
-  await expect(page.getByRole('button',{name:'Save viewer database',exact:true})).toBeDisabled();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Change', exact: true })).toBeVisible();
   await page.goto('/database');
   await expect(page.getByRole('button', { name: '[other].[Readings]', exact: false })).toBeVisible();
   await expect(page.getByText('Sample A', { exact: true })).toHaveCount(0);
@@ -290,7 +292,7 @@ test('certificate trust is remembered only for a successfully saved exact server
   await login(page);
   await page.route('**/api/database/tools/sources', route => route.request().method() === 'POST'
     ? route.fulfill({ json: { message: 'Fixture connection saved.' } }) : route.continue());
-  await page.goto('/database?section=settings');
+  await page.goto('/admin?section=settings');
   await page.getByRole('button', { name: 'Manage connections', exact: true }).click();
   for (const [label, value] of [['Name','Fixture'],['Server','LAB-SQL'],['Database','Results'],['Account','reader'],['Password','fixture-only']])
     await page.getByRole('dialog').getByLabel(label, { exact: true }).fill(value);
@@ -323,7 +325,7 @@ test('assigning package connections offers matching accounts and saves only decl
     saved.push(r.request().postDataJSON());
     return saved.length === 1 ? r.fulfill({ status: 409, json: { detail: 'Package is running. Wait until it finishes.' } }) : r.fulfill({ json: { message: 'Connections assigned.' } });
   });
-  await page.goto('/database?section=settings');
+  await page.goto('/admin?section=settings');
   await expect(page.getByText('Reading connection · plates: Not configured · Reading connection · results: Not configured', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Assign', exact: true }).first().click();
   const dialog = page.getByRole('dialog', { name: 'Assign connections — Delete Experiment' });
