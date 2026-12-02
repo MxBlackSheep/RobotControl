@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Box, Button, Card, CardContent, CircularProgress, FormControl, InputLabel, MenuItem, Select, Stack, Table, TableBody, TableCell,
+import { EmptyRow, Panel, type Span } from '../PageLayout';
+import { Box, Button, CircularProgress, FormControl, InputLabel, MenuItem, Select, Stack, Table, TableBody, TableCell,
   TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import StatusChip from '../StatusChip';
 import StatusDialog from '../StatusDialog';
@@ -24,7 +25,7 @@ const statusTone = (status?: string): StatusTone => {
  * the filters survive a section switch, and polls only while `active`; a late answer never
  * replaces a newer one.
  */
-export default function NotificationLogPanel({ active }: { active: boolean }) {
+export default function NotificationLogPanel({ active, span = 12 }: { active: boolean; span?: Span }) {
   const [logs, setLogs] = useState<NotificationLogEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -65,9 +66,11 @@ export default function NotificationLogPanel({ active }: { active: boolean }) {
     setApplied({ schedule: '', status: 'all' });
   };
 
-  return <Card sx={{ borderRadius: 2 }}>
-    <CardContent sx={{ p: 2 }}>
-      <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems={{ xs: 'stretch', md: 'flex-end' }} sx={{ mb: 2 }}>
+  // Bounded: as tall as its rows up to the screen bottom, then the rows scroll under the filters.
+  return <Panel span={span} bounded title="Delivery Logs" description="Every email RobotControl tried to send" inset={false}
+    actions={<Button variant="outlined" size="small" onClick={() => void refresh()} disabled={loading}>Refresh</Button>}>
+      <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems={{ xs: 'stretch', md: 'center' }}
+        sx={{ px: 2, py: 1, borderBottom: 1, borderColor: 'surface.rowLine', position: 'sticky', top: 0, zIndex: 1, bgcolor: 'background.paper' }}>
         <TextField label="Schedule filter" value={scheduleFilter} onChange={event => setScheduleFilter(event.target.value)}
           onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); apply(); } }}
           size="small" sx={{ minWidth: { xs: '100%', md: 220 } }} placeholder="Schedule ID" />
@@ -87,7 +90,6 @@ export default function NotificationLogPanel({ active }: { active: boolean }) {
           <Button variant="contained" size="small" onClick={apply} disabled={loading}>Apply</Button>
           <Button variant="text" size="small" onClick={reset} disabled={loading || (scheduleFilter === '' && statusFilter === 'all')}>Reset</Button>
         </Stack>
-        <Button variant="outlined" size="small" onClick={() => void refresh()} disabled={loading}>Refresh</Button>
       </Stack>
 
       <StatusDialog status={error ? { title: 'Notification Logs Error', message: error, severity: 'error', action: { label: 'Retry', onClick: () => void refresh() } } : null}
@@ -96,7 +98,7 @@ export default function NotificationLogPanel({ active }: { active: boolean }) {
       {loading && logs.length === 0 ? (
         <Box display="flex" justifyContent="center" py={4}><CircularProgress size={32} /></Box>
       ) : logs.length === 0 ? (
-        <Typography variant="body2" color="text.secondary">No notification events recorded yet.</Typography>
+        <EmptyRow>No notification events recorded yet.</EmptyRow>
       ) : (
         <TableContainer tabIndex={0} aria-label="Notification deliveries"><Table size="small">
           <TableHead>
@@ -126,6 +128,5 @@ export default function NotificationLogPanel({ active }: { active: boolean }) {
           </TableBody>
         </Table></TableContainer>
       )}
-    </CardContent>
-  </Card>;
+  </Panel>;
 }

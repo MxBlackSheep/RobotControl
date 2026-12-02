@@ -22,7 +22,7 @@ export const sectionRegistry: Record<string, Section[]> = {
   '/camera': [{id: 'live', label: 'Live view', index: 0}, {id: 'archive', label: 'Video archive', index: 1}],
   '/labware': [{id: 'tips', label: 'Tip tracking', index: 0}, {id: 'cytomat', label: 'Cytomat', index: 1}],
   '/logfile': [{id: 'python', label: 'Python logs', index: 0, source: 'python_log'}, {id: 'hamilton', label: 'Hamilton traces', index: 1, source: 'hamilton_logfiles'}, {id: 'robotcontrol', label: 'RobotControl logs', index: 2, adminOrLocal: true, source: 'robotcontrol_logs'}],
-  '/admin': [{id: 'users', label: 'User accounts', index: 0}, {id: 'password-resets', label: 'Password reset requests', index: 1}, {id: 'storage', label: 'Storage health', index: 2, local: true}],
+  '/admin': [{id: 'users', label: 'Users', index: 0}, {id: 'settings', label: 'Settings', index: 1}, {id: 'storage', label: 'Storage health', index: 2, local: true}],
 };
 const roleAllows = (section: Section, user: NavigationUser) => !section.admin || user?.role === 'admin';
 /** Whether this user has the section only on the RobotControl computer. */

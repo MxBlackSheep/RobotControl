@@ -121,6 +121,7 @@ function AppShell() {
               path="/admin"
               element={canOpen('/admin', user) ? <AdminPage /> : <Navigate to="/" replace />}
             />
+            <Route path="/settings" element={<Navigate to="/admin?section=settings" replace />} />
             <Route path="/about" element={<AboutPage />} />
             <Route path="/account" element={<AccountPage />} />
             <Route path="/more" element={<MorePage />} />

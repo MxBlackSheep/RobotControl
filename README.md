@@ -116,6 +116,12 @@ need a separate Python install. The last command downloads the pinned LGPL build
 `ffmpeg.exe` into `build/vendor`, which live view and clip storage use. It is checked against
 its SHA-256 and is not committed.
 
+Before the first start on a PC with VENUS and saved schedules, create
+`data/config/lab-settings.json` with
+`{"scheduler_start_delay": "Off", "automatic_recording": "Off"}` so no scheduled runs or
+recordings start on their own. These settings are read at startup and apply to development
+and packaged copies (the packaged copy uses `data/config` next to `RobotControl.exe`).
+
 Start the backend, which also serves the built frontend:
 
 ```powershell
@@ -125,14 +131,6 @@ uv run --locked python backend/main.py --host 127.0.0.1 --port 8005
 Then open <http://127.0.0.1:8005>. For frontend work with hot reload, run
 `npm --prefix frontend run dev` in a second window and use port 3005; API calls are proxied to
 8005.
-
-To keep a development copy from starting scheduled runs or recordings, set these before
-starting it (they work for the packaged app too):
-
-```powershell
-$env:ROBOTCONTROL_SCHEDULER_AUTOSTART_DELAY_SECONDS = "disable"
-$env:ROBOTCONTROL_AUTO_RECORDING_ENABLED = "0"
-```
 
 ### Tests
 

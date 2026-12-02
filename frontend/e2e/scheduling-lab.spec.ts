@@ -264,15 +264,15 @@ for (const accepted of [true, false]) {
       await route.fulfill({ json: { success: true, data: current } });
     } });
     await page.goto('/scheduling?section=notifications');
-    const row = page.getByRole('row', { name: /Night shift/ });
+    const row = page.getByRole('listitem').filter({ hasText: 'Night shift' });
     await expect(row).toContainText('Needs review');
     await expect(row).toContainText(contactReason);
     await expect(row).not.toContainText('Active');
-    await row.getByRole('button', { name: 'Edit contact', exact: true }).click();
+    await row.getByRole('button', { name: 'Edit Night shift', exact: true }).click();
     const editor = page.getByRole('dialog', { name: 'Edit Contact', exact: true });
     await expect(editor.getByLabel('Email Address')).toHaveValue('night shift');
     await editor.getByLabel('Email Address').fill('night@example.test');
-    await editor.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    await editor.getByRole('button', { name: 'Save changes', exact: true }).click();
     await expect.poll(() => writes.length).toBe(1);
     expect(writes[0]).toMatchObject({ display_name: 'Night shift', email_address: 'night@example.test', is_active: true });
     if (accepted) {

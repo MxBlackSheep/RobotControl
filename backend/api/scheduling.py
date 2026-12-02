@@ -4,7 +4,7 @@ import sqlite3
 from fastapi.routing import APIRoute
 from fastapi.exceptions import RequestValidationError
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Header
@@ -23,7 +23,7 @@ from backend.services.scheduling.experiment_executor import resolve_experiment_p
 from backend.services.scheduling.schedule_check import check_schedule
 from backend.services.scheduling.schedule_review import ScheduleReview
 from backend.services.scheduling.notification_check import check_contact, check_email_address, check_email_settings
-from backend.models import ScheduledExperiment, CalendarEvent, ApiResponse, NotificationContact
+from backend.models import ScheduledExperiment, ApiResponse, NotificationContact
 from backend.api.dependencies import ConnectionContext, require_local_access
 from backend.utils.audit import log_action
 from backend.services.database_packages import PackageError
@@ -860,65 +860,6 @@ def list_schedules(
             "count": len(schedule_list),
             "active_only": active_only,
             "archived_only": archived_only,
-        }
-    )
-
-    return response.to_dict()
-
-
-@router.get("/calendar")
-def get_calendar_data(
-    start_date: Optional[str] = Query(None, description="Start date (ISO format)"),
-    end_date: Optional[str] = Query(None, description="End date (ISO format)"),
-    current_user: dict = Depends(get_current_user)
-):
-    """
-    Get calendar data for scheduled experiments
-    
-    Requires: any authenticated user
-    """
-    if start_date:
-        try:
-            start_dt = parse_iso_datetime_to_local(start_date) or datetime.now()
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid start_date format")
-    else:
-        start_dt = datetime.now()
-
-    if end_date:
-        try:
-            end_dt = parse_iso_datetime_to_local(end_date) or (start_dt + timedelta(hours=48))
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid end_date format")
-    else:
-        end_dt = start_dt + timedelta(hours=48)  # Default 48-hour view
-
-    scheduler, db_mgr, proc_mon = get_services()
-
-    # Get schedules in date range
-    all_schedules = scheduler.get_active_schedules()
-    if not all_schedules:
-        logger.info("Scheduler cache empty when building calendar; loading schedules from database")
-        all_schedules = db_mgr.get_active_schedules()
-
-    calendar_events = []
-    for schedule in all_schedules:
-        if (schedule.start_time and
-            schedule.start_time >= start_dt and
-            schedule.start_time <= end_dt):
-
-            # Create calendar event
-            event = CalendarEvent.from_scheduled_experiment(schedule)
-            calendar_events.append(event.to_dict())
-
-    response = ApiResponse(
-        success=True,
-        message=f"Retrieved calendar data for {len(calendar_events)} events",
-        data=calendar_events,
-        metadata={
-            "start_date": start_dt.isoformat(),
-            "end_date": end_dt.isoformat(),
-            "event_count": len(calendar_events)
         }
     )
 

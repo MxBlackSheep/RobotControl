@@ -18,7 +18,10 @@ Use this document whenever you need to touch real-time monitoring, experiment tr
   Email delivery helpers: `EmailNotificationService` (SMTP client) and `SchedulingNotificationService` (formats schedule alerts, manual recovery emails, TRC attachments).
 
 - `backend/api/monitoring.py`  
-  REST endpoints. Wraps the services in `ResponseFormatter`, enforces auth, and exposes `/system-health` and `/databases`; latest-run data comes from `/api/experiments/latest`.
+  REST endpoints. Wraps the services in `ResponseFormatter`, enforces auth, and exposes `/system-health` and `/databases`; recent run data comes from `/api/experiments/recent?limit=10`. The read caps requests at 50 rows.
+  The run list matches native scheduler history by HxRun GUID and scheduled PyHSL history by the Run
+  Control run ID associated with its ManagedHost session. PyHSL runs with unknown origin show an
+  unspecified starter.
   `/databases` reports the built-in connection's `get_status` and `DatabaseTools.connection_health`:
   every saved connection opened as its users open it (a reader's read-only check included),
   in parallel, with its uses. A result under 90 seconds old (`HEALTH_STALE_SECONDS`) returns

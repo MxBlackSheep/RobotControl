@@ -373,7 +373,7 @@ only plans the calendar.
   previous run GUID. Afterwards it binds one SQL run row for the exact `.hsl`/`.med` path within
   five minutes of that boundary; a late row is allowed, missing or ambiguous rows stay
   unavailable. A bound GUID never changes.
-- Only `<method>_<GUID>_Trace.trc` in `ROBOTCONTROL_HAMILTON_LOG_PATH` (default
+- Only `<method>_<GUID>_Trace.trc` in the configured Hamilton log folder (default
   `C:\Program Files\HAMILTON\LogFiles`) counts. Size, modification time and file identity are
   polled without reading the file; a size change counts as activity. Replacement or truncation
   starts a new baseline.
