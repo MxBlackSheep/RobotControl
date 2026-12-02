@@ -1340,13 +1340,14 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
 
     def cancel_job_execution(self, execution: JobExecution, schedule: ScheduledExperiment,
                              next_run: Optional[datetime]) -> None:
-        """Commit the cancellation and next scheduled time together."""
+        """Commit the cancellation and schedule state together."""
         with self._get_connection() as conn:
             conn.execute('BEGIN IMMEDIATE')
             if conn.execute("SELECT 1 FROM JobExecutions WHERE schedule_id = ? AND status = 'running'",
                             (schedule.schedule_id,)).fetchone():
                 raise SafetyConflict('This run has already started')
-            changed = conn.execute("""UPDATE ScheduledExperiments SET start_time = ?, updated_at = ?
+            changed = conn.execute("""UPDATE ScheduledExperiments
+                SET start_time = ?, is_active = (schedule_type <> 'once'), updated_at = ?
                 WHERE schedule_id = ? AND is_active = 1 AND archived = 0 AND recovery_required = 0
                   AND start_time = ?""", (self._serialize_timestamp(next_run),
                     self._serialize_timestamp(execution.end_time), schedule.schedule_id,

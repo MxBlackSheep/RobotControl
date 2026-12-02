@@ -536,11 +536,12 @@ def test_interval_tick_preserves_cleanup_selection(refused_cleanup):
 
 
 # An occurrence can be cancelled on either side of enqueue, but only before start.
+# Cancellation ends a once schedule and moves a recurring schedule to its next time.
 # A stale request or a failed write must leave the current occurrence intact. Moving
 # the time keeps its queue identity across restart. A runner edit during start must
 # not change the command, preparation, history, or next start of the picked run.
 @pytest.fixture
-def schedule_edit_engine(monkeypatch, tmp_path):
+def schedule_edit_engine(monkeypatch, tmp_path, request):
     manager = SchedulingDatabaseManager.__new__(SchedulingDatabaseManager)
     monkeypatch.setattr('backend.services.scheduling.sqlite_database.get_data_path', lambda: tmp_path)
     manager.sqlite_db = SQLiteSchedulingDatabase()
@@ -557,11 +558,13 @@ def schedule_edit_engine(monkeypatch, tmp_path):
     due = datetime.now().replace(second=0, microsecond=0) - timedelta(minutes=2)
     method = tmp_path / 'old.med'
     method.touch()
-    schedule = ScheduledExperiment('wash', 'Daily tip wash', str(method), 'daily', start_time=due)
+    schedule_type = getattr(request, 'param', 'daily')
+    schedule = ScheduledExperiment('wash', 'Daily tip wash', str(method), schedule_type, start_time=due)
     assert engine.add_schedule(schedule)
     return engine, schedule
 
 
+@pytest.mark.parametrize('schedule_edit_engine', ['once', 'daily'], indirect=True)
 @pytest.mark.parametrize('queued', [False, True])
 def test_cancel_run_http(schedule_edit_engine, monkeypatch, queued):
     from fastapi import FastAPI
@@ -589,14 +592,15 @@ def test_cancel_run_http(schedule_edit_engine, monkeypatch, queued):
     user['role'] = 'user'
     assert client.post(route, json={'due_time': (due - timedelta(days=1)).isoformat()}).status_code == 409
     with storage._get_connection() as conn:
-        conn.execute("CREATE TRIGGER reject_advance BEFORE UPDATE OF start_time ON ScheduledExperiments "
-                     "BEGIN SELECT RAISE(ABORT, 'fixture failure'); END")
+        conn.execute("CREATE TRIGGER reject_cancellation BEFORE INSERT ON JobExecutions "
+                     "WHEN NEW.status = 'cancelled' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END")
         conn.commit()
     assert client.post(route, json=body).status_code == 503
-    assert storage.get_schedule_by_id('wash').start_time == due
+    unchanged = storage.get_schedule_by_id('wash')
+    assert unchanged.is_active and unchanged.start_time == due
     assert [row['status'] for row in storage.get_execution_history('wash')] == (['pending'] if queued else [])
     with storage._get_connection() as conn:
-        conn.execute('DROP TRIGGER reject_advance')
+        conn.execute('DROP TRIGGER reject_cancellation')
         conn.commit()
 
     response = client.post(route, json=body)
@@ -610,7 +614,13 @@ def test_cancel_run_http(schedule_edit_engine, monkeypatch, queued):
     assert not restarted._find_due_jobs(datetime.now())
     assert not restarted.get_runtime_queue_status()['queued_jobs']
     saved = storage.get_schedule_by_id('wash')
-    assert saved.is_active and saved.start_time == due + timedelta(days=1)
+    recurring = schedule.schedule_type == 'daily'
+    next_run = due + timedelta(days=1) if recurring else None
+    assert saved.is_active == recurring
+    assert saved.start_time == next_run
+    expected_next_runs = {'wash': next_run.isoformat()} if next_run else {}
+    assert engine.get_next_run_times() == expected_next_runs
+    assert restarted.get_next_run_times() == expected_next_runs
     row, = client.get('/api/scheduling/executions/history?schedule_id=wash').json()['data']
     assert row['status'] == 'cancelled' and row['start_time'] is None and row['end_time']
     assert row['due_time'] == due.isoformat() and row['cancelled_by'] == 'operator'
