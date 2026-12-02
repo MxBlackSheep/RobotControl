@@ -72,9 +72,9 @@ interface InspectionWorkspaceProps {
 
 /**
  * The last panel of a column grows to the column's height, so a list and its detail share one bottom edge.
- * Pages wrap a detail panel in one flex-column Box (Escape handling), so the rule reaches one level in.
+ * Only the column's own child: a page that wraps its panel sizes it, and a reader's bottom toolbar keeps its height.
  */
-const fillsColumn = { '& > :last-child, & > :last-child > :last-child': { flex: '1 1 auto' } } as const;
+const fillsColumn = { '& > :last-child': { flex: '1 1 auto' } } as const;
 
 /**
  * A list and the chosen item on the 12-column grid, reaching the screen bottom (up to

@@ -31,7 +31,7 @@ method library, notifications and history. Backend behavior is in
   the form's `ScheduleFormValues` (`buildScheduleRequest`).
 
 `ScheduleCollection` searches, filters (All/Active/Inactive/Held, with counts) and
-sorts the loaded list. In `InspectionWorkspace`'s `layout="table"` it is the wide side and
+sorts the loaded list. In `InspectionWorkspace`'s `variant="table"` it is the wide side and
 the details are a 400px panel; from 640px of its own width (a container query) it shows the
 table columns Schedule, Repeats, Next run, Last run and Status, otherwise one stacked row
 per schedule. On a phone (under 600px) opening a schedule scrolls its details to the top and
