@@ -532,7 +532,9 @@ def run(evidence=ROOT/'test-output/database-verification'):
                     return original_execute(cursor,sql,params)
                 results=[]
                 def launch():
-                    with engine.launch_guard(None, SimpleNamespace(schedule_id='fixture', status='pending', start_time=None)):
+                    execution = SimpleNamespace(schedule_id='fixture', status='pending', start_time=None,
+                                                schedule_snapshot={'schedule_id': 'fixture'})
+                    with engine.launch_guard(None, execution):
                         launched.set()
                 with patch.object(Cursor,'execute',hold_delete):
                     delete_thread=threading.Thread(target=lambda: results.append(execute(token)))

@@ -52,7 +52,8 @@ Failure cases (Run Control reply shapes recorded in Simulation, 9 November 2026)
 26. A failed receipt save keeps running ownership; resume finishes the same interval
     occurrence with one Start and preparation, without queuing another occurrence.
 27. VENUS waits on the saved open entries before preparing or launching, with Run Control open or closed.
-28. Stop or an edit during the saved-list read prevents stale dispatch.
+28. Stop or an edit during the saved-list read prevents stale dispatch;
+    moving the queued time retains the same pending occurrence without cancellation.
 29. A missing, damaged or inaccessible saved list holds the occurrence.
 30. No configured install permits launch. Damaged install metadata waits.
 31. A completed run can bring one matching future booking forward once.
@@ -671,7 +672,10 @@ def change_during_queue_read(stop):
             until(lambda: f.engine._job_queue.unfinished_tasks == 0)
         assert not f.launched and not f.prepared
         if not stop:
-            assert f.engine.run_log_monitor.store.execution(eid).status == 'cancelled'
+            assert f.engine.run_log_monitor.store.execution(eid).status == 'pending'
+            assert len(f.storage.get_execution_history(venus.schedule_id)) == 1
+            queued, = f.engine.get_runtime_queue_status()['queued_job_details']
+            assert queued['due_time'] == edited.start_time.isoformat()
             assert f.storage.get_schedule_by_id(venus.schedule_id).is_active
 
 

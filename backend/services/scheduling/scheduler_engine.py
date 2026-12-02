@@ -16,7 +16,7 @@ Features:
 import logging
 import sqlite3
 from contextlib import closing, contextmanager
-from copy import copy
+from copy import deepcopy
 from backend.utils.logging_setup import run_log_context
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
 import threading
@@ -67,6 +67,8 @@ class QueueRuntimeState:
     """Runtime metadata for a queued/running schedule entry."""
     queued_at: datetime
     waiting_reason: Optional[str] = None
+    execution: Optional[JobExecution] = None
+    enqueued: bool = False
 
 
 class SchedulerEngine:
@@ -168,8 +170,9 @@ class SchedulerEngine:
                 if restored_schedule and not isinstance(restored_schedule, ScheduleReview):
                     self._active_schedules[observation.schedule_id] = restored_schedule
                 self._running_jobs.add(observation.schedule_id)
-                self._ensure_queue_runtime_entry(observation.schedule_id)
+                self._ensure_queue_runtime_entry(observation.schedule_id).execution = self.run_log_monitor.store.execution(observation.execution_id)
             self._evaluate_active_executions(datetime.now())
+            self._restore_queued_jobs()
             if self.config.enable_notifications:
                 self.run_log_monitor.start_delivery(lambda: self._notification_service)
             
@@ -459,6 +462,50 @@ class SchedulerEngine:
             return 'already_early_enough'
         return None
 
+    def cancel_run(self, schedule_id: str, due_time: datetime, actor: str) -> JobExecution:
+        """Cancel one occurrence, serialized with edits, enqueue and dispatch."""
+        with self._schedules_lock, self._jobs_lock:
+            schedule = self.get_schedule(schedule_id)
+            if schedule_id in self._running_jobs:
+                raise SafetyConflict('This run has already started')
+            due_time = self._ensure_naive_datetime(due_time)
+            if (not schedule or isinstance(schedule, ScheduleReview) or not schedule.is_active
+                    or schedule.archived or schedule.recovery_required or schedule.start_time != due_time
+                    or (schedule_id not in self._queued_backlog and due_time > datetime.now())):
+                raise SafetyConflict('This run is no longer queued or due')
+            state = self._queue_runtime.get(schedule_id)
+            pending = state.execution if state else None
+            if pending is None:
+                pending = next((row for row in self.db_manager.sqlite_db.pending_job_executions()
+                                if row.schedule_id == schedule_id), None)
+            execution = deepcopy(pending) if pending else JobExecution('', schedule_id, 'pending')
+            execution.status = 'cancelled'
+            execution.due_time = due_time
+            execution.end_time = datetime.now()
+            execution.cancelled_by = actor
+            execution.error_message = 'Cancelled before it started'
+            execution.schedule_snapshot = schedule.to_dict()
+            interval = self._resolve_interval_hours(schedule)
+            next_run = due_time + timedelta(hours=interval) if interval else None
+            self.db_manager.sqlite_db.cancel_job_execution(execution, schedule, next_run)
+            self._active_schedules[schedule_id] = self.db_manager.get_schedule_by_id(schedule_id)
+            self._queued_backlog.discard(schedule_id)
+            self._queue_runtime.pop(schedule_id, None)
+            return execution
+
+    def _restore_queued_jobs(self):
+        with self._schedules_lock, self._jobs_lock:
+            for execution in self.db_manager.sqlite_db.pending_job_executions():
+                schedule = self._active_schedules.get(execution.schedule_id)
+                if schedule and schedule.schedule_id not in self._running_jobs:
+                    execution.due_time = schedule.start_time
+                    self._queued_backlog.add(schedule.schedule_id)
+                    state = self._ensure_queue_runtime_entry(schedule.schedule_id, queued_at=execution.created_at)
+                    state.execution = execution
+                    if schedule.start_time and schedule.start_time <= datetime.now():
+                        state.enqueued = True
+                        self._job_queue.put((schedule, execution))
+
     def get_active_schedules(self) -> List[ScheduledExperiment]:
         """
         Get all active scheduled experiments
@@ -536,9 +583,11 @@ class SchedulerEngine:
                 entry = self._queue_runtime.get(schedule_id)
                 return entry.queued_at if entry else now_dt
 
-            def _build_detail(schedule_id: str) -> Dict[str, Any]:
+            def _build_detail(schedule_id: str, behind: Optional[str] = None) -> Dict[str, Any]:
                 schedule = self._active_schedules.get(schedule_id) or self.db_manager.get_schedule_by_id(schedule_id)
                 entry = self._queue_runtime.get(schedule_id)
+                if schedule_id in self._running_jobs and entry and entry.execution and entry.execution.schedule_snapshot:
+                    schedule = ScheduledExperiment.from_dict(entry.execution.schedule_snapshot)
                 queued_at = entry.queued_at if entry else now_dt
                 return {
                     "schedule_id": schedule_id,
@@ -550,8 +599,10 @@ class SchedulerEngine:
                     "estimated_duration": schedule.estimated_duration if schedule else None,
                     "priority": "NORMAL",
                     "queued_time": queued_at.isoformat(),
+                    "due_time": schedule.start_time.isoformat() if schedule and schedule.start_time else None,
                     "retry_count": 0,
-                    "waiting_reason": entry.waiting_reason if entry else None,
+                    "waiting_reason": ('Behind ' + behind if behind else
+                                       entry.waiting_reason if entry else None),
                     "monitoring": self.run_log_monitor.details(schedule_id),
                 }
 
@@ -562,7 +613,7 @@ class SchedulerEngine:
                 for schedule_id in running_ids
             ]
             queued = [
-                _build_detail(schedule_id)
+                _build_detail(schedule_id, running[0]['experiment_name'] if running else None)
                 for schedule_id in queued_ids
             ]
         running_count = len(running)
@@ -749,10 +800,13 @@ class SchedulerEngine:
                 current = self.db_manager.get_schedule_by_id(execution.schedule_id)
                 if not current or isinstance(current, ScheduleReview) or not current.is_active or current.archived or current.recovery_required:
                     raise SafetyConflict('The schedule is no longer eligible to run')
-                reason = self._simulation_block_reason(current)
+                reason = self._simulation_block_reason(experiment)
                 if reason:
                     raise SafetyConflict(reason)
                 execution.status = 'running'
+                if execution.schedule_snapshot is None:
+                    execution.schedule_snapshot = deepcopy(experiment.to_dict())
+                    execution.due_time = experiment.start_time
                 execution.start_time = execution.start_time or datetime.now()
                 if not self.db_manager.store_job_execution(execution):
                     self.db_manager.sqlite_db._safety_fault = True
@@ -865,6 +919,13 @@ class SchedulerEngine:
         wait_seconds = max(1.0, min(self.config.check_interval_seconds, 5.0))
 
         while self._running:
+            if execution:
+                with self._jobs_lock:
+                    state = self._queue_runtime.get(schedule_id)
+                    if state and state.execution and state.execution.execution_id != execution.execution_id:
+                        return None
+                    if execution.status == 'cancelled' or (not state and execution.due_time is not None):
+                        return None
             schedule = self.get_schedule(schedule_id)
             if schedule is None:
                 self._set_queue_waiting_reason(schedule_id, "Schedule removed before dispatch")
@@ -876,8 +937,7 @@ class SchedulerEngine:
 
             due_time = schedule.start_time
             if due_time and self._ensure_naive_datetime(due_time) > datetime.now():
-                reason = "Schedule next start is in the future; dropping stale queued occurrence"
-                logger.info("%s: %s", schedule.experiment_name, reason)
+                reason = "Waiting until scheduled time"
                 self._set_queue_waiting_reason(schedule_id, reason)
                 return None
 
@@ -899,19 +959,25 @@ class SchedulerEngine:
             if not self._running:
                 break
             # An edit or removal during a slow check invalidates this dispatch decision.
-            if (self.get_schedule(schedule_id) is not schedule or not schedule.is_active
-                    or schedule.start_time != due_time):
-                start_lock.close()
-                continue
-            if reason is None:
-                if last_reason:
-                    logger.info(
-                        "Dispatch gate cleared for %s; worker starting execution",
-                        schedule.experiment_name,
-                    )
-                self._set_queue_waiting_reason(schedule_id, None)
-                # The interval tick may advance the cached schedule as soon as this job is running.
-                return copy(schedule)
+            with self._schedules_lock, self._jobs_lock:
+                if (self.get_schedule(schedule_id) is not schedule or not schedule.is_active
+                        or schedule.start_time != due_time):
+                    start_lock.close()
+                    continue
+                if reason is None:
+                    snapshot = deepcopy(schedule)
+                    if execution:
+                        state = self._queue_runtime.get(schedule_id)
+                        if state and state.execution and state.execution.execution_id != execution.execution_id:
+                            return None
+                        if not state and execution.due_time is not None:
+                            return None
+                        execution.due_time = snapshot.start_time
+                        execution.schedule_snapshot = snapshot.to_dict()
+                    self._running_jobs.add(schedule_id)
+                    self._queued_backlog.discard(schedule_id)
+                    self._set_queue_waiting_reason(schedule_id, None)
+                    return snapshot
 
             start_lock.close()
             if pyhsl_wait:
@@ -949,10 +1015,12 @@ class SchedulerEngine:
                     unfinished = self.pyhsl_runner.unfinished()
                     for execution in unfinished:
                         with run_log_context(execution.execution_id):
-                            schedule = self.db_manager.get_schedule_by_id(execution.schedule_id)
+                            schedule = (ScheduledExperiment.from_dict(execution.schedule_snapshot)
+                                        if execution.schedule_snapshot else self.db_manager.get_schedule_by_id(execution.schedule_id))
                             if schedule is not None:
                                 with self._jobs_lock:
                                     self._running_jobs.add(schedule.schedule_id)
+                                    self._ensure_queue_runtime_entry(schedule.schedule_id).execution = execution
                                 self._execute_job(schedule, execution)
                 except Exception:
                     # A locked database must not end the only worker; the next pass retries.
@@ -973,7 +1041,16 @@ class SchedulerEngine:
                 with run_log_context(execution.execution_id), closing(VenusStartLock()) as start_lock:
                     schedule_id = experiment.schedule_id
                     with self._jobs_lock:
-                        self._ensure_queue_runtime_entry(schedule_id)
+                        state = self._queue_runtime.get(schedule_id)
+                        if ((state and state.execution and state.execution.execution_id != execution.execution_id)
+                                or (not state and schedule_id not in self._queued_backlog)):
+                            execution.status = 'cancelled'
+                            execution.end_time = datetime.now()
+                            execution.error_message = 'Stale queued occurrence; schedule next start may be in the future'
+                            self.db_manager.store_job_execution(execution)
+                            continue
+                        state = self._ensure_queue_runtime_entry(schedule_id)
+                        state.execution = execution
                         if schedule_id in self._running_jobs:
                             logger.debug(
                                 "Schedule %s already running in worker loop; skipping duplicate item",
@@ -984,7 +1061,15 @@ class SchedulerEngine:
 
                     ready_schedule = self._wait_until_dispatch_ready(schedule_id, start_lock, execution)
                     if ready_schedule is None:
+                        with self._jobs_lock:
+                            state = self._queue_runtime.get(schedule_id)
+                            if not state or (state.execution and state.execution.execution_id != execution.execution_id):
+                                continue
                         wait_reason = self._get_queue_waiting_reason(schedule_id)
+                        if wait_reason == "Waiting until scheduled time":
+                            with self._jobs_lock:
+                                state.enqueued = False
+                            continue
                         if wait_reason and wait_reason != "Scheduler stopping":
                             execution.status = "cancelled"
                             execution.error_message = wait_reason
@@ -1049,7 +1134,8 @@ class SchedulerEngine:
 
         with self._jobs_lock:
             running_snapshot = set(self._running_jobs)
-            queued_snapshot = set(self._queued_backlog)
+            queued_snapshot = {sid for sid in self._queued_backlog
+                               if sid not in self._queue_runtime or self._queue_runtime[sid].enqueued}
 
         with self._schedules_lock:
             for experiment in self._active_schedules.values():
@@ -1069,39 +1155,30 @@ class SchedulerEngine:
     def _process_due_job(self, experiment: ScheduledExperiment, current_time: datetime):
         """Process a job that is due for execution"""
         try:
-            with self._jobs_lock:
-                if (
-                    experiment.schedule_id in self._queued_backlog
-                    or experiment.schedule_id in self._running_jobs
-                ):
+            with self._schedules_lock, self._jobs_lock:
+                current = self._active_schedules.get(experiment.schedule_id)
+                if (not current or current.start_time != experiment.start_time or not current.is_active or not current.start_time
+                        or current.start_time > current_time or current.recovery_required):
+                    return
+                experiment = current
+                state = self._queue_runtime.get(experiment.schedule_id)
+                if experiment.schedule_id in self._running_jobs or (state and state.enqueued):
                     logger.debug(
                         "Schedule %s already pending or running; skipping duplicate dispatch",
                         experiment.experiment_name,
                     )
                     return
                 self._queued_backlog.add(experiment.schedule_id)
-                self._ensure_queue_runtime_entry(experiment.schedule_id, queued_at=current_time)
-            # Create job execution record
-            execution = JobExecution(
-                execution_id="",  # Will be auto-generated
-                schedule_id=experiment.schedule_id,
-                status="pending",
-                start_time=None,
-            )
-            
-            with run_log_context(execution.execution_id):
-                # Store execution record
-                if not self.db_manager.store_job_execution(execution):
-                    logger.error(f"Failed to store job execution: {experiment.schedule_id}")
-                    with self._jobs_lock:
-                        self._running_jobs.discard(experiment.schedule_id)
-                        self._queued_backlog.discard(experiment.schedule_id)
-                        self._queue_runtime.pop(experiment.schedule_id, None)
-                    return
-            
-                logger.info("Queued due job: %s", experiment.experiment_name)
-            
-                # Queue job for single-worker execution
+                state = self._ensure_queue_runtime_entry(experiment.schedule_id, queued_at=current_time)
+                execution = state.execution
+                if execution is None:
+                    execution = JobExecution('', experiment.schedule_id, status='pending', due_time=experiment.start_time)
+                    if not self.db_manager.store_job_execution(execution):
+                        raise StorageUnavailable('Could not persist queued execution')
+                    state.execution = execution
+                state.enqueued = True
+                with run_log_context(execution.execution_id):
+                    logger.info('Queued due job: %s', experiment.experiment_name)
                 self._job_queue.put((experiment, execution))
 
         except Exception as e:
@@ -1167,7 +1244,8 @@ class SchedulerEngine:
                     schedule.inactive_reason = cleanup_refusal
                 elif terminate_schedule:
                     schedule.is_active = False
-                elif execution.status in {'completed', 'failed'}:
+                elif (execution.status in {'completed', 'failed'}
+                      and schedule.start_time == experiment.start_time):
                     if self._resolve_interval_hours(schedule):
                         schedule.start_time = self._calculate_next_execution_time(schedule)
                     else:
@@ -1217,7 +1295,7 @@ class SchedulerEngine:
                 context["note"] = note
             else:
                 context["schedule_active"] = experiment.is_active
-                if experiment.is_active and self._resolve_interval_hours(experiment):
+                if experiment.is_active and experiment.start_time:
                     context["next_run_time"] = experiment.start_time.isoformat()
             if execution.start_time and execution.end_time:
                 context["runtime_minutes"] = round(
@@ -1234,7 +1312,7 @@ class SchedulerEngine:
     def _notify_execution_failure(self, experiment, execution, reason, *, retry_pending=False):
         context = {"error_message": reason or "Unknown error"}
         context["schedule_active"] = experiment.is_active
-        if experiment.is_active and self._resolve_interval_hours(experiment):
+        if experiment.is_active and experiment.start_time:
             context["next_run_time"] = experiment.start_time.isoformat()
         self._notify_execution_event(experiment, execution, "execution_failed", context, retry_pending=retry_pending)
 
@@ -1383,7 +1461,7 @@ class SchedulerEngine:
                             execution.end_time = self._ensure_naive_datetime(datetime.fromisoformat(state.end_time)) if state.end_time else current_time
                             if execution.status == "failed":
                                 execution.error_message = f"Hamilton reported run {state.run_guid} as {state.run_state}"
-                    schedule = self.db_manager.get_schedule_by_id(state.schedule_id) or ScheduledExperiment.from_dict(state.schedule)
+                    schedule = ScheduledExperiment.from_dict(execution.schedule_snapshot or state.schedule)
                     self._finalize_execution(schedule, execution, state.terminate_schedule and state.launched, state.cleanup_refusal)
                 except Exception:
                     logger.exception("Failed to observe execution %s", observation.execution_id)
