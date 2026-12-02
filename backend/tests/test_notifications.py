@@ -212,7 +212,7 @@ def test_schedule_alert_uses_rolling_clip_fallback(monkeypatch, tmp_path):
     monkeypatch.setattr(storage_manager, "VIDEO_PATH", str(video_root))
     store = storage_manager.StorageManager()
     monkeypatch.setattr(storage_manager, "get_storage_manager", lambda: store)
-    monkeypatch.setenv("ROBOTCONTROL_HAMILTON_LOG_PATH", str(logs_dir))
+    monkeypatch.setattr("backend.services.scheduling.run_log_monitor.HAMILTON_LOG_FOLDER", logs_dir)
 
     service = SchedulingNotificationService()
     stub_email = StubEmailService()

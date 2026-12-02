@@ -219,8 +219,8 @@ def run(candidate, report_package=None, evidence=ROOT/'test-output/database-veri
         password=secrets.token_urlsafe(24)
         packaged_app.seed_auth_storage(relocated, "package-smoke", password)
         environment={key:value for key,value in os.environ.items() if key not in {'PYTHONPATH','PYTHONHOME','VIRTUAL_ENV','UV_PROJECT_ENVIRONMENT'}}
-        environment.update(PATH=str(Path(os.environ['SystemRoot'])/'System32'), ROBOTCONTROL_AUTO_RECORDING_ENABLED='false',
-            ROBOTCONTROL_SCHEDULER_AUTOSTART_DELAY_SECONDS='disabled')
+        packaged_app.disable_automation(relocated)
+        environment.update(PATH=str(Path(os.environ['SystemRoot'])/'System32'))
         process=packaged_app.launch(relocated, environment, PORT)
         try:
             packaged_app.wait_until_serving(process, PORT, lambda: request('/health'))

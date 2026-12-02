@@ -6,7 +6,7 @@ import json
 import logging
 from pathlib import Path
 
-from backend.legacy_settings import lab_setting
+from backend.lab_settings import get_setting
 from backend.utils.data_paths import get_path_manager
 
 
@@ -39,7 +39,7 @@ class Settings:
     
     # Backup folder, relative to the app root unless absolute. SQL Server writes
     # the .bak to this same path, so it must be reachable under this name by both.
-    LOCAL_BACKUP_PATH: str = lab_setting("LOCAL_BACKUP_PATH", "data/backups")
+    LOCAL_BACKUP_PATH: str = get_setting("backup_folder")
     
     _path_manager = get_path_manager()
     DB_CONFIG_PRIMARY = {
@@ -81,7 +81,7 @@ CAMERA_CONFIG = {
 
 # Automatic recording configuration
 AUTO_RECORDING_CONFIG = {
-    "enabled": lab_setting("ROBOTCONTROL_AUTO_RECORDING_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"},
+    "enabled": get_setting("automatic_recording") == "On",
     "startup_delay_seconds": 20,            # Delay before starting recording
     "primary_camera_id": 0,                 # Default camera to use for automatic recording
     "rolling_clips_limit": 120,             # Maximum rolling clips to maintain
