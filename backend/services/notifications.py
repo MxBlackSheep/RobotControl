@@ -225,6 +225,10 @@ class EmailNotificationService:
                 logger.info("Sent email notification to %s (attempt %s/%s)", message["To"], attempt, delivery_attempts)
                 return True
             except Exception as exc:  # pragma: no cover - network dependent
+                # During submission a lost response cannot establish whether the server
+                # accepted the message. Callers requiring deduplication must reconcile it.
+                refused = isinstance(exc, (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused, smtplib.SMTPDataError))
+                self.last_delivery_status = 'unknown' if stage == 'message submission' and not refused else 'error'
                 detail = str(exc)
                 if isinstance(exc, smtplib.SMTPAuthenticationError):
                     detail = "Authentication rejected; check the SMTP username and SMTP/app password."
