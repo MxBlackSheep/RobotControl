@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Request access - RobotControl</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="page narrow">
+  <header><p class="panel-label">Shou Lab</p><h1>Request access to RobotControl</h1></header>
+  <form class="panel" id="form">
+    <div class="panel-body">
+      <label>Name<input name="name" autocomplete="name" maxlength="100" required></label>
+      <label>Email<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+      <label>Note (optional)<textarea name="note" maxlength="500"></textarea></label>
+      <!-- Turnstile runs invisibly unless it needs the person to confirm; its token goes with the request. -->
+      <div id="challenge"></div>
+      <p class="error" id="error" role="alert" hidden></p>
+      <div><button class="primary" type="submit" id="send" disabled>Send request</button></div>
+    </div>
+  </form>
+  <section class="panel" id="sent" hidden>
+    <div class="panel-body">
+      <strong>Request sent</strong>
+      <span>Once it is approved, <a href="/sign-in">open RobotControl</a> and sign in with <span id="sent-email"></span>.</span>
+    </div>
+  </section>
+</main>
+<script>
+  const form = document.getElementById('form');
+  const send = document.getElementById('send');
+  const error = document.getElementById('error');
+  const showError = message => { error.textContent = message; error.hidden = !message; };
+  const reasons = {
+    400: 'Check the name and email, then send again.',
+    403: 'The check did not pass. Reload the page and send again.',
+    429: 'Too many requests from this network. Wait a minute and send again.',
+  };
+  let widget = null;
+
+  async function start() {
+    try {
+      const config = await (await fetch('/form-config', { headers: { Accept: 'application/json' } })).json();
+      if (!config.turnstile_site_key) throw new Error('missing site key');
+      await new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+        script.onload = resolve;
+        script.onerror = reject;
+        document.head.append(script);
+      });
+      widget = turnstile.render('#challenge', {
+        sitekey: config.turnstile_site_key, action: config.turnstile_action, appearance: 'interaction-only',
+        callback: () => { send.disabled = false; },
+        'expired-callback': () => { send.disabled = true; },
+        'error-callback': () => { send.disabled = true; showError(reasons[403]); },
+      });
+    } catch {
+      showError('The request form is unavailable. Try again later.');
+    }
+  }
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    showError('');
+    send.disabled = true;
+    const values = Object.fromEntries(new FormData(form));
+    try {
+      const response = await fetch('/requests', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ name: values.name, email: values.email, note: values.note,
+                               'cf-turnstile-response': turnstile.getResponse(widget) }),
+      });
+      if (!response.ok) throw response;
+      form.hidden = true;
+      document.getElementById('sent-email').textContent = values.email.trim();
+      document.getElementById('sent').hidden = false;
+    } catch (failure) {
+      showError(reasons[failure.status] || 'The request could not be sent. Try again later.');
+      if (widget !== null) turnstile.reset(widget);
+    }
+  });
+
+  start();
+</script>
+</body>
+</html>

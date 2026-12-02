@@ -128,6 +128,7 @@ export function createWorker(fetcher = (...args) => fetch(...args)) {
         return env.APPROVALS.get(env.APPROVALS.idFromName('access-group')).fetch(request);
       }
       if (path === '/' && request.method === 'GET') return staticPage(env, request, '/form.html');
+      if (path === '/style.css' && request.method === 'GET') return staticPage(env, request, '/style.css');
       fail(404, 'Not found');
     } catch (error) {
       return json({ error: error.status ? error.message : 'Service unavailable' }, error.status ?? 503);

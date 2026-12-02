@@ -8,9 +8,6 @@ import {
   DialogTitle,
   IconButton,
   LinearProgress,
-  List,
-  ListItem,
-  ListItemText,
   MenuItem,
   Stack,
   TextField,
@@ -28,13 +25,15 @@ import { requestErrorMessage } from '../services/requestError';
 import StatusChip from './StatusChip';
 import ReviewReason from './ReviewReason';
 import { columnHeading, fontMono, layout } from '../theme';
-import { Panel } from './PageLayout';
+import { EmptyRow, ListRow, PageGrid, Panel } from './PageLayout';
 import { dayTime } from '../utils/displayTime';
 
 // Wide enough for the table columns; narrower cards stack each account.
 const userTable = '@container users (min-width: 720px)';
 // The Role column fits the role select and a Needs review chip side by side.
 const userColumns = 'minmax(140px, 1fr) minmax(0, 1.4fr) 200px 180px 96px';
+// Username, email, when, note, then the action at the row's end.
+const resetColumns = 'minmax(140px, 1fr) minmax(0, 1.4fr) 200px minmax(0, 1.4fr) auto';
 
 interface UserSummary {
   username: string;
@@ -61,7 +60,6 @@ interface PasswordResetRequest {
 }
 
 interface UserManagementProps {
-  section?: number;
   onError?: (error: string) => void;
 }
 
@@ -84,7 +82,7 @@ const coerceArray = <T,>(payload: any): T[] => {
   return [];
 };
 
-const UserManagement: React.FC<UserManagementProps> = ({ onError, section }) => {
+const UserManagement: React.FC<UserManagementProps> = ({ onError }) => {
   const { user: signedIn } = useAuth();
   const [users, setUsers] = useState<UserSummary[]>([]);
   const [userQuery, setUserQuery] = useState('');
@@ -271,9 +269,9 @@ const UserManagement: React.FC<UserManagementProps> = ({ onError, section }) => 
   };
 
   return (
-    <Stack spacing={`${layout.gutter}px`}>
-      {/* The tab already names each section; the header band carries the count. */}
-      <Panel title={`${users.length} ${users.length === 1 ? 'account' : 'accounts'}`} label="User accounts" inset={false} sx={{ display: section === 1 ? 'none' : undefined, containerType: 'inline-size', containerName: 'users' }}
+    <PageGrid>
+      {/* The label names each list; the header band carries the count. */}
+      <Panel span={12} title={`${users.length} ${users.length === 1 ? 'account' : 'accounts'}`} label="User accounts" inset={false} sx={{ containerType: 'inline-size', containerName: 'users' }}
         actions={<Button size="small" onClick={loadUsers} disabled={userLoading}>Refresh</Button>}>
           <Box sx={{ px: 2, py: 1.5, borderBottom: 1, borderColor: 'surface.rowLine' }}>
             <TextField size="small" label="Find a user" value={userQuery} onChange={event => setUserQuery(event.target.value)} sx={{ width: '100%', maxWidth: 320 }} />
@@ -344,60 +342,22 @@ const UserManagement: React.FC<UserManagementProps> = ({ onError, section }) => 
           )}
       </Panel>
 
-      <Panel title={`${resetRequests.length} ${resetRequests.length === 1 ? 'request' : 'requests'}`} label="Password reset requests" inset={false} sx={{ display: section === 0 ? 'none' : undefined }}
+      {/* Under the accounts, content height up to the screen bottom; one line when there are none. */}
+      <Panel span={12} bounded title={`${resetRequests.length} password reset ${resetRequests.length === 1 ? 'request' : 'requests'}`} label="Password reset requests" inset={false}
         actions={<Button size="small" onClick={loadPasswordResetRequests} disabled={requestsLoading}>Refresh</Button>}>
-
-          {requestsLoading ? (
-            <LinearProgress />
-          ) : (
-            <List disablePadding>
-              {resetRequests.map((request) => (
-                <ListItem key={request.id} divider alignItems="flex-start" sx={{ gap: 1, flexWrap: "wrap", px: 2, py: 1.5, borderColor: 'surface.rowLine' }}>
-                  <ListItemText
-                    sx={{ flex: "1 1 240px", minWidth: 0, overflowWrap: "anywhere" }}
-                    primaryTypographyProps={{ component: "div" }} secondaryTypographyProps={{ component: "div" }}
-                    primary={
-                      <Stack spacing={0.5}>
-                        <Typography sx={{ fontSize: 14, fontWeight: 600 }}>
-                          <Box component="span" sx={{ fontFamily: fontMono }}>{request.username}</Box>
-                        </Typography>
-                        <Typography variant="body2" color="text.secondary">
-                          {request.email}
-                        </Typography>
-                      </Stack>
-                    }
-                    secondary={
-                      <Box sx={{ mt: 0.5 }}>
-                        <Typography variant="caption" color="text.secondary" display="block">
-                          Requested: {formatTimestamp(request.requested_at)}
-                        </Typography>
-                        {request.note && (
-                          <Typography variant="caption" color="text.secondary" display="block">
-                            Note: {request.note}
-                          </Typography>
-                        )}
-                      </Box>
-                    }
-                  />
-                  <Stack direction="row" alignItems="center" sx={{ ml: "auto" }}>
-                    <Button
-                      variant="contained"
-                      size="small"
-                      onClick={() => openResetDialog(request)}
-                    >
-                      Reset password
-                    </Button>
-                  </Stack>
-                </ListItem>
-              ))}
-
-              {resetRequests.length === 0 && (
-                <ListItem sx={{ px: 2 }}>
-                  <ListItemText primary="No requests." primaryTypographyProps={{ variant: 'body2', color: 'text.secondary' }} />
-                </ListItem>
-              )}
-            </List>
-          )}
+          {requestsLoading && <LinearProgress />}
+          <Box role="list" aria-label="Password reset requests">
+            {resetRequests.map((request) => (
+              <ListRow role="listitem" key={request.id} columns={{ xs: 'minmax(0, 1fr) auto', md: resetColumns }}>
+                <Box component="span" sx={{ fontFamily: fontMono, fontWeight: 500 }} title={request.username}>{request.username}</Box>
+                <Box component="span" sx={{ display: { xs: 'none', md: 'block' }, color: 'text.secondary' }} title={request.email}>{request.email}</Box>
+                <Box component="span" sx={{ display: { xs: 'none', md: 'block' }, color: 'text.secondary' }}>Requested: {formatTimestamp(request.requested_at ?? undefined)}</Box>
+                <Box component="span" sx={{ display: { xs: 'none', md: 'block' }, color: 'text.secondary' }} title={request.note ?? undefined}>{request.note ? `Note: ${request.note}` : ''}</Box>
+                <Button variant="contained" size="small" onClick={() => openResetDialog(request)}>Reset password</Button>
+              </ListRow>
+            ))}
+            {!requestsLoading && resetRequests.length === 0 && <EmptyRow>No requests.</EmptyRow>}
+          </Box>
       </Panel>
 
       <Dialog
@@ -528,7 +488,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ onError, section }) => 
           </Button>
         </DialogActions>
       </Dialog>
-    </Stack>
+    </PageGrid>
   );
 };
 

@@ -10,6 +10,7 @@ import {
 } from '@mui/material';
 import { isAxiosError } from 'axios';
 import { useAuth } from '@/context/AuthContext';
+import { authAPI } from '@/services/api';
 import StatusDialog from './StatusDialog';
 
 interface ChangePasswordDialogProps {
@@ -25,7 +26,9 @@ const ChangePasswordDialog: React.FC<ChangePasswordDialogProps> = ({
   onSuccess,
   requireChange = false,
 }) => {
-  const { changePassword } = useAuth();
+  const { changePassword, user, updateUser } = useAuth();
+  // An account made from home has no lab PC password yet: it sets one without a current password.
+  const setting = user?.has_lab_password === false;
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -63,8 +66,14 @@ const ChangePasswordDialog: React.FC<ChangePasswordDialogProps> = ({
     setSuccessMessage(null);
 
     try {
-      await changePassword(currentPassword, newPassword);
-      setSuccessMessage('Password changed successfully. You may continue using the app.');
+      if (setting) {
+        await authAPI.setLabPassword(newPassword);
+        updateUser({ has_lab_password: true });
+        setSuccessMessage('Lab PC password set. Use it to sign in at the lab PC.');
+      } else {
+        await changePassword(currentPassword, newPassword);
+        setSuccessMessage('Password changed successfully. You may continue using the app.');
+      }
       if (onSuccess) {
         onSuccess();
       }
@@ -75,10 +84,10 @@ const ChangePasswordDialog: React.FC<ChangePasswordDialogProps> = ({
         const message =
           err.response?.data?.error?.message ||
           err.response?.data?.message ||
-          'Incorrect current password';
+          (setting ? 'Unable to set the password' : 'Incorrect current password');
         setError(message);
       } else {
-        setError('Unable to change password. Please try again.');
+        setError(setting ? 'Unable to set the password. Please try again.' : 'Unable to change password. Please try again.');
       }
     } finally {
       setLoading(false);
@@ -88,7 +97,7 @@ const ChangePasswordDialog: React.FC<ChangePasswordDialogProps> = ({
   return (
     <>
       <StatusDialog
-        status={error ? { title: 'Unable to Change Password', message: error, severity: 'error' } : null}
+        status={error ? { title: setting ? 'Unable to Set Password' : 'Unable to Change Password', message: error, severity: 'error' } : null}
         onClose={() => setError(null)}
       />
       <StatusDialog
@@ -97,11 +106,11 @@ const ChangePasswordDialog: React.FC<ChangePasswordDialogProps> = ({
       />
       <Dialog open={open} onClose={handleClose} fullWidth maxWidth="xs">
       <DialogTitle>
-        {requireChange ? 'Password Reset Required' : 'Change Password'}
+        {requireChange ? 'Password Reset Required' : setting ? 'Set lab PC password' : 'Change Password'}
       </DialogTitle>
       <Box component="form" onSubmit={handleSubmit}>
         <DialogContent dividers>
-          <TextField
+          {!setting && <TextField
             fullWidth
             type="password"
             label="Current Password"
@@ -110,7 +119,7 @@ const ChangePasswordDialog: React.FC<ChangePasswordDialogProps> = ({
             margin="normal"
             required
             autoFocus
-          />
+          />}
           <TextField
             fullWidth
             type="password"
@@ -119,6 +128,8 @@ const ChangePasswordDialog: React.FC<ChangePasswordDialogProps> = ({
             onChange={(event) => setNewPassword(event.target.value)}
             margin="normal"
             required
+            autoFocus={setting}
+            inputProps={setting ? { minLength: 8 } : undefined}
             helperText="At least 8 characters."
           />
           <TextField
@@ -145,7 +156,7 @@ const ChangePasswordDialog: React.FC<ChangePasswordDialogProps> = ({
             type="submit"
             disabled={loading}
           >
-            {loading ? 'Updating...' : 'Update Password'}
+            {loading ? 'Updating...' : setting ? 'Set password' : 'Update password'}
           </Button>
         </DialogActions>
       </Box>
