@@ -1,0 +1,30 @@
+name = "robotcontrol-access"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+
+[assets]
+directory = "./pages"
+binding = "ASSETS"
+run_worker_first = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "robotcontrol-access"
+database_id = "REPLACE_WITH_D1_ID"
+
+[[durable_objects.bindings]]
+name = "APPROVALS"
+class_name = "ApprovalCoordinator"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ApprovalCoordinator"]
+
+[vars]
+TEAM_DOMAIN = "REPLACE.cloudflareaccess.com"
+OWNER_AUDIENCE = "REPLACE_WITH_APPROVAL_APP_AUDIENCE"
+OWNER_EMAIL = "owner@example.com"
+ACCOUNT_ID = "REPLACE_WITH_ACCOUNT_ID"
+GROUP_ID = "REPLACE_WITH_DEDICATED_EMAIL_GROUP_ID"
+TURNSTILE_SITE_KEY = "REPLACE_WITH_SITE_KEY"
+ROBOTCONTROL_URL = "https://robotcontrol.shoulabautomation.uk"

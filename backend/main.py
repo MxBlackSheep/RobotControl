@@ -192,6 +192,7 @@ async def lifespan(app: FastAPI):
     from backend.services.auth_upgrade import upgrade_auth_settings
 
     scheduler_task = None
+    access_task = None
     diagnostics = None
     app.state.shutdown_complete.clear()
     try:
@@ -229,8 +230,16 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             logger.warning("Failed to start HxRun maintenance enforcer: %s", exc)
         get_pyhsl_monitor().start()
+        from backend.services.access_accounts import get_access_accounts
+        access_task = asyncio.create_task(get_access_accounts().run())
         yield
     finally:
+        if access_task:
+            access_task.cancel()
+            try:
+                await access_task
+            except asyncio.CancelledError:
+                pass
         if scheduler_task:
             scheduler_task.cancel()
             try:
@@ -312,8 +321,14 @@ async def require_request_header(request: Request, call_next):
 
 app.middleware("http")(require_request_header)
 
+from backend.services.access_accounts import AccessEntrance, LocalEntrance
+from backend.api.access_accounts import router as access_accounts_router
+app.add_middleware(LocalEntrance)
+tunnel_app = AccessEntrance(app)
+
 # Include API routers
 app.include_router(auth_router)
+app.include_router(access_accounts_router)
 app.include_router(pyhsl_router)
 app.include_router(database_router)
 app.include_router(database_tools_router)
@@ -405,6 +420,8 @@ Examples:
                        help='Port to run the server on (default: 8005)')
     parser.add_argument('--host', type=str, default="0.0.0.0",
                        help='Host to bind the server to (default: 0.0.0.0)')
+    parser.add_argument('--tunnel-port', type=int, default=8006,
+                        help='Loopback-only Cloudflare tunnel entrance (default: 8006)')
     parser.add_argument('--version', action='version', version=f"RobotControl {__version__}")
     
     parser.add_argument("--resource-diagnostics", action="store_true", help="Record resource diagnostics")
@@ -424,7 +441,24 @@ Examples:
             server.should_exit = True
         tray.start(stop_server)
     try:
-        server.run()
+        tunnel = uvicorn.Server(uvicorn.Config(
+            app=tunnel_app, host='127.0.0.1', port=args.tunnel_port, lifespan='off',
+            access_log=False, proxy_headers=False, log_config=None, timeout_graceful_shutdown=5,
+        ))
+        async def serve():
+            # The primary owns service startup/shutdown. Wait for it before accepting tunnel requests.
+            primary = asyncio.create_task(server.serve())
+            remote = None
+            try:
+                while not server.started and not primary.done():
+                    await asyncio.sleep(.05)
+                if server.started:
+                    remote = asyncio.create_task(tunnel.serve())
+                    await asyncio.wait((primary, remote), return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                tunnel.should_exit = server.should_exit = True
+                await asyncio.gather(primary, *([remote] if remote else []))
+        asyncio.run(serve())
     finally:
         if tray:
             tray.stop()
