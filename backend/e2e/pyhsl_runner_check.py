@@ -27,8 +27,10 @@ Failure cases (Run Control reply shapes recorded in Simulation, 9 November 2026)
 14. Maintenance and database writes refuse while PyHSL is active.
 15. Token absent from logs, execution rows, replies and emails; machine runs do
     not generate the monitor's independent alerts.
-16. Remote admin/user reads preserve deck and run bodies; journal route is gone.
-    Invalid IDs, viewers and unknown roles make no request. Monitor script is read
+16. Remote admin/user reads preserve deck and monitor bodies with token redaction.
+    One health read selects the monitor with its cursor or the older whole run;
+    no events request. The old run and journal routes are gone. Invalid IDs,
+    invalid cursors, viewers and unknown roles make no request. Monitor script is read
     without a token after instance verification, served as text/plain with nosniff,
     and bounded (502 on overflow). Reports remain sandboxed and bounded. Closed,
     refused and timed-out reads return 503, 404 and 504; no review list is read.
@@ -114,8 +116,9 @@ class RunControl(BaseHTTPRequestHandler):
 
     def do_GET(self):
         s = self.server
+        s.gets.append(self.path)
         if self.path == '/api/v1/health':
-            return self.reply(200, {'instance_id': s.instance_id})
+            return self.reply(200, {'instance_id': s.instance_id, **s.capabilities})
         if s.unreachable:
             self.connection.shutdown(socket.SHUT_RDWR)
             return
@@ -136,8 +139,11 @@ class RunControl(BaseHTTPRequestHandler):
         if self.path.endswith('/report'):
             return self.reply(200, s.report)
         run_id = self.path.removeprefix('/api/v1/runs/')
+        run_id, monitor, after = run_id.partition('/monitor?after=')
         if run_id not in s.runs or s.run_refused:
             return self.reply(409, {'error': 'Run unavailable ' + TOKEN})
+        if monitor:
+            return self.reply(200, s.readings[int(after)])
         return self.reply(200, s.runs[run_id])
 
     def do_POST(self):
@@ -192,6 +198,7 @@ def fixture(*, allow_venus=False):
         f = Fixture(root, stack)
         server = ThreadingHTTPServer(('127.0.0.1', 0), RunControl)
         server.instance_id, server.revision = 'instance-one', 'revision-one'
+        server.gets, server.capabilities = [], {}
         server.validate_code = server.start_code = 200
         server.error, server.outcome = 'abort; stopped by user ' + TOKEN, 'completed'
         server.error_summary = None
@@ -528,21 +535,37 @@ def relay_reads():
         app.include_router(api.router)
         with patch.object(api, 'PyHslClient', return_value=f.client), patch.object(api, 'get_pyhsl_monitor', return_value=f.monitor), TestClient(app, client=('198.51.100.5', 50000)) as http:
             url = f'/api/pyhsl/runs/{run_id}'
+            monitor = url + '/monitor'
+            upstream = f'/api/v1/runs/{run_id}'
+            operation = {'words': {'text': 'Initialized'}}
+            f.server.readings = {
+                0: dict(after=0, operation_count=1, operations=[operation], configuration={}, extra=TOKEN),
+                1: dict(after=1, operation_count=1, operations=[], extra=TOKEN),
+            }
             for role in ('admin', 'user'):
                 app.dependency_overrides[get_current_user] = lambda: {'role': role}
-                with patch.object(f.client, 'get', wraps=f.client.get) as get:
-                    response = http.get(url)
-                    assert [c.args[0] for c in get.call_args_list] == [f'/runs/{run_id}']
+                f.server.capabilities.clear()
+                f.server.gets.clear()
+                response = http.get(monitor, params={'after': 1})
                 assert response.status_code == 200, response.text
                 assert response.json() == f.server.runs[run_id]
+                assert f.server.gets == ['/api/v1/health', upstream]
+                f.server.capabilities['monitor_reading'] = 1
+                for query, after in (('', 0), ('?after=1', 1)):
+                    f.server.gets.clear()
+                    response = http.get(monitor + query)
+                    assert response.status_code == 200, response.text
+                    assert response.json() == dict(f.server.readings[after], extra='[redacted]')
+                    assert f.server.gets == ['/api/v1/health', upstream + f'/monitor?after={after}']
                 deck = http.get('/api/pyhsl/deck')
                 assert deck.status_code == 200 and deck.json() == f.server.deck
                 script = http.get('/api/pyhsl/monitor.js')
                 assert script.status_code == 200 and script.content == f.server.monitor_script
                 assert script.headers['content-type'] == 'text/plain; charset=utf-8'
                 assert script.headers['x-content-type-options'] == 'nosniff'
-            urls = (url, url + '/report', '/api/pyhsl/deck', '/api/pyhsl/monitor.js')
+            urls = (monitor, url + '/report', '/api/pyhsl/deck', '/api/pyhsl/monitor.js')
             with patch.object(f.client, '_discover', side_effect=AssertionError('Unexpected request')):
+                assert http.get(url).status_code == 404
                 assert http.get(url + '/journal').status_code == 404
             with patch.object(api, 'MONITOR_MAX_BYTES', len(f.server.monitor_script)):
                 assert http.get('/api/pyhsl/monitor.js').status_code == 200
@@ -559,7 +582,9 @@ def relay_reads():
                 response = http.get(url + '/report')
                 assert response.status_code == 502 and 'too large' in response.text
             with patch.object(f.client, '_discover', side_effect=AssertionError('Unexpected request')):
-                for suffix in ('', '/report'):
+                for after in ('-1', 'no', '1.5'):
+                    assert http.get(monitor, params={'after': after}).status_code == 422
+                for suffix in ('/monitor', '/report'):
                     for bad in ('bad', 'A' * 32, 'a' * 31, 'a' * 33):
                         assert http.get('/api/pyhsl/runs/' + bad + suffix).status_code == 400
                 for role in ('viewer', 'unknown'):
@@ -568,7 +593,7 @@ def relay_reads():
                         assert http.get(path).status_code == 403
             app.dependency_overrides[get_current_user] = lambda: {'role': 'user'}
             f.server.run_refused = True
-            response = http.get(url)
+            response = http.get(monitor)
             assert response.status_code == 404 and TOKEN not in response.text
             with patch.object(f.client, '_discover', side_effect=PyHslTimeout('PyHSL did not answer in time')):
                 for path in urls:

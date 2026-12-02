@@ -245,8 +245,12 @@ with the reason below them; a schedule saves only after PyHSL accepts the values
 Run Control's Run page without controls. `PyHslMonitor` loads an iframe with `sandbox="allow-scripts"` and no same
 origin, so PyHSL's code cannot reach RobotControl's sign-in tokens. When the frame says "ready" (again after it was
 replaced), it receives `/api/pyhsl/monitor.js` by message and runs it as a script element, then `{deck, state, theme}`
-with the two bodies as received. The page polls `/api/pyhsl/runs/{id}` every five seconds (30 once ended). After a
-successful run read it reads `/api/pyhsl/deck` (about 2 MB) once for that run ID, again only after a failed read;
+with the bodies as received. The page reads `/api/pyhsl/runs/{id}/monitor?after=<steps read>`: the whole run first
+(`after=0`), then the short reading every two seconds (30 once ended), one request at a time. The frame gets the deck
+once, the whole run as `state` and later replies as `reading`, with `connected` false while reads fail; PyHSL's view
+merges them. A reloaded frame, or a view that answers `whole`, gets a fresh whole run. A reply without
+`operation_count` comes from a PyHSL without short readings: it is read every five seconds and posted as
+`{deck, state, theme}`. After a successful run read the page reads `/api/pyhsl/deck` (about 2 MB) once for that run ID, again only after a failed read;
 PyHSL keeps the deck fixed while a run is in progress. Without `?run=` the page follows the active run from
 `usePyHslStatus`. The view fills the window below the title (`useLabwareWorkspace`; the warning lines sit in an
 always-present box so the fit is measured again) and scrolls its own panels. RobotControl adds only the title,

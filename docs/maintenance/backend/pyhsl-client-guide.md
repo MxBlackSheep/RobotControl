@@ -70,13 +70,19 @@ matches; any other method is `runner: 'venus'`. The path layout is not a PyHSL
 contract; if it changes, Overview falls back to showing the method file name.
 
 Remote admin and user sessions can read `/api/pyhsl/deck`,
-`/api/pyhsl/monitor.js`, `/api/pyhsl/runs/{run_id}` and its `/report`. Run IDs must
+`/api/pyhsl/monitor.js`, `/api/pyhsl/runs/{run_id}/monitor` and
+`/api/pyhsl/runs/{run_id}/report`. Run IDs must
 be 32 lowercase hex characters. Unavailable, refused and timed-out reads return 503, 404
 and 504; other upstream errors return 502.
 
 Deck and run responses relay the complete upstream JSON bodies unchanged, subject
 to the client's machine-token redaction, for PyHSL's Monitoring API view on the Run
-page; no field is filtered or derived. Run polling does not request the review list.
+page. The run monitor accepts an integer `after` of zero or greater (default zero,
+HTTP 422 for invalid values). When discovery health reports `monitor_reading: 1`,
+the relay reads `/api/v1/runs/{run_id}/monitor?after=n` with that cursor.
+Otherwise it reads `/api/v1/runs/{run_id}` for the whole run. Only the monitor
+reading has `operation_count`. Each poll relays one fresh response without merging,
+caching, filtering or requesting the review list.
 RobotControl passes `current.requested_at`, `wait.remaining_seconds` and `server_time`
 through to PyHSL's monitor bundle without using them itself.
 
