@@ -23,7 +23,7 @@ import { executionTone } from './executionStatus';
 
 const REFRESH_MS = 60000;
 const AGENDA = 0;
-const HISTORY = 3;
+const HISTORY = 2;
 const DAY_MS = 86400000;
 const mono = { fontFamily: fontMono, fontSize: 13, color: 'text.secondary' } as const;
 const rowSx = { height: 48, fontSize: 15 } as const;

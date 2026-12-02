@@ -1,19 +1,18 @@
-import { PageContent, PageGrid, PageHeader } from '../components/PageLayout';
+import { PageContent, PageGrid, PageHeader, type Span } from '../components/PageLayout';
 import React, { Component, ErrorInfo, ReactNode, memo, useEffect, useState } from 'react';
 import { Alert, Box, Stack, Typography, useMediaQuery, type Theme } from '@mui/material';
-import ExperimentStatus from '../components/ExperimentStatus';
 import NowRunning from '../components/overview/NowRunning';
 import PyHslPanel from '../components/overview/PyHslPanel';
 import { usePyHslStatus } from '../hooks/usePyHslStatus';
-import { CleanTips, InstrumentHealth, InstrumentProblems, NeedsAttention, RecentRuns, UpNext } from '../components/overview/OverviewPanels';
-import { robotAttention, useRobotStatusContext } from '../hooks/useRobotStatus';
+import { CleanTips, InstrumentProblems, InstrumentStates, NeedsAttention, RobotRuns, UpNext } from '../components/overview/OverviewPanels';
+import { useRobotStatusContext } from '../hooks/useRobotStatus';
 import { useAuth } from '../context/AuthContext';
 import { canOpen } from '../components/navigation';
 import { fontMono, layout } from '../theme';
 import { clockTime } from '../utils/displayTime';
 
 /** Keeps a render error in one panel from taking the page down; it keeps the panel's grid span. */
-class PanelErrorBoundary extends Component<{ name: string; span?: number; children: ReactNode }, { hasError: boolean }> {
+class PanelErrorBoundary extends Component<{ name: string; span?: Span; children: ReactNode }, { hasError: boolean }> {
   state = { hasError: false };
 
   static getDerivedStateFromError() {
@@ -44,9 +43,10 @@ function UpdatedAgo({ at }: { at: number }) {
 }
 
 /**
- * Overview on the 12-column grid of the approved mock: status strip, run and hold, then the two
- * lists. Below 600px it is the phone's Now tab: one column in order of urgency (the hold, what is
- * running, what is next, clean tips) with instrument health only when something needs a look.
+ * Overview on the 12-column grid: HxRun and PyHSL on the title row, what is running, then what is
+ * next beside the runs on the robot. A hold is in the band above every page, not here. Below 600px
+ * it is the phone's Now tab: one column in order of urgency (the hold, what is running, what is
+ * next, clean tips) with instrument health only when something needs a look.
  * Only one of the two layouts is mounted, so each panel polls once.
  */
 const Dashboard: React.FC = memo(() => {
@@ -54,18 +54,15 @@ const Dashboard: React.FC = memo(() => {
   const { user } = useAuth();
   const pyhsl = usePyHslStatus();
   const phone = useMediaQuery((theme: Theme) => theme.breakpoints.down('sm'), { noSsr: true });
-  const attention = !!robotAttention(status);
   const canOpenScheduling = canOpen('/scheduling', user);
-  const running = <PanelErrorBoundary key="Now running" name="Now running" span={attention ? 8 : 12}><NowRunning status={status} error={error} span={attention ? 8 : 12} /></PanelErrorBoundary>;
-  const hold = attention && <PanelErrorBoundary key="Needs attention" name="Needs attention" span={4}><NeedsAttention status={status} span={4} /></PanelErrorBoundary>;
   const updated = status && <Typography sx={{ fontFamily: fontMono, fontSize: 12, color: 'text.secondary' }}>
     {phone ? <UpdatedAgo at={status.receivedAt} /> : `Updated ${clockTime(new Date(status.receivedAt))}`}
   </Typography>;
   if (phone) return <PageContent>
     <PageHeader title="Now" actions={updated} />
     <Stack spacing={`${layout.gutter}px`}>
-      {hold}
-      {running}
+      <PanelErrorBoundary name="Needs attention"><NeedsAttention status={status} /></PanelErrorBoundary>
+      <PanelErrorBoundary name="Now running"><NowRunning status={status} error={error} /></PanelErrorBoundary>
       <PanelErrorBoundary name="PyHSL"><PyHslPanel status={pyhsl} canOpen={canOpenScheduling} /></PanelErrorBoundary>
       <PanelErrorBoundary name="Up next"><UpNext canOpenScheduling={canOpenScheduling} rows={PHONE_UP_NEXT} /></PanelErrorBoundary>
       {canOpenScheduling && <PanelErrorBoundary name="Clean tips"><CleanTips /></PanelErrorBoundary>}
@@ -73,14 +70,18 @@ const Dashboard: React.FC = memo(() => {
     </Stack>
   </PageContent>;
   return <PageContent>
-    <PageHeader title="Overview" actions={updated} />
+    <PageHeader title="Overview" actions={<>
+      <PanelErrorBoundary name="Instrument health"><InstrumentStates status={status} pyhsl={pyhsl} /></PanelErrorBoundary>
+      {updated}
+    </>} />
     <PageGrid>
-      <PanelErrorBoundary name="Instrument health"><InstrumentHealth status={status} pyhsl={pyhsl} /></PanelErrorBoundary>
-      {running}{hold}
+      <PanelErrorBoundary name="Now running"><NowRunning status={status} error={error} /></PanelErrorBoundary>
       <PanelErrorBoundary name="PyHSL"><PyHslPanel status={pyhsl} canOpen={canOpenScheduling} /></PanelErrorBoundary>
-      <PanelErrorBoundary name="Up next" span={6}><UpNext canOpenScheduling={canOpenScheduling} span={6} /></PanelErrorBoundary>
-      <PanelErrorBoundary name="Recent runs" span={6}><RecentRuns canOpenScheduling={canOpenScheduling} span={6} /></PanelErrorBoundary>
-      <PanelErrorBoundary name="Latest experiment"><ExperimentStatus pyhsl={pyhsl} canOpen={canOpen('/pyhsl', user)} /></PanelErrorBoundary>
+    </PageGrid>
+    {/* The last row reaches the screen bottom: both lists end on one edge and Runs on the robot shows as many rows as fit. */}
+    <PageGrid fill sx={{ mt: `${layout.gutter}px` }}>
+      <PanelErrorBoundary name="Up next" span={5}><UpNext canOpenScheduling={canOpenScheduling} span={5} /></PanelErrorBoundary>
+      <PanelErrorBoundary name="Runs on the robot" span={7}><RobotRuns canOpenScheduling={canOpenScheduling} span={7} /></PanelErrorBoundary>
     </PageGrid>
   </PageContent>;
 });

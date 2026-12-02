@@ -102,6 +102,14 @@ const useScheduling = () => {
     await loadArchivedSchedules();
   }, [loadArchivedSchedules, loadSchedules]);
 
+  /** Drops one run that has not started; the schedule stays on and moves to its next run. */
+  const cancelRun = useCallback(async (schedule: ScheduledExperiment, dueTime: string): Promise<void> => {
+    setError(null);
+    const result = await schedulingService.cancelRun(schedule.schedule_id, dueTime);
+    if (result.error) setError(result.error);
+    await loadSchedules(schedule.schedule_id);
+  }, [loadSchedules]);
+
   const loadContacts = useCallback(async (includeInactive = true): Promise<{ contacts?: NotificationContact[]; error?: string }> => {
     const result = await schedulingService.getNotificationContacts(includeInactive);
     if (result.error) {
@@ -190,6 +198,7 @@ const useScheduling = () => {
     updateSchedule,
     deleteSchedule,
     archiveSchedule,
+    cancelRun,
     loadContacts,
     createContact,
     updateContact,
@@ -199,7 +208,7 @@ const useScheduling = () => {
     sendNotificationTestEmail,
     selectSchedule,
     clearError,
-  }), [loadSchedules, loadArchivedSchedules, createSchedule, updateSchedule, deleteSchedule, archiveSchedule, loadContacts,
+  }), [loadSchedules, loadArchivedSchedules, createSchedule, updateSchedule, deleteSchedule, archiveSchedule, cancelRun, loadContacts,
     createContact, updateContact, deleteContact, loadNotificationSettings, updateNotificationSettings, sendNotificationTestEmail,
     selectSchedule, clearError]);
 

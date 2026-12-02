@@ -97,7 +97,7 @@ const DeleteConfirmationDialog: React.FC<DeleteConfirmationDialogProps> = ({
           disabled={loading || Boolean(schedule?.recovery_required)}
           startIcon={loading ? <CircularProgress size={16} /> : undefined}
         >
-          {loading ? 'Deleting...' : 'Delete Schedule'}
+          {loading ? 'Deleting...' : 'Delete schedule'}
         </Button>
       </DialogActions>
     </Dialog>

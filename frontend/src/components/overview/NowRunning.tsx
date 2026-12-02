@@ -2,6 +2,7 @@ import Details from '../Details';
 import { useEffect, useState } from 'react';
 import { Box, Button, LinearProgress, Skeleton, Stack, Typography } from '@mui/material';
 import { Link } from 'react-router-dom';
+import { targetName, usePyHslCatalogue } from '../scheduling/runTarget';
 import StatusChip from '../StatusChip';
 import { DetailTitle, Panel, type Span } from '../PageLayout';
 import { fontMono } from '../../theme';
@@ -54,7 +55,7 @@ function LogActivity({ job, heldFor }: { job: RunningJobDetail; heldFor: number 
   const threshold = monitoring.threshold_minutes;
   const [dot, text] = monitoring.state === 'monitoring'
     ? ['success.main', `Log active ${seconds(monitoring.inactivity_seconds + heldFor)} ago · alert after ${threshold} min silent`]
-    : monitoring.state === 'log_inactive' ? ['warning.main', `No log activity for ${seconds(monitoring.inactivity_seconds + heldFor)}`]
+    : monitoring.state === 'log_inactive' ? ['warning.main', `No log activity for ${seconds(monitoring.inactivity_seconds + heldFor)} · alert only, the run is not held`]
     : monitoring.state === 'waiting' ? ['text.disabled', 'Waiting for the run log']
     : monitoring.state === 'monitoring_unavailable' ? ['warning.main', monitoring.reason || 'Log monitoring unavailable']
     : ['text.disabled', 'Run finishing'];
@@ -68,6 +69,8 @@ export default function NowRunning({ status, error, span }: { status: RobotStatu
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 15000); return () => clearInterval(timer); }, []);
   const job = status?.running[0];
+  const protocols = usePyHslCatalogue();
+  const target = job && <Typography sx={{ width: 'fit-content', fontFamily: fontMono, fontSize: 12, lineHeight: '16px', color: 'text.secondary', overflowWrap: 'anywhere' }}>{targetName(job, protocols)}</Typography>;
   // A PyHSL run has no VENUS log observation, so its timing is on its Run page.
   const timing = job && job.runner !== 'pyhsl' ? runTiming(job.monitoring?.launched_at, job.estimated_duration, now) : null;
   const [timingStart, timingDetail] = timing ? timingText(timing) : [null, null];
@@ -88,13 +91,14 @@ export default function NowRunning({ status, error, span }: { status: RobotStatu
 
     {job && !timing && <Box>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}><DetailTitle component="p">{job.experiment_name}</DetailTitle><StatusChip tone="neutral" label={RUNNER_LABELS[job.runner === 'pyhsl' ? 'pyhsl' : 'venus']} /></Box>
-      {job.protocol_id && <Typography sx={{ fontFamily: fontMono, fontSize: 12, lineHeight: '16px', color: 'text.secondary', overflowWrap: 'anywhere' }}>{job.protocol_id}</Typography>}
+      {target}
     </Box>}
 
     {job && timing && <>
       <Box sx={{ display: 'flex', alignItems: 'flex-end', gap: 3, minWidth: 0 }}>
         <Box sx={{ minWidth: 0, flex: 1 }}>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}><DetailTitle component="p">{job.experiment_name}</DetailTitle><StatusChip tone="neutral" label={RUNNER_LABELS[job.runner === 'pyhsl' ? 'pyhsl' : 'venus']} /></Box>
+          {target}
           {job.experiment_path && job.runner !== 'pyhsl' && <Details><Typography sx={{ fontFamily: fontMono, fontSize: 12 }}>{job.experiment_path}</Typography></Details>}
         </Box>
         {timing.elapsed !== null && <Box sx={{ display: { xs: 'none', sm: 'flex' }, flexDirection: 'column', alignItems: 'flex-end', flexShrink: 0 }}>
