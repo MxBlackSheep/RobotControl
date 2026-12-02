@@ -465,7 +465,7 @@ test('administration gives storage health its own local section', async ({ page 
   await page.route('**/api/auth/me', route => route.fulfill({ json: { success: true, data: { user_id: 'viewer-admin', username: 'operator', role: 'admin', session: { is_local: true } } } }));
   await page.goto('/admin?section=storage');
   await expect(page.getByRole('tab', { name: 'Storage health', exact: true })).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByRole('heading', { name: 'User accounts', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('list', { name: 'User accounts' })).toHaveCount(0);
 });
 
 test('camera and scheduler 503s show their own errors without database maintenance', async ({ page }, info) => {
@@ -539,11 +539,11 @@ for (const accepted of [true, false]) {
     });
     await page.route('**/api/admin/password-reset/requests/7/resolve', route => route.fulfill({ json: { success: true, data: { id: 7, status: 'resolved' } } }));
     await page.goto('/admin');
-    const row = page.getByRole('listitem').filter({ hasText: 'night@example.com' });
+    const accounts = page.getByRole('list', { name: 'User accounts' });
+    const row = accounts.getByRole('listitem').filter({ hasText: 'night@example.com' });
     await expect(row).toContainText('Needs review');
     await expect(row).toContainText(reason);
-    await expect(page.getByRole('listitem').filter({ hasText: 'admin@localhost' })).not.toContainText('Needs review');
-    await page.getByRole('tab', { name: 'Password reset requests', exact: true }).click();
+    await expect(accounts.getByRole('listitem').filter({ hasText: 'admin@localhost' })).not.toContainText('Needs review');
     await page.getByRole('button', { name: 'Reset password', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Reset password for night', exact: true });
     await dialog.getByLabel('Temporary password').fill('temporary-123');
@@ -555,7 +555,6 @@ for (const accepted of [true, false]) {
       await expect(dialog).toContainText('User not found');
       await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     }
-    await page.getByRole('tab', { name: 'User accounts', exact: true }).click();
     if (accepted) await expect(row).not.toContainText('Needs review');
     else await expect(row).toContainText(reason);
   });

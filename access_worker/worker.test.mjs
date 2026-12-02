@@ -130,6 +130,14 @@ test('static pages and sign-in destination are served independently of API data'
   assert.equal((await (await s.call('/form-config')).json()).turnstile_action, 'access-request');
 });
 
+test('both pages can load their shared stylesheet through the Worker', async t => {
+  const s = fixture(t);
+  const style = await s.call('/style.css');
+  assert.equal(style.status, 200);
+  assert.equal(style.headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.equal(await style.text(), '/style.css');
+});
+
 test('approve and remove update Access, revoke sessions and emit idempotent events', async t => {
   const s = fixture(t);
   await s.submit();

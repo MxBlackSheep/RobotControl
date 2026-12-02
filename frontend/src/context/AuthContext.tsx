@@ -77,6 +77,9 @@ const SIGN_OUT_PENDING = 'robotcontrol-sign-out-pending';
 const leaveCloudflare = (response: unknown) => {
   const logoutUrl = unwrapData<{ logout_url?: string } | undefined>(response)?.logout_url;
   if (!logoutUrl?.startsWith('https://')) return false;
+  let target: URL;
+  try { target = new URL(logoutUrl); } catch { return false; }
+  if (target.protocol !== 'https:' || !target.hostname.endsWith('.cloudflareaccess.com')) return false;
   window.location.assign(logoutUrl);
   return true;
 };

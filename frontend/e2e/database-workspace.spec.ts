@@ -105,7 +105,7 @@ test('simplified settings show one viewer and no scheduling adapter setup', asyn
   await expect(page.getByRole('combobox',{name:'Database connection'})).toHaveCount(0);
   await page.screenshot({path:`${evidence}/viewer.png`});
   await page.goto('/database?section=settings');
-  await expect(page.getByRole('heading',{name:'Package connections'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Used by',exact:true})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Schedule preparation'})).toHaveCount(0);
   await page.screenshot({path:`${evidence}/settings.png`,fullPage:true});
 });
@@ -248,10 +248,12 @@ test('switching viewer database clears the previous table and leaves restore sep
   await page.getByRole('button', { name: '[dbo].[Samples]', exact: false }).click();
   await expect(page.getByText('Sample A', { exact: true })).toBeVisible();
   await page.goto('/database?section=settings');
+  await page.getByRole('button', { name: 'Change', exact: true }).click();
   await page.getByRole('combobox', { name: 'Viewer database' }).click();
   await page.getByRole('option', { name: 'Lab B · ResultsB' }).click();
-  await page.getByRole('button',{name:'Save viewer database',exact:true}).click();
-  await expect(page.getByRole('button',{name:'Save viewer database',exact:true})).toBeDisabled();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Change', exact: true })).toBeVisible();
   await page.goto('/database');
   await expect(page.getByRole('button', { name: '[other].[Readings]', exact: false })).toBeVisible();
   await expect(page.getByText('Sample A', { exact: true })).toHaveCount(0);
