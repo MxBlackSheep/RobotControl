@@ -44,7 +44,7 @@ function DatabaseHealth({ database, label }: { database: string; label: string }
   };
   return <Card><CardContent><Stack spacing={1.5}>
     <Typography variant="h6">{label}</Typography>
-    {busy && !preview && <Typography color="text.secondary">Checking…</Typography>}
+    {busy && !preview && <Typography color="text.secondary">Checking...</Typography>}
     {error && <Alert severity="error">{error}</Alert>}
     {backup && <Alert severity="success">Verified backup saved: {backup}</Alert>}
     {preview && (preview.healthy
