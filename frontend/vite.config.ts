@@ -32,6 +32,8 @@ export default defineConfig(({ mode }) => ({
         ws: true,
         changeOrigin: true,
         secure: false,
+        // Pass the browser's own address, so a visitor from another computer is not taken for the lab PC.
+        xfwd: true,
       },
     },
   },

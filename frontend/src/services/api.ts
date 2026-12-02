@@ -110,6 +110,9 @@ export const authAPI = {
   register: (username: string, email: string, password: string) =>
     api.post('/api/auth/register', { username, email, password }),
 
+  // Asked once when the sign-in page opens, which can be during the restore pause (after Sign out).
+  signUp: () => api.get('/api/auth/sign-up', { headers: { 'X-Allow-Maintenance': 'true' } }),
+
   requestPasswordReset: (payload: { username?: string; email?: string; note?: string }) =>
     api.post('/api/auth/password-reset/request', payload),
 
