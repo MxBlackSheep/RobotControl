@@ -5,7 +5,7 @@ import { visualizer } from 'rollup-plugin-visualizer';
 
 export default defineConfig(({ mode }) => ({
   // dist/ is embedded in the packaged app and reachable through the remote tunnel, so source
-  // maps and the bundle report are opt-in: SOURCEMAP=1, or `npm run bundle-analyze` (--mode analyze).
+  // maps and the bundle report are opt-in: `npm run build -- --sourcemap`, or `npm run bundle-analyze` (--mode analyze).
   plugins: [
     react(),
     ...(mode === 'analyze' ? [visualizer({
@@ -26,24 +26,20 @@ export default defineConfig(({ mode }) => ({
     open: true,
     cors: true,
     proxy: {
+      // ws: the camera stream is a WebSocket under /api.
       '/api': {
         target: 'http://localhost:8005',
+        ws: true,
         changeOrigin: true,
         secure: false,
         // Pass the browser's own address, so a visitor from another computer is not taken for the lab PC.
         xfwd: true,
-      },
-      '/ws': {
-        target: 'ws://localhost:8005',
-        ws: true,
-        changeOrigin: true,
       },
     },
   },
   build: {
     target: 'es2022',
     outDir: 'dist',
-    sourcemap: process.env.SOURCEMAP === '1',
     minify: 'esbuild',
     // Configure for unified port serving
     assetsDir: 'assets',

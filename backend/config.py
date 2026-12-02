@@ -4,14 +4,10 @@ Simplified Configuration Management for RobotControl Backend
 
 import json
 import logging
-import os
 from pathlib import Path
 
-from dotenv import load_dotenv
-
+from backend.legacy_settings import lab_setting
 from backend.utils.data_paths import get_path_manager
-
-load_dotenv(Path(__file__).with_name(".env"))
 
 
 def _built_in_target(folder: Path) -> dict:
@@ -43,7 +39,7 @@ class Settings:
     
     # Backup folder, relative to the app root unless absolute. SQL Server writes
     # the .bak to this same path, so it must be reachable under this name by both.
-    LOCAL_BACKUP_PATH: str = os.getenv("LOCAL_BACKUP_PATH", "data/backups")
+    LOCAL_BACKUP_PATH: str = lab_setting("LOCAL_BACKUP_PATH", "data/backups")
     
     _path_manager = get_path_manager()
     DB_CONFIG_PRIMARY = {
@@ -85,7 +81,7 @@ CAMERA_CONFIG = {
 
 # Automatic recording configuration
 AUTO_RECORDING_CONFIG = {
-    "enabled": os.getenv("ROBOTCONTROL_AUTO_RECORDING_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"},
+    "enabled": lab_setting("ROBOTCONTROL_AUTO_RECORDING_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"},
     "startup_delay_seconds": 20,            # Delay before starting recording
     "primary_camera_id": 0,                 # Default camera to use for automatic recording
     "rolling_clips_limit": 120,             # Maximum rolling clips to maintain
@@ -98,8 +94,8 @@ AUTO_RECORDING_CONFIG = {
 LIVE_STREAMING_CONFIG = {
     "max_concurrent_sessions": 10,             # Maximum concurrent streaming sessions
     "session_timeout_seconds": 60,             # Session timeout after inactivity
-    "cpu_soft_limit_percent": int(os.getenv("STREAMING_CPU_SOFT_LIMIT", "75")),  # CPU% to start degrading streams
-    "cpu_hard_limit_percent": int(os.getenv("STREAMING_CPU_HARD_LIMIT", "90")),  # CPU% to stop streaming sessions
+    "cpu_soft_limit_percent": 75,  # CPU% to start degrading streams
+    "cpu_hard_limit_percent": 90,  # CPU% to stop streaming sessions
     # Temporal denoise before encoding (ffmpeg filter on the encoder's thread budget): each pixel is
     # averaged over up to 5 frames, stopping at the first frame where it changes more than the
     # thresholds, so moving parts keep their edges. Sensor noise no longer uses up the bits, so

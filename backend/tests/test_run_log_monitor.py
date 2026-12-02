@@ -372,6 +372,25 @@ def test_missing_exact_attachment_still_sends_without_wrong_log(rig, monkeypatch
     assert "no substitute" in result.body
 
 
+def test_pending_venus_wait_alert_omits_previous_trace(rig, monkeypatch, simulation_config):
+    engine = make_engine(rig, monkeypatch)
+    pending = JobExecution("next-execution", rig.schedule.schedule_id, "pending")
+    assert rig.db.create_job_execution(pending)
+    service = SchedulingNotificationService.__new__(SchedulingNotificationService)
+    service._hamilton_log_dir = rig.directory
+    service.email = Mock()
+    service.email.send.return_value = True
+    monkeypatch.setattr(service, "_collect_recent_rolling_clips", lambda limit: [])
+    engine.config.enable_notifications = True
+    engine._notification_contacts[rig.contact.contact_id] = rig.contact
+    engine._notification_service = service
+
+    engine._notify_execution_event(rig.schedule, pending, "pyhsl_unavailable",
+                                   {"note": "PyHSL has a run or review open"})
+    service.email.send.assert_called_once()
+    assert service.email.send.call_args.kwargs["attachments"] is None
+
+
 def test_completion_during_attachment_preparation_cancels_email(rig, monkeypatch):
     r = rig
     service = SchedulingNotificationService.__new__(SchedulingNotificationService)

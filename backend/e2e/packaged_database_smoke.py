@@ -217,11 +217,10 @@ def run(candidate, report_package=None, evidence=ROOT/'test-output/database-veri
             return json.loads(data) if 'application/json' in response.headers.get('Content-Type','') else data
     with packaged_app.isolated_install(candidate, 'relocated-database-', 'Application in another folder') as (relocated, target):
         password=secrets.token_urlsafe(24)
+        packaged_app.seed_auth_storage(relocated, "package-smoke", password)
         environment={key:value for key,value in os.environ.items() if key not in {'PYTHONPATH','PYTHONHOME','VIRTUAL_ENV','UV_PROJECT_ENVIRONMENT'}}
         environment.update(PATH=str(Path(os.environ['SystemRoot'])/'System32'), ROBOTCONTROL_AUTO_RECORDING_ENABLED='false',
-            ROBOTCONTROL_SCHEDULER_AUTOSTART_DELAY_SECONDS='disabled', ROBOTCONTROL_ADMIN_USERNAME='package-smoke',
-            ROBOTCONTROL_ADMIN_PASSWORD=password, ROBOTCONTROL_ACCESS_TOKEN_SECRET=secrets.token_urlsafe(32),
-            ROBOTCONTROL_REFRESH_TOKEN_SECRET=secrets.token_urlsafe(32))
+            ROBOTCONTROL_SCHEDULER_AUTOSTART_DELAY_SECONDS='disabled')
         process=packaged_app.launch(relocated, environment, PORT)
         try:
             packaged_app.wait_until_serving(process, PORT, lambda: request('/health'))

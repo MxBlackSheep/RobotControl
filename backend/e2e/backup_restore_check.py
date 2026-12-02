@@ -48,6 +48,7 @@ import pyodbc
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from backend.legacy_settings import lab_setting
 from backend.api import backup as backup_api
 from backend.services import backup as backup_module
 from backend.services.auth import get_current_admin_user, get_current_user
@@ -111,7 +112,7 @@ def run():
     app.dependency_overrides[get_current_admin_user] = lambda: admin
 
     try:
-        if 'LOCAL_BACKUP_PATH' not in os.environ:
+        if lab_setting('LOCAL_BACKUP_PATH') is None:
             check('default folder is <app root>/data/backups',
                   Path(service.backup_dir) == (ROOT / 'data/backups').resolve(), service.backup_dir)
 

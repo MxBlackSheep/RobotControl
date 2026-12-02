@@ -114,7 +114,8 @@ def run():
             stack.enter_context(patch.object(main,"get_pyhsl_monitor",lambda:service("PyHSL")))
             stack.enter_context(patch.object(main,"get_hxrun_maintenance_service",lambda:service("Maintenance")))
             stack.enter_context(patch.object(main,"_SCHEDULER_AUTOSTART_DELAY_SECONDS",None))
-            stack.enter_context(patch.object(main,"_env_flag",return_value=False))
+            stack.enter_context(patch("backend.services.auth_upgrade.upgrade_auth_settings"))
+            stack.enter_context(patch("backend.services.auth.token_secrets"))
             asyncio.run(scenario())
             if not fail_start:
                 stopped.clear()

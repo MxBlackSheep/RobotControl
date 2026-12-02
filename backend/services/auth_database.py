@@ -7,7 +7,6 @@ both in development and when the application is packaged with PyInstaller.
 """
 
 import logging
-import os
 import sqlite3
 from backend.services.sqlite_safety import configure_connection
 import threading
@@ -21,12 +20,15 @@ from backend.utils.data_paths import get_data_path
 logger = logging.getLogger(__name__)
 
 
+def auth_database_path() -> Path:
+    return get_data_path() / "robotcontrol_auth.db"
+
+
 class AuthDatabase:
     """Lightweight SQLite wrapper for authentication data."""
 
-    def __init__(self, db_name: str = "robotcontrol_auth.db") -> None:
-        db_filename = os.getenv("ROBOTCONTROL_AUTH_DB_FILENAME", db_name)
-        self.db_path: Path = get_data_path() / db_filename
+    def __init__(self, db_name: Optional[str] = None) -> None:
+        self.db_path = auth_database_path() if db_name is None else get_data_path() / db_name
         self._lock = threading.RLock()
         self._initialised = False
         self._ensure_database()
@@ -143,17 +145,22 @@ class AuthDatabase:
     # ------------------------------------------------------------------
     # User management
     # ------------------------------------------------------------------
-    def ensure_admin(self, username: str, email: str, password_hash: str) -> None:
+    def has_admin(self) -> bool:
+        with self._get_connection() as conn:
+            return conn.execute("SELECT 1 FROM users WHERE role = 'admin' LIMIT 1").fetchone() is not None
+
+    def ensure_admin(self, username: str, email: str, password_hash: str) -> bool:
         """Guarantee a single bootstrap admin user exists."""
         now = datetime.utcnow().isoformat()
         with self._lock, self._get_connection() as conn:
             cursor = conn.cursor()
+            cursor.execute("BEGIN IMMEDIATE")
             cursor.execute(
-                "SELECT id FROM users WHERE username = ?",
+                "SELECT id FROM users WHERE role = 'admin' OR username = ?",
                 (username,),
             )
             if cursor.fetchone():
-                return
+                return False
 
             cursor.execute(
                 """
@@ -166,7 +173,8 @@ class AuthDatabase:
                 (username, email, password_hash, now, now),
             )
             conn.commit()
-            logger.info("Bootstrap admin user '%s' created", username)
+            logger.info("Created bootstrap administrator")
+            return True
 
     def create_user(
         self,

@@ -4,7 +4,7 @@ Target: Intel N100, 12 GB RAM. Preserve refresh intervals, recording settings an
 
 ## Measure before diagnosing a leak
 
-Set `ROBOTCONTROL_RESOURCE_DIAGNOSTICS=1` in the environment used to launch RobotControl. The default is off. Restart the application to apply it. Measurements are written every 60 seconds beneath the application's logs folder, in `diagnostics/resources-<PID>.jsonl`. Each process keeps at most five 5 MiB files. Retain the final report, then remove unneeded diagnostic files when the test is finished. No automatic restart is performed.
+Start RobotControl with `RobotControl.exe --resource-diagnostics`. Diagnostics are off by default. Measurements are written every 60 seconds beneath the application's logs folder, in `diagnostics/resources-<PID>.jsonl`. Each process keeps at most five 5 MiB files. Retain the final report, then remove unneeded diagnostic files when the test is finished. No automatic restart is performed.
 
 Rows separate RobotControl and its children, SQL Server and local browsers. Working set means resident RAM; private bytes means privately committed memory. CPU is percent of one logical core (divide by the recorded logical CPU count for whole-machine percentage). The first CPU sample is a warm-up sample. I/O counters are cumulative. Unavailable metrics are reported, not replaced with zero. Remote browser memory must be recorded on the remote computer. Total machine memory alone cannot identify a leak.
 
@@ -21,7 +21,7 @@ System status → **CPU** is the whole machine, the share of time the logical pr
 
 Clip conversion is a short burst, not the steady load: on the development PC (i5-12490F VM) it costs about 1.2 CPU-s per 1-minute clip, about 2 % of one core averaged over the minute. The steady camera cost is the camera helper (capture and MJPEG writing), the 14.6 % process in the owner's Task Manager reading, taken while the camera was asked for 30 fps. Its capture work is paid per delivered frame. The production camera delivers 30 fps (YUY2) even when asked for 15 (log of 2026-10-02: `requested_fps=15`, `delivered_fps=30.0`), so the 15 fps request of October 2026 saved nothing there and the expected 5–6 points less **RobotControl N%** did not apply; the request is 30 again (`docs/plans/live-view-denoise.md`). Live view's own cost while someone watches is the ffmpeg child: encoding plus, at level 0, the denoise filter (about 0.4 ms per frame on the development PC).
 
-The live-view guard's CPU figure (camera guide) is a different unit: percent of one core (75 % = three quarters of a core), deliberately not of the machine. For a record per process, set `ROBOTCONTROL_RESOURCE_DIAGNOSTICS=1` (above). To measure what clip conversion costs on a machine, run `backend/scripts/clip_transcode_probe.ps1 -Profiles product-1000-before,product-1000` (header has the full command): CPU-seconds and wall time per clip, peak cores and the machine's peak against its background load.
+The live-view guard's CPU figure (camera guide) is a different unit: percent of one core (75 % = three quarters of a core), deliberately not of the machine. For a record per process, launch with `--resource-diagnostics`. To measure what clip conversion costs on a machine, run `backend/scripts/clip_transcode_probe.ps1 -Profiles product-1000-before,product-1000` (header has the full command): CPU-seconds and wall time per clip, peak cores and the machine's peak against its background load.
 
 ## Repeatable validation
 

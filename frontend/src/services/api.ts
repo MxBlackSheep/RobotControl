@@ -1,5 +1,4 @@
 import axios from 'axios';
-import { getApiBase } from '@/utils/apiBase';
 import { isMaintenanceActive } from '@/utils/MaintenanceManager';
 import { isAppResponse, isSignInRejected, recordRequestFailure, recordRequestSuccess } from './requestError';
 
@@ -16,8 +15,6 @@ declare module 'axios' {
 // The sign-in travels in HttpOnly cookies the page cannot read. The header marks requests as
 // the page's own: the server refuses a cookie-signed change without it (another site cannot send it).
 const clientOptions = {
-  // Derive API base dynamically so phone/tablet clients proxy to the correct backend
-  baseURL: getApiBase() || undefined,
   headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'RobotControl' },
   timeout: 10000, // 10 second timeout for API calls
 };

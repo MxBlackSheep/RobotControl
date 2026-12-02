@@ -53,7 +53,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from backend.e2e.simulation_mode_check import sample_config
+from backend.e2e.simulation_mode_check import absent_run_control, sample_config
 from backend.models import JobExecution, NotificationContact, ScheduledExperiment
 from backend.services.alert_email import moment, schedule_alert_email
 from backend.services.scheduling import experiment_executor as ex, scheduler_engine as se
@@ -65,6 +65,7 @@ from backend.services.scheduling.sqlite_database import SQLiteSchedulingDatabase
 class Fixture:
     def __init__(self, root, stack):
         self.root = root
+        stack.enter_context(absent_run_control(root))
         self.now = datetime.now().replace(second=0, microsecond=0)
         fixture = self
 
@@ -133,7 +134,7 @@ class Fixture:
             def communicate():
                 self.during_run()
                 return '', self.stderr
-            return SimpleNamespace(pid=123, returncode=self.returncode, communicate=communicate)
+            return SimpleNamespace(pid=123, returncode=self.returncode, poll=lambda: self.returncode, communicate=communicate)
         stack.enter_context(patch.object(ex.subprocess, 'Popen', side_effect=popen))
         self.engine = self.new_engine()
         from backend.api import scheduling as api

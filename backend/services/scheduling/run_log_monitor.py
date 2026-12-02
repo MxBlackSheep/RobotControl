@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import json
 import logging
-import os
 import threading
 import time
 import uuid
@@ -14,6 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Dict, Optional
 
+from backend.legacy_settings import lab_setting
 from backend.utils.logging_setup import run_log_context
 from backend.constants import HAMILTON_STATE_MAPPING
 from backend.models import JobExecution, ScheduledExperiment
@@ -28,7 +28,7 @@ NOT_REPORTED_COMPLETE = "HxRun ended but Hamilton did not report the run as comp
 
 
 def hamilton_log_directory() -> Path:
-    return Path(os.environ.get("ROBOTCONTROL_HAMILTON_LOG_PATH", "").strip()
+    return Path(lab_setting("ROBOTCONTROL_HAMILTON_LOG_PATH", "").strip()
                 or r"C:\Program Files\HAMILTON\LogFiles")
 
 
@@ -121,6 +121,7 @@ class RunObservation:
     active_alert_id: Optional[str] = None
     finished: bool = False
     process_finished: bool = False
+    cleanup_refusal: Optional[str] = None
 
 
 class RunLogMonitor:
@@ -217,11 +218,16 @@ class RunLogMonitor:
         stat = path.stat()
         return str(path), [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]
 
-    def process_finished(self, execution):
+    def process_finished(self, execution, *, schedule=None, cleanup_refusal=None):
         """Keep the known process outcome if finalizing the schedule must be retried."""
         with self._lock:
             state = self._states.get(execution.execution_id)
+            if state is None and cleanup_refusal:
+                # The first launch check precedes prepare(), so there may be no observation yet.
+                state = RunObservation(execution.execution_id, schedule.schedule_id, schedule.to_dict(), execution.to_dict())
+                self._states[execution.execution_id] = state
             if state:
+                state.cleanup_refusal = cleanup_refusal
                 state.execution = execution.to_dict()
                 state.process_finished = True
                 state.state = "terminal"

@@ -7,14 +7,19 @@ only its stored result. It never waits for the service or takes a scheduler lock
 Scheduled runs use `scheduling/pyhsl_runner.py`. No Stop, Pause or
 Resume route is called, and RobotControl never opens Run Control itself.
 
-Set `ROBOTCONTROL_PYHSL_DATA_DIR` to the PyHSL data folder. Otherwise discovery
-uses the `data` field in the install base's `current.json`, falling back to its
-`data` folder. The default install base is `C:\PyHSL`.
+Run Control discovery uses the `data` field in `C:\PyHSL\current.json`.
+
+Before starting a scheduled VENUS method, RobotControl holds the shared VENUS start
+mutex while it reads `sessions/app/requires_review.json` from that data folder.
+PyHSL creates the list during installation, opens an entry before starting each run,
+and keeps it open while the run needs review. An empty `open` object permits dispatch.
+Any open entry, a missing or unreadable list, or a damaged manifest holds the occurrence.
+Only an absent install folder permits dispatch without a readable install record.
 
 Each request rereads discovery, verifies the health response's instance ID, then
 reads the machine token. Use only that token; never access or use the bootstrap
 value. HTTP is restricted to `127.0.0.1` or `localhost`, with connections pinned
-to IPv4 loopback and no proxy or redirect handling. Reads time out after two
+to IPv4 loopback and no proxy or redirect handling. Monitor reads time out after two
 seconds, except for the review list, which has a 30-second timeout. The monitor
 reads that list on the first poll, when run IDs or statuses change, or when more than
 two minutes have passed since the last read. It also reads the list on every poll
@@ -97,3 +102,46 @@ defines runs, bridge sessions and Run Control.
 
 Failure cases are listed in the headers of `backend/e2e/pyhsl_client_check.py` and
 `backend/e2e/pyhsl_runner_check.py`.
+
+## Bringing a booking forward
+
+A PyHSL protocol can return an `earlier_start` request from `run`. PyHSL exposes
+the return value as `protocol_result`. If the protocol defines `finalize`, return
+the request from `finalize` because its return value replaces `run`'s result.
+
+```python
+return {
+    "earlier_start": {
+        "protocol_id": "reading",
+        "parameters": {"batch": 42},
+        "start_time": "2026-12-02T14:00:00+00:00",
+        "note": "Next reading due",
+    },
+}
+```
+
+Supply a protocol ID and at least one booking parameter. Every listed value must
+match its saved JSON type and value. The optional note is one line of up to 200
+characters. Supply an ISO 8601 start with a UTC offset, or `None` to record the
+note without proposing a time.
+
+Exactly one active, unarchived PyHSL booking must match in the source run's mode.
+The new start must still be in the future and earlier than the saved start.
+Scheduler holds, concurrent edits, validation failures, either occurrence of a
+repeated local hour, and due, queued or running bookings prevent the move.
+RobotControl checks the booked protocol revision while applying the request and
+again when the booking starts.
+
+The runner reads the terminal result, including when it resumes after a restart.
+The monitor reads completed hand runs created in the past 24 hours and may read
+them again after a restart. Each source run can produce one record and move a
+booking at most once. RobotControl saves the record and the move together. A
+missing field produces no record. A malformed request is recorded as
+`unreadable`. The record includes the source run, matched booking, target
+protocol, mode, requested time, note, outcome, reason, old and new start, and
+recording time.
+Every record, including an unreadable request, stores `source_protocol_name` from
+the run detail's non-empty `configuration.protocol.name`, falling back to the run's
+`protocol` ID or `null` when neither is available.
+The booking shows the latest request matched to it. The schedule list exposes
+that record as `earlier_start`, or `null` when there is no associated record.

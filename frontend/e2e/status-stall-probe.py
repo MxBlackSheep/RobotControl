@@ -140,7 +140,7 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='robotcontrol-remote-probe-') as directory:
         bundle = Path(directory) / 'bundle.js'
         source = "import React from 'react'; import {createRoot} from 'react-dom/client'; import {AuthProvider} from './src/context/AuthContext'; import MonitoringPage from './src/pages/MonitoringPage'; createRoot(document.getElementById('root')).render(<AuthProvider><MonitoringPage /></AuthProvider>);"
-        options = {'stdin': {'contents': source, 'resolveDir': str(ROOT / 'frontend'), 'loader': 'tsx'}, 'bundle': True, 'format': 'esm', 'outfile': str(bundle), 'define': {'import.meta.env.VITE_API_BASE_URL': '""', 'process.env.NODE_ENV': '"production"'}, 'alias': {'@': str(ROOT / 'frontend/src'), '@mui/icons-material': str(ROOT / 'frontend/node_modules/@mui/icons-material/esm')}, 'minify': True}
+        options = {'stdin': {'contents': source, 'resolveDir': str(ROOT / 'frontend'), 'loader': 'tsx'}, 'bundle': True, 'format': 'esm', 'outfile': str(bundle), 'define': {'process.env.NODE_ENV': '"production"'}, 'alias': {'@': str(ROOT / 'frontend/src'), '@mui/icons-material': str(ROOT / 'frontend/node_modules/@mui/icons-material/esm')}, 'minify': True}
         subprocess.run(['node', '-e', 'require("esbuild").buildSync('+json.dumps(options)+')'], cwd=ROOT / 'frontend', check=True)
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         server.bundle = bundle.read_bytes()
