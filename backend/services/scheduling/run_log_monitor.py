@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import json
 import logging
-import os
 import threading
 import time
 import uuid
@@ -14,6 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Dict, Optional
 
+from backend.legacy_settings import lab_setting
 from backend.utils.logging_setup import run_log_context
 from backend.constants import HAMILTON_STATE_MAPPING
 from backend.models import JobExecution, ScheduledExperiment
@@ -28,7 +28,7 @@ NOT_REPORTED_COMPLETE = "HxRun ended but Hamilton did not report the run as comp
 
 
 def hamilton_log_directory() -> Path:
-    return Path(os.environ.get("ROBOTCONTROL_HAMILTON_LOG_PATH", "").strip()
+    return Path(lab_setting("ROBOTCONTROL_HAMILTON_LOG_PATH", "").strip()
                 or r"C:\Program Files\HAMILTON\LogFiles")
 
 

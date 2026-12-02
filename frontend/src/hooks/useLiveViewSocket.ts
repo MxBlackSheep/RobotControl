@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { api } from '@/services/api';
-import { buildWsUrl } from '@/utils/apiBase';
 
 /** backend/services/streaming_session.py FRAME_HEADER: <BIdHHB (version, sequence, time, width, height, flags). */
 const HEADER_BYTES = 18;
@@ -239,7 +238,7 @@ export function useLiveViewSocket(showFrame: (frame: VideoFrame | null) => void)
     wanted.current = true;
     detach();
     newestSequence.current = 0;
-    const ws = new WebSocket(buildWsUrl(`/api/camera/streaming/video/${sessionId}`));
+    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/camera/streaming/video/${sessionId}`);
     ws.binaryType = 'arraybuffer';
     socket.current = ws;
     setState('connecting');

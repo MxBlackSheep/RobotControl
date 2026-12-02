@@ -26,6 +26,7 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+from unittest.mock import patch
 
 import psutil
 
@@ -45,6 +46,18 @@ def isolated_install(candidate, prefix, folder_name):
         folder.mkdir(parents=True)
         (folder / 'built-in-connection.json').write_text(json.dumps(target), encoding='utf-8')
         yield relocated, target
+
+
+def seed_auth_storage(relocated, username, password):
+    from backend.e2e.auth_fixture import seed_admin
+    from backend.services.auth import _key_file
+    from backend.services.auth_database import AuthDatabase
+    from backend.utils.data_paths import get_path_manager
+
+    data = relocated / "data"
+    with patch.multiple(get_path_manager(), data_path=data, config_path=data / "config"):
+        seed_admin(AuthDatabase(), username, password)
+        _key_file()
 
 
 def check_sql_target(request, token, target):

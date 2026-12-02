@@ -38,7 +38,7 @@ This guide walks through the authentication stack so you always know **which fil
 
 1. **User submits credentials** (`POST /api/auth/login`).  
    `AuthService.login` verifies the password through `verify_password` using `bcrypt.checkpw`, logs IP/user agent, and returns access + refresh tokens. The route puts them into cookies (`signed_in_reply` in `backend/api/auth.py`) and removes them from the body; register does the same.
-   **Built-in default password.** `BUILT_IN_ADMIN_PASSWORD` (`backend/services/auth.py`) is public in the repository. A sign-in with it that is not local (tunnel, LAN; rule in `get_connection_context`, see the [remote access guide](remote-access-guide.md)) answers 403 "Change the default password on the workstation before signing in remotely." and issues no tokens. The route checks this at sign-in (`AuthService.has_built_in_password`: the submitted password equals the built-in one *and* verifies against the account's hash), so nothing is stored and the rule ends as soon as the password changes. It applies to any account carrying that password, is checked only after the throttle, is not counted as a failed attempt, and never runs for a wrong password, which keeps the generic 401 (no hint whether the default is in use). A local sign-in with it succeeds with `user.must_reset: true` in the response, so the app opens the required change-password dialog. A deployment that set its own `ROBOTCONTROL_ADMIN_PASSWORD` is not affected. Check: `backend/e2e/auth_storage_check.py`.
+   **Built-in default password.** `BUILT_IN_ADMIN_PASSWORD` (`backend/services/auth.py`) is public in the repository. A sign-in with it that is not local (tunnel, LAN; rule in `get_connection_context`, see the [remote access guide](remote-access-guide.md)) answers 403 "Change the default password on the workstation before signing in remotely." and issues no tokens. The route checks this at sign-in (`AuthService.has_built_in_password`: the submitted password equals the built-in one *and* verifies against the account's hash), so nothing is stored and the rule ends as soon as the password changes. It applies to any account carrying that password, is checked only after the throttle, is not counted as a failed attempt, and never runs for a wrong password, which keeps the generic 401 (no hint whether the default is in use). A local sign-in with it succeeds with `user.must_reset: true` in the response, so the app opens the required change-password dialog. Check: `backend/e2e/auth_storage_check.py`.
 
 2. **Tokens hit the browser as cookies.**  
    `set_sign_in_cookies` (`backend/services/auth.py`) sets `rc_access` (Path `/api`, Max-Age = access lifetime) and `rc_refresh` (Path `/api/auth`, Max-Age = refresh lifetime), both `HttpOnly; SameSite=Strict`, no Domain. `Secure` is added only when the request came over HTTPS (`x-forwarded-proto: https` from the tunnel); the lab PC opens plain `http://localhost:8005`, where a Secure cookie would not be kept. Page scripts never see a token.
@@ -61,7 +61,7 @@ This guide walks through the authentication stack so you always know **which fil
 7. **Admin resolves reset** (`POST /api/admin/password-reset/requests/{id}/resolve`).  
    Admin sets a new password (bcrypt hash), optionally requires `must_reset`, and previous refresh tokens are revoked so old sessions die.
 
-8. **User under review.** `check_user` (`backend/services/auth.py`) checks two stored fields, each fixed by an existing action: a bcrypt hash (reset password) and an email containing "@" (Edit email) (only that: the built-in `admin@localhost` must pass; the register and email forms keep their stricter rule). Register and the email change call it, and so does the bootstrap admin, but only when that row is about to be written (a later bad `ROBOTCONTROL_ADMIN_EMAIL` never stops an existing installation; a fresh one refuses with "ROBOTCONTROL_ADMIN_EMAIL has no "@""). User name and role are owned by the routes and the SQL constraint; `_row_to_user` derives `review_reason` from it on every read, so nothing is stored. `authenticate_user`, `verify_token` and `refresh_access_token` refuse a user under review with the usual 401; `request_password_reset` accepts one. The Admin user list returns `review_reason`. The way out is the admin's reset password, Edit email or Delete. Check: `backend/e2e/stored_data_check.py`, which also proves every user of a copy of an installed sign-in database passes.
+8. **User under review.** `check_user` (`backend/services/auth.py`) checks two stored fields, each fixed by an existing action: a bcrypt hash (reset password) and an email containing "@" (Edit email) (only that: the built-in `admin@localhost` must pass; the register and email forms keep their stricter rule). Register and the email change call it, and so does the bootstrap admin, but only when that row is about to be written. User name and role are owned by the routes and the SQL constraint; `_row_to_user` derives `review_reason` from it on every read, so nothing is stored. `authenticate_user`, `verify_token` and `refresh_access_token` refuse a user under review with the usual 401; `request_password_reset` accepts one. The Admin user list returns `review_reason`. The way out is the admin's reset password, Edit email or Delete. Check: `backend/e2e/stored_data_check.py`, which also proves every user of a copy of an installed sign-in database passes.
 
 ---
 
@@ -72,13 +72,9 @@ This guide walks through the authentication stack so you always know **which fil
   - `refresh_tokens` – hashed refresh tokens (`sha256`), issue/expiry timestamps, revocation markers.
   - `password_reset_requests` – audit log for manual reset tickets (status, resolver notes, IP, user agent).
 
-- **Environment variables** (read at import time in `AuthService`):
-  - `ROBOTCONTROL_ADMIN_USERNAME`, `ROBOTCONTROL_ADMIN_PASSWORD`, `ROBOTCONTROL_ADMIN_EMAIL` – one-time bootstrap admin. Without `ROBOTCONTROL_ADMIN_PASSWORD` the admin gets `BUILT_IN_ADMIN_PASSWORD`, which works only on the RobotControl computer until changed (Admin → User accounts, or the account menu's Change password).
-  - `ROBOTCONTROL_ACCESS_TOKEN_MINUTES` (default 240) & `ROBOTCONTROL_REFRESH_TOKEN_HOURS` (default 168) – expiry windows.
-  - `ROBOTCONTROL_ACCESS_TOKEN_SECRET`, `ROBOTCONTROL_REFRESH_TOKEN_SECRET` – optional; used only when both are set (long random strings).
+- **Account database**: `data/robotcontrol_auth.db` holds the accounts and refresh-token records. On upgrade, the previously selected database takes precedence. A displaced default stays beside it as `robotcontrol_auth.db.pre-upgrade`. On a fresh installation, sign in as `admin` on the workstation and change the built-in password.
 
-- **Signing keys** (`token_secrets()` in `backend/services/auth.py`): without both variables, the keys live in `data/config/token-secrets.json`, created with two random keys at first start and reused after every restart and upgrade. The source holds no key. A key file that cannot be read stops start-up with a log line naming the file; it is never rewritten. Deleting the file signs everyone out and nothing else; never copy it to another PC. Check: `backend/e2e/auth_storage_check.py` (a token signed with the old published key answers 401; a restart keeps sessions).
-  - `ROBOTCONTROL_AUTH_DB_FILENAME` – override database filename/location (useful for testing).
+- **Signing keys**: `data/config/token-secrets.json` holds the access and refresh keys. First start imports a previously configured pair and keeps a displaced file beside it as `token-secrets.json.pre-upgrade`. A fresh installation generates its own pair. Preserve this file across updates to keep sessions valid. Access tokens last 240 minutes and refresh tokens last 168 hours.
 
 - **Hashing + token safety:**  
   Never store raw refresh tokens. `AuthService` hashes them (`sha256`) before persisting. When you add new storage, reuse `_hash_token`.
@@ -107,12 +103,11 @@ This guide walks through the authentication stack so you always know **which fil
 
 | Task | Where | Step-by-step |
 |------|-------|--------------|
-| Reset bootstrap admin password | `backend/services/auth.py` / ENV vars | Update `ROBOTCONTROL_ADMIN_PASSWORD`, delete `data/robotcontrol_auth.db`, restart backend so `ensure_admin` seeds the new hash. |
+| Reset an account password | Admin, Password reset requests | Request a reset from the sign-in page. A signed-in administrator selects **Reset password** on the request, enters a temporary password and selects **Reset & Resolve**. The user changes it at next sign-in. If you know your current password, use **Change password** in the account menu. |
 | Force-refresh all sessions | `AuthService` | Call `AuthService.db.revoke_tokens_for_user(user_id)` for each user (or wipe `refresh_tokens` table) so everyone signs in again. |
 | Add a user | `AuthService.register_user` | Call `register_user` with username, email and password; it hashes the password through `get_password_hash` and creates a user with role `user`. |
 | Review password reset tickets | `backend/api/admin.py`, `adminAPI.getPasswordResetRequests` | Use admin UI to see pending requests → resolve with a new password → confirm `must_reset` handshake. |
 | Role | `PUT /api/admin/users/{username}/role` (`backend/api/admin.py`), `AuthDatabase.set_user_role` | Body `{"role": "user"}` or `{"role": "admin"}`, admin only, local or remote. It applies on the account's next request: `verify_token` and the admin check read the role from the database, so nobody signs in again. Refusals: 403 "You are no longer an admin. Reload the page" for a caller who is not an admin (`get_current_admin_for_account_change`; also on delete, while every other admin route says "Admin access required"), 404 unknown user, 400 "Cannot change your own role". The UPDATE (and the DELETE of `delete_user`) is saved only while the maker is still an active admin, checked in the same statement, so two admins changing each other at once always leave one admin who can sign in. Every change and refusal is logged with `log_action(action="change_user_role")`. Check: `backend/e2e/auth_storage_check.py`. |
-| Move auth DB location | `ROBOTCONTROL_AUTH_DB_FILENAME` | Set env var to desired filename (absolute or relative). Ensure containing folder exists; restart backend to create schema. |
 
 ---
 
@@ -127,11 +122,6 @@ This guide walks through the authentication stack so you always know **which fil
 ### 6.2 Enforce stronger passwords
 1. Update validation in `RegisterRequest` / `ChangePasswordRequest` schemas (_more min length, regex, etc_).  
 2. Add extra checks inside `AuthService.register_user` and `change_password` so the backend rejects weak passwords even if the frontend forgets.
-
-### 6.3 Shorten token lifetime (e.g., production hardening)
-1. Change `ROBOTCONTROL_ACCESS_TOKEN_MINUTES` / `ROBOTCONTROL_REFRESH_TOKEN_HOURS`.  
-2. Restart backend.  
-3. Tell the team: shorter windows mean more frequent refreshes—warn about UI prompts.
 
 ---
 
@@ -153,7 +143,7 @@ This guide walks through the authentication stack so you always know **which fil
 
 1. **“Invalid username or password” even for admin**  
    - Check `data/robotcontrol_auth.db` exists and contains the bootstrap user (`sqlite3 ... "SELECT username FROM users"`).  
-   - Changing the signing keys (the key variables or `data/config/token-secrets.json`) signs everyone out; they sign in again.
+   - Changing the signing keys in `data/config/token-secrets.json` signs everyone out; they sign in again.
 
 2. **"Change the default password on the workstation before signing in remotely."**  
    - The account still has the built-in password. Sign in on the RobotControl computer itself (`http://localhost:8005`), set a new password in the dialog that opens, then sign in remotely with it.

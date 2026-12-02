@@ -1,5 +1,4 @@
 """Password and old/new token compatibility using disposable auth storage."""
-import os
 from datetime import datetime, timedelta
 from pathlib import Path
 import tempfile
@@ -8,13 +7,11 @@ import bcrypt
 import jwt
 from backend.services import auth, auth_database
 
-# Keys from the environment, so no key file is written to the real data folder.
-os.environ["ROBOTCONTROL_ACCESS_TOKEN_SECRET"] = "check-access-key-" + "a" * 48
-os.environ["ROBOTCONTROL_REFRESH_TOKEN_SECRET"] = "check-refresh-key-" + "b" * 48
-
 
 def run():
-    with tempfile.TemporaryDirectory() as directory, patch.object(auth_database, "get_data_path", return_value=Path(directory)):
+    with tempfile.TemporaryDirectory() as directory, patch.object(auth_database, "get_data_path", return_value=Path(directory)), \
+            patch.object(auth.get_path_manager(), "config_path", Path(directory) / "config"), \
+            patch.object(auth, "_token_secrets", None):
         database=auth_database.AuthDatabase()
         with patch.object(auth, "get_auth_database", return_value=database):
             service=auth.AuthService()

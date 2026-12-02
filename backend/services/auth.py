@@ -12,9 +12,11 @@ from datetime import datetime, timedelta
 import hashlib
 import json
 import logging
+from pathlib import Path
 import os
 import re
 import secrets
+import tempfile
 import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -24,6 +26,7 @@ import bcrypt
 
 from backend.services.auth_database import get_auth_database, AuthDatabase
 from backend.services.sqlite_safety import StorageUnavailable
+from backend.utils.filesystem import keep_pre_upgrade_file, publish_new_file
 from backend.utils.data_paths import get_path_manager
 from backend.utils.record_check import CheckError
 
@@ -31,39 +34,51 @@ logger = logging.getLogger(__name__)
 
 
 
-# Configuration (environment overrides supported for deployments)
-DEFAULT_ADMIN_USERNAME = os.getenv("ROBOTCONTROL_ADMIN_USERNAME", "admin")
+DEFAULT_ADMIN_USERNAME = "admin"
 # Published in the public repository, so anyone can try it. The login route refuses it from
-# outside the RobotControl computer (a deployment's own ROBOTCONTROL_ADMIN_PASSWORD is not public).
+# outside the RobotControl computer.
 BUILT_IN_ADMIN_PASSWORD = "ShouGroupAdmin"
-DEFAULT_ADMIN_PASSWORD = os.getenv("ROBOTCONTROL_ADMIN_PASSWORD", BUILT_IN_ADMIN_PASSWORD)
-DEFAULT_ADMIN_EMAIL = os.getenv("ROBOTCONTROL_ADMIN_EMAIL", "admin@localhost")
+DEFAULT_ADMIN_PASSWORD = BUILT_IN_ADMIN_PASSWORD
+DEFAULT_ADMIN_EMAIL = "admin@localhost"
 
-ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ROBOTCONTROL_ACCESS_TOKEN_MINUTES", "240"))
-REFRESH_TOKEN_EXPIRE_HOURS = int(os.getenv("ROBOTCONTROL_REFRESH_TOKEN_HOURS", "168"))
+ACCESS_TOKEN_EXPIRE_MINUTES = 240
+REFRESH_TOKEN_EXPIRE_HOURS = 168
 
 ALGORITHM = "HS256"
 _token_secrets: Optional[Tuple[str, str]] = None
 
 
-def _key_file() -> Tuple[str, str]:
+def _key_file(imported: Optional[Tuple[str, str]] = None) -> Tuple[str, str]:
     path = get_path_manager().config_path / "token-secrets.json"
     try:
-        if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            # Written beside it, flushed to disk, then renamed: a crash leaves no half-written file
-            # to stop the next start, and on Windows the rename refuses an existing file, so keys
-            # are never replaced.
-            temp = path.with_suffix(".tmp")
+        if path.exists() and imported:
             try:
-                with open(temp, "w", encoding="utf-8") as file:
-                    json.dump({"access": secrets.token_urlsafe(48), "refresh": secrets.token_urlsafe(48)}, file)
+                keys = json.loads(path.read_text(encoding="utf-8"))
+            except ValueError:
+                keys = None
+            if isinstance(keys, dict) and (keys.get("access"), keys.get("refresh")) == imported:
+                return imported
+        if imported or not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # Publish the flushed file only if this process wins first creation.
+            temp = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf-8") as file:
+                    temp = Path(file.name)
+                    access, refresh = imported or (secrets.token_urlsafe(48), secrets.token_urlsafe(48))
+                    json.dump({"access": access, "refresh": refresh}, file)
                     file.flush()
                     os.fsync(file.fileno())
-                temp.rename(path)
+                if imported and path.exists():
+                    keep_pre_upgrade_file(path)
+                published = publish_new_file(temp, path)
+                if imported and not published:
+                    raise RuntimeError("The signing keys changed during migration; restart RobotControl")
+                if imported:
+                    logger.info("Migrated ROBOTCONTROL_ACCESS_TOKEN_SECRET and ROBOTCONTROL_REFRESH_TOKEN_SECRET")
             finally:
-                temp.unlink(missing_ok=True)
-            logger.info("Created sign-in keys in %s", path)
+                if temp is not None:
+                    temp.unlink(missing_ok=True)
         keys = json.loads(path.read_text(encoding="utf-8"))
         return str(keys["access"]), str(keys["refresh"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -74,14 +89,12 @@ def _key_file() -> Tuple[str, str]:
 def token_secrets() -> Tuple[str, str]:
     """The (access, refresh) signing keys of this installation.
 
-    Both environment variables win; otherwise data/config/token-secrets.json, created with
-    random keys at first start. A file that cannot be read stops start-up: writing new keys
+    The key file is created with random keys at first start. A file that cannot be read stops start-up: writing new keys
     would sign everyone out and hide the fault.
     """
     global _token_secrets
     if _token_secrets is None:
-        variables = (os.getenv("ROBOTCONTROL_ACCESS_TOKEN_SECRET"), os.getenv("ROBOTCONTROL_REFRESH_TOKEN_SECRET"))
-        _token_secrets = variables if all(variables) else _key_file()
+        _token_secrets = _key_file()
     return _token_secrets
 
 
@@ -148,16 +161,7 @@ class AuthService:
     def __init__(self) -> None:
         self.db: AuthDatabase = get_auth_database()
 
-        # One-time bootstrap for the default admin account. Checked only when it would be written,
-        # so a later bad ROBOTCONTROL_ADMIN_EMAIL never stops an existing installation.
-        if not self.db.get_user_by_username(DEFAULT_ADMIN_USERNAME):
-            admin = {"username": DEFAULT_ADMIN_USERNAME, "email": DEFAULT_ADMIN_EMAIL,
-                     "password_hash": self.get_password_hash(DEFAULT_ADMIN_PASSWORD)}
-            try:
-                check_user(admin)
-            except ValueError:
-                raise ValueError('ROBOTCONTROL_ADMIN_EMAIL has no "@"') from None
-            self.db.ensure_admin(**admin)
+        self.bootstrap_admin(self.db, DEFAULT_ADMIN_USERNAME, DEFAULT_ADMIN_PASSWORD)
 
         # Cache configuration values locally for quick access
         self.access_token_expiry = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
@@ -168,10 +172,18 @@ class AuthService:
         if removed:
             logger.info("Purged %s expired refresh tokens", removed)
 
+    @staticmethod
+    def bootstrap_admin(db: AuthDatabase, username: str, password: str) -> bool:
+        if db.has_admin() or db.get_user_by_username(username):
+            return False
+        check_user_email(DEFAULT_ADMIN_EMAIL)
+        return db.ensure_admin(username, DEFAULT_ADMIN_EMAIL, AuthService.get_password_hash(password))
+
     # ------------------------------------------------------------------
     # Password helpers
     # ------------------------------------------------------------------
-    def get_password_hash(self, password: str) -> str:
+    @staticmethod
+    def get_password_hash(password: str) -> str:
         return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("ascii")
 
     def verify_password(self, plain_password: str, hashed_password: str) -> bool:

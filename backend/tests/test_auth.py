@@ -16,10 +16,8 @@ client = TestClient(app, client=("127.0.0.1", 50000), headers={"X-Requested-With
 
 @pytest.fixture(autouse=True)
 def reset_auth_service(tmp_path, monkeypatch):
-    monkeypatch.setenv("ROBOTCONTROL_AUTH_DB_FILENAME", str(tmp_path / "auth.db"))
-    # Keys from the environment, so no key file is written to the real data folder.
-    monkeypatch.setenv("ROBOTCONTROL_ACCESS_TOKEN_SECRET", "test-access-key-" + "a" * 48)
-    monkeypatch.setenv("ROBOTCONTROL_REFRESH_TOKEN_SECRET", "test-refresh-key-" + "b" * 48)
+    monkeypatch.setattr(auth_database, "get_data_path", lambda: tmp_path)
+    monkeypatch.setattr(auth_module.get_path_manager(), "config_path", tmp_path / "config")
     monkeypatch.setattr(auth_module, "_token_secrets", None)
     client.cookies.clear()
     monkeypatch.setattr(auth_module, "_auth_service", None)
