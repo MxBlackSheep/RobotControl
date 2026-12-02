@@ -34,9 +34,10 @@ export const minBoundedHeight = layout.header + layout.boundedRows * layout.row;
 /**
  * The space from `ref`'s top to the bottom of the scroll area, for a panel or workspace that is
  * as tall as its content up to the screen bottom, never more than `layout.fillMax`. Undefined while the
- * page scrolls instead.
+ * page scrolls instead, unless `keepOnPageScroll` is true (used by `boundedDetail` readers that must
+ * stay scroll containers even on phones and short windows).
  */
-export function useBoundedHeight(ref: RefObject<HTMLElement | null>, enabled = true): number | undefined {
+export function useBoundedHeight(ref: RefObject<HTMLElement | null>, enabled = true, keepOnPageScroll = false): number | undefined {
   const [height, setHeight] = useState<number>();
   useLayoutEffect(() => {
     const element = ref.current;
@@ -44,7 +45,8 @@ export function useBoundedHeight(ref: RefObject<HTMLElement | null>, enabled = t
     const measure = () => {
       if (!element.getBoundingClientRect().width) return; // A visited, hidden section keeps its previous size.
       const workspace = element.closest('[data-page-pattern]') ?? element;
-      setHeight(pageScrolls(workspace.clientWidth) ? undefined : Math.min(layout.fillMax, Math.max(minBoundedHeight, Math.floor(heightBelow(element)))));
+      if (pageScrolls(workspace.clientWidth) && !keepOnPageScroll) { setHeight(undefined); return; }
+      setHeight(Math.min(layout.fillMax, Math.max(minBoundedHeight, Math.floor(heightBelow(element)))));
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -53,7 +55,7 @@ export function useBoundedHeight(ref: RefObject<HTMLElement | null>, enabled = t
     observeScrollArea(element, observer);
     window.addEventListener('resize', measure);
     return () => { observer.disconnect(); window.removeEventListener('resize', measure); };
-  }, [ref, enabled]);
+  }, [ref, enabled, keepOnPageScroll]);
   return height;
 }
 

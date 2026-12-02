@@ -36,7 +36,7 @@ export const layout = {
   /** Between panel groups on a page of groups (Settings, System status). */
   group: 24,
   inset: 16,
-  /** Content width (the workspace container) below which spans of 6 or less become 6 and wider ones 12. */
+  /** Content width (the workspace container) below which a 3-span tile becomes 6 and every other span becomes 12. */
   narrow: 1040,
   /** Viewport height below which bounded panels stop bounding and the page scrolls. */
   short: 600,

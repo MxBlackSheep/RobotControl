@@ -112,7 +112,7 @@ export default function DatabasePackages({ active }: { active: boolean }) {
     {error && !review && !remove && <Alert severity="error">{error}</Alert>}
     {notice && <Alert severity="success">{notice}</Alert>}
     {busy && <LinearProgress />}
-    <InspectionWorkspace label="Manage packages" layout="table" selectorLabel="Packages" detailOpen={detailOpen && !!pkg} onBack={() => setDetailOpen(false)}
+    <InspectionWorkspace label="Manage packages" variant="table" selectorLabel="Packages" detailOpen={detailOpen && !!pkg} onBack={() => setDetailOpen(false)}
       selector={<Panel title="Packages" fill inset={false} sx={{ height: '100%' }} bodySx={{ overflow: 'auto' }}>
         {!packages.length && !busy && <Typography sx={{ p: 2 }}>No packages installed.</Typography>}
         {([['report', 'Reports'], ['operation', 'Operations'], ['preparation', 'Preparation steps'], ['experiment', 'Experiment types']] as const).map(([kind, label]) => {

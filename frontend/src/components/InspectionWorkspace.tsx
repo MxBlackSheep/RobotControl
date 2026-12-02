@@ -5,7 +5,7 @@ import ChevronRight from '@mui/icons-material/ChevronRight';
 import type { SystemStyleObject } from "@mui/system";
 import type { Theme } from "@mui/material/styles";
 import { useBoundedHeight, useNarrowWorkspace } from "./appShell";
-import { layout, layout as theme } from "../theme";
+import { layout } from "../theme";
 
 /** Phones: under 600 px (MUI's xs). */
 const phoneQuery = '(max-width: 599.95px)';
@@ -61,7 +61,7 @@ interface InspectionWorkspaceProps {
    * 8 columns of table (Schedules, Packages, Methods). "list": a 3-column catalogue beside a
    * 9-column reader (Logs, Tables, Video archive).
    */
-  layout?: 'list' | 'table';
+  variant?: 'list' | 'table';
   /**
    * The detail is a text reader with its own scrolling pane (SQL, log). On phones it keeps the
    * measured height while lists and tables flow with the page.
@@ -89,19 +89,19 @@ export default function InspectionWorkspace({
   detailOpen = true,
   onBack,
   onDetailVisibilityChange,
-  layout = 'list',
+  variant = 'list',
   boundedDetail = false,
   children,
 }: InspectionWorkspaceProps) {
-  const tableLayout = layout === 'table';
+  const tableLayout = variant === 'table';
   const workspace = useRef<HTMLDivElement>(null);
   const detail = useRef<HTMLDivElement>(null);
   const catalogue = useRef<HTMLDivElement>(null);
   const previousOpen = useRef(detailOpen);
   const narrow = useNarrowWorkspace(workspace);
   const [selectorVisible, setSelectorVisible] = useState(true);
-  const height = useBoundedHeight(workspace);
   const detailVisible = !selector || detailOpen || (!narrow && !tableLayout);
+  const height = useBoundedHeight(workspace, true, boundedDetail && detailVisible);
   const selectorShown = Boolean(selector) && (narrow ? !detailOpen : selectorVisible);
   const phone = usePhoneWorkspace();
   const flow = phone && !(boundedDetail && detailVisible);
@@ -139,7 +139,7 @@ export default function InspectionWorkspace({
         display: "grid",
         gridTemplateColumns: "repeat(12, minmax(0, 1fr))",
         gridTemplateRows: "minmax(0, 1fr)",
-        gap: `${theme.gutter}px`,
+        gap: `${layout.gutter}px`,
       }}
     >
       {selectorShown && (
@@ -155,8 +155,8 @@ export default function InspectionWorkspace({
       {/* The catalogue's handle sits in the gutter beside it (in the page margin while it is hidden). */}
       {selector && !narrow && !tableLayout && <Tooltip title={toggleName} placement="right">
         <IconButton size="small" aria-label={toggleName} aria-expanded={selectorVisible} onClick={() => setSelectorVisible(value => !value)}
-          sx={{ position: 'absolute', zIndex: 1, top: '50%', transform: 'translateY(-50%)', width: theme.gutter, height: theme.header, borderRadius: `${theme.radius}px`, p: 0,
-            left: selectorVisible ? `calc((100% + ${theme.gutter}px) * 3 / 12 - ${theme.gutter}px)` : -18, bgcolor: 'surface.head', border: 1, borderColor: 'divider' }}>
+          sx={{ position: 'absolute', zIndex: 1, top: '50%', transform: 'translateY(-50%)', width: layout.gutter, height: layout.header, borderRadius: `${layout.radius}px`, p: 0,
+            left: selectorVisible ? `calc((100% + ${layout.gutter}px) * 3 / 12 - ${layout.gutter}px)` : -18, bgcolor: 'surface.head', border: 1, borderColor: 'divider' }}>
           {selectorVisible ? <ChevronLeft sx={{ fontSize: 14 }} /> : <ChevronRight sx={{ fontSize: 14 }} />}
         </IconButton>
       </Tooltip>}
