@@ -3,6 +3,9 @@ import { Box, Button, ButtonBase, IconButton, Link as MuiLink, Menu, MenuItem, S
 import ChevronLeft from '@mui/icons-material/ChevronLeft';
 import ExpandMore from '@mui/icons-material/ExpandMore';
 import InfoOutlined from '@mui/icons-material/InfoOutlined';
+import MoreVert from '@mui/icons-material/MoreVert';
+import type { SystemStyleObject } from '@mui/system';
+import { useBoundedHeight } from './appShell';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { allowedSections, localOnlySections, moduleSectionUrl, moreItemFor, phoneBack, useModuleSection, useSidebarLayout } from './navigation';
@@ -15,9 +18,32 @@ import { layout, type StatusTone } from '../theme';
  *   PageContent > PageHeader + PageGrid > Panel (header 40, body, optional footer 40) > ListRow (40).
  */
 
-export function PageContent({ children, reading = false, variant = 'overview' }: { children: React.ReactNode; reading?: boolean; variant?: 'overview' | 'inspection' | 'spatial' | 'task' }) {
-  // One workspace cap; long-form reading keeps its narrower measure and spatial pages (Labware racks) size to their own content.
-  return <Box data-page-pattern={variant} sx={{ width: '100%', minWidth: 0, maxWidth: reading ? 1120 : variant === 'spatial' ? 'none' : layout.contentMaxWidth, mx: 'auto', containerType: 'inline-size', containerName: 'workspace' }}>{children}</Box>;
+/**
+ * From 900px (the phone pages keep one column): `wide`, replaced by `narrow` while the workspace is
+ * narrower than `layout.narrow`. One media key holds both, so neither overwrites the other.
+ */
+export const pastPhone = (wide: SystemStyleObject<Theme>, narrow: SystemStyleObject<Theme>): SystemStyleObject<Theme> =>
+  ({ '@media (min-width:900px)': { ...wide, [`@container workspace (max-width:${layout.narrow - 0.02}px)`]: narrow } });
+/** The workspace is at least `layout.narrow` wide: the CSS twin of `useNarrowWorkspace` (false). */
+export const wideWorkspace = `@container workspace (min-width:${layout.narrow}px)`;
+/** A panel narrower than 640px: its band's secondary line moves into the body and text actions into More. */
+const narrowPanel = '@container panel (max-width:639.98px)'; // its text actions go into More
+
+/**
+ * The workspace: capped at `layout.contentMaxWidth` and centred, a size container named `workspace`
+ * that the grid's narrow layout and bounded panels measure. Every page, a one-job page (Account,
+ * About) included, uses the whole width, so all pages share one right edge; spatial pages (Labware
+ * racks, the PyHSL run) size to their own content.
+ */
+export function PageContent({ children, reading = false, variant = 'overview' }: {
+  children: React.ReactNode;
+  /** @deprecated The narrower one-job page; removed as those pages move to the whole width. */
+  reading?: boolean;
+  variant?: 'overview' | 'inspection' | 'spatial' | 'task';
+}) {
+  return <Box data-page-pattern={variant} sx={{ width: '100%', minWidth: 0, maxWidth: reading ? 1120 : variant === 'spatial' ? 'none' : layout.contentMaxWidth, mx: 'auto', containerType: 'inline-size', containerName: 'workspace' }}>
+    {children}
+  </Box>;
 }
 
 /**
@@ -101,17 +127,50 @@ export function PageHeader({ title, actions, sectionMenu = true }: { title: stri
   </Box>;
 }
 
-type Span = number | { xs?: number; sm?: number; md?: number; lg?: number };
-const spanColumn = (span: Span | undefined) => {
-  if (span === undefined) return { xs: '1 / -1' };
-  const spans = typeof span === 'number' ? { md: span } : span;
-  return Object.fromEntries([['xs', '1 / -1'], ...Object.entries(spans).map(([key, value]) => [key, value >= 12 ? '1 / -1' : `span ${value}`])]);
-};
+/** Whole columns of the 12: 12, 8 + 4, 6 + 6, 4 + 4 + 4, 3 + 3 + 3 + 3, 9 + 3 (catalogue) and Overview's 5 + 7. */
+export type Span = 3 | 4 | 5 | 6 | 7 | 8 | 9 | 12;
+const column = (span: number) => span >= 12 ? '1 / -1' : `span ${span}`;
 
-/** The 12-column page grid: one column on narrow screens, twelve from md. */
-export function PageGrid({ children, rows, sx }: { children: React.ReactNode; rows?: string; sx?: SxProps<Theme> }) {
-  return <Box sx={[{ display: 'grid', gap: `${layout.gutter}px`, gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(12, minmax(0, 1fr))' },
-    gridTemplateRows: rows, alignItems: 'stretch', minWidth: 0 }, ...(Array.isArray(sx) ? sx : [sx])]}>{children}</Box>;
+/**
+ * Where a grid item sits: the whole row on a phone; its span from 900px; in the narrow workspace
+ * a 3-column tile becomes 6 (two to a row) and every other panel takes the whole row, so no panel
+ * is left alone at half width.
+ */
+export const spanSx = (span: Span = 12): SystemStyleObject<Theme> => ({
+  gridColumn: '1 / -1',
+  ...pastPhone({ gridColumn: column(span) }, { gridColumn: column(span === 3 ? 6 : 12) }),
+});
+
+/**
+ * The 12-column page grid: one column on a phone, twelve from 900px. Panels in one row end at
+ * the same height, so a row only pairs panels of one kind (two lists, two forms, tiles).
+ * `fill`: the page's last row reaches the bottom of the screen (up to `layout.fillMax`), so the
+ * page ends on aligned panel edges and their bodies scroll. With more than one row, `rows` sizes
+ * them (e.g. `auto minmax(0, 1fr)`). While the page scrolls instead it is content height.
+ */
+export function PageGrid({ children, rows, fill = false, sx }: { children: React.ReactNode; rows?: string; fill?: boolean; sx?: SxProps<Theme> }) {
+  const ref = React.useRef<HTMLDivElement>(null);
+  const height = useBoundedHeight(ref, fill);
+  const filled = height !== undefined;
+  return <Box ref={ref} sx={[{ display: 'grid', gap: `${layout.gutter}px`, gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(12, minmax(0, 1fr))' },
+    gridTemplateRows: rows ?? (filled ? 'minmax(0, 1fr)' : undefined), height, alignItems: 'stretch', minWidth: 0 }, ...(Array.isArray(sx) ? sx : [sx])]}>
+    <FilledRow.Provider value={filled}>{children}</FilledRow.Provider>
+  </Box>;
+}
+
+/** The panels are in a `fill` grid that has its height: their bodies scroll within it. */
+const FilledRow = React.createContext(false);
+
+/**
+ * A page of groups (Settings, System status): each group is a heading with no box, then rows of
+ * panels. Groups stack in task order, `layout.group` apart; there are no column stacks.
+ */
+export function PanelGroup({ title, children }: { title: string; children: React.ReactNode }) {
+  const id = React.useId();
+  return <Box component="section" aria-labelledby={id} sx={{ minWidth: 0, '& + &': { mt: `${layout.group}px` } }}>
+    <Typography id={id} component="h2" sx={{ fontSize: 14, fontWeight: 600, lineHeight: `${layout.header}px` }}>{title}</Typography>
+    <PageGrid>{children}</PageGrid>
+  </Box>;
 }
 
 /** The 11px uppercase label that names a panel or a column. */
@@ -119,35 +178,82 @@ export function PanelLabel({ children, component = 'h2', tone, id }: { children:
   return <Typography component={component} id={id} variant="overline" sx={{ display: 'block', textTransform: 'uppercase', whiteSpace: 'nowrap', color: tone === 'attention' ? 'attentionSurface.text' : 'surface.label' }}>{children}</Typography>;
 }
 
-/** A panel's 40px header band: label, then anything else, with actions at the end. */
-export function PanelHeader({ title, actions, tone, children }: { title: React.ReactNode; actions?: React.ReactNode; tone?: 'attention'; children?: React.ReactNode }) {
+/** A text action that a narrow panel moves into its More menu. */
+export interface PanelAction { label: string; onClick: () => void; disabled?: boolean }
+
+function MoreActions({ items }: { items: PanelAction[] }) {
+  const [anchor, setAnchor] = React.useState<HTMLElement | null>(null);
+  const id = React.useId();
+  return <>
+    <IconButton size="small" aria-label="More actions" aria-haspopup="menu" aria-controls={anchor ? id : undefined} onClick={event => setAnchor(event.currentTarget)}><MoreVert fontSize="small" /></IconButton>
+    <Menu id={id} anchorEl={anchor} open={Boolean(anchor)} onClose={() => setAnchor(null)}>
+      {items.map(item => <MenuItem key={item.label} disabled={item.disabled} onClick={() => { setAnchor(null); item.onClick(); }}>{item.label}</MenuItem>)}
+    </Menu>
+  </>;
+}
+
+/**
+ * A panel's 40px header band, never two lines. Left to right: label, chip (`children`), then text
+ * actions (`moreActions`), then `actions` with at most one filled primary button at the right
+ * edge. In a panel under 640px the text actions go into a More menu; the label and `actions` stay.
+ */
+export function PanelHeader({ title, actions, moreActions, tone, children }: {
+  title: React.ReactNode; actions?: React.ReactNode; moreActions?: PanelAction[]; tone?: 'attention'; children?: React.ReactNode;
+}) {
+  const more = moreActions && moreActions.length > 0;
   return <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, height: layout.header, boxSizing: 'border-box', px: `${layout.inset}px`, minWidth: 0,
     bgcolor: tone === 'attention' ? 'attentionSurface.head' : 'surface.head', borderBottom: 1, borderColor: 'surface.headLine' }}>
     {typeof title === 'string' ? <PanelLabel tone={tone}>{title}</PanelLabel> : title}
     {children}
-    {actions && <Stack direction="row" alignItems="center" gap={1} sx={{ ml: 'auto', minWidth: 0 }}>{actions}</Stack>}
+    {(actions || more) && <Stack direction="row" alignItems="center" gap={1} sx={{ ml: 'auto', flexShrink: 0 }}>
+      {more && <Stack direction="row" alignItems="center" gap={1} sx={{ [narrowPanel]: { display: 'none' } }}>
+        {moreActions.map(item => <Button key={item.label} size="small" disabled={item.disabled} onClick={item.onClick}>{item.label}</Button>)}
+      </Stack>}
+      {more && <Box sx={{ display: 'none', [narrowPanel]: { display: 'block' } }}><MoreActions items={moreActions} /></Box>}
+      {actions}
+    </Stack>}
   </Box>;
 }
 
 /**
- * The one panel shape: 40px header band, body and an optional fixed 40px footer. Panels in one
- * PageGrid row share its height. `inset` pads the body by 16px; lists pass `inset={false}`.
+ * The one panel shape: 40px header band, an optional one-line `description` under it in small grey
+ * text, the body and an optional 40px footer (form actions: Save,
+ * Discard). A panel is as tall as its content; panels in one PageGrid row end at the same height.
+ * In a `fill` grid it takes the row's height and its body scrolls.
+ * `bounded`: a list that can grow stops at the screen bottom (never under `layout.boundedRows`
+ * rows) and its body scrolls; while the page scrolls instead (narrow, short window, phone) it is
+ * content height. `inset` pads the body by 16px; lists pass `inset={false}`.
  */
-export function Panel({ title, label, actions, headerExtra, tone, span, footer, inset = true, fill = false, component = 'section', sx, bodySx, children }: {
-  title: React.ReactNode; label?: string; actions?: React.ReactNode; headerExtra?: React.ReactNode; tone?: 'attention'; span?: Span;
-  footer?: React.ReactNode; inset?: boolean; fill?: boolean; component?: React.ElementType; sx?: SxProps<Theme>; bodySx?: SxProps<Theme>; children?: React.ReactNode;
+export function Panel({ title, label, description, actions, moreActions, headerExtra, tone, span, footer, inset = true, bounded = false, fill = false, component = 'section', sx, bodySx, children }: {
+  title: React.ReactNode; label?: string; description?: React.ReactNode; actions?: React.ReactNode; moreActions?: PanelAction[]; headerExtra?: React.ReactNode;
+  tone?: 'attention'; span?: Span; footer?: React.ReactNode; inset?: boolean; bounded?: boolean;
+  /** @deprecated v3's stretch-to-row; a panel is content height now, `bounded` for a growing list. */
+  fill?: boolean;
+  component?: React.ElementType; sx?: SxProps<Theme>; bodySx?: SxProps<Theme>; children?: React.ReactNode;
 }) {
   const name = label ?? (typeof title === 'string' ? title : undefined);
+  const ref = React.useRef<HTMLElement>(null);
+  const maxHeight = useBoundedHeight(ref, bounded);
+  const filled = React.useContext(FilledRow);
+  const scrolls = filled || (bounded && maxHeight !== undefined);
   // Clip, not hidden: a hidden panel is a scroll container, so bars pinned inside it (phone lists) would not stick to the screen.
-  return <Box component={component} aria-label={name} sx={[{
-    gridColumn: spanColumn(span), minWidth: 0, minHeight: 0, display: 'grid', overflow: 'clip',
-    gridTemplateRows: `${layout.header}px ${fill ? 'minmax(0, 1fr)' : 'auto'}${footer ? ` ${layout.header}px` : ''}`, alignContent: 'start',
+  return <Box ref={ref} component={component} aria-label={name} sx={[{
+    ...spanSx(span), minWidth: 0, minHeight: 0, display: 'grid', overflow: 'clip', containerType: 'inline-size', containerName: 'panel',
+    // The body takes any height the row gives the panel, so a stretched panel keeps its footer at the bottom edge.
+    gridTemplateRows: `${layout.header}px auto ${fill || scrolls ? 'minmax(0, 1fr)' : '1fr'}${footer ? ` ${layout.header}px` : ''}`,
+    maxHeight: scrolls ? maxHeight : undefined,
     bgcolor: 'background.paper', border: 1, borderColor: tone === 'attention' ? 'attentionSurface.line' : 'divider', borderRadius: `${layout.radius}px`,
   }, ...(Array.isArray(sx) ? sx : [sx])]}>
-    <PanelHeader title={title} actions={actions} tone={tone}>{headerExtra}</PanelHeader>
-    <Box sx={[{ minWidth: 0, minHeight: 0, ...(inset && { p: `${layout.inset}px` }) }, ...(Array.isArray(bodySx) ? bodySx : [bodySx])]}>{children}</Box>
-    {footer && <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, px: `${layout.inset}px`, minWidth: 0, borderTop: 1, borderColor: 'surface.headLine', fontSize: 13, whiteSpace: 'nowrap', overflow: 'hidden' }}>{footer}</Box>}
+    <PanelHeader title={title} actions={actions} moreActions={moreActions} tone={tone}>{headerExtra}</PanelHeader>
+    {description && <Typography sx={{ gridRow: 2, px: `${layout.inset}px`, pt: 1.5, pb: inset ? 0 : 1.5, fontSize: 13, color: 'text.secondary' }}>{description}</Typography>}
+    <Box sx={[{ gridRow: 3, minWidth: 0, minHeight: 0, ...(scrolls && { overflow: 'auto' }), ...(inset && { p: `${layout.inset}px` }) }, ...(Array.isArray(bodySx) ? bodySx : [bodySx])]}>{children}</Box>
+    {footer && <Box sx={{ gridRow: 4, display: 'flex', alignItems: 'center', gap: 2, px: `${layout.inset}px`, minWidth: 0, borderTop: 1, borderColor: 'surface.headLine', fontSize: 13, whiteSpace: 'nowrap', overflow: 'hidden' }}>{footer}</Box>}
   </Box>;
+}
+
+/** A form's fields side by side, each at least `layout.field` wide, so no field stretches across a wide panel. */
+export function FieldGrid({ children }: { children: React.ReactNode }) {
+  return <Box sx={{ display: 'grid', gridTemplateColumns: `repeat(auto-fill, minmax(min(${layout.field}px, 100%), 1fr))`, gap: 2, alignItems: 'start', minWidth: 0 }}>{children}</Box>;
 }
 
 type Columns = string | { xs?: string; sm?: string; md?: string; lg?: string };
@@ -184,9 +290,16 @@ export function DetailTitle({ children, component = 'h2' }: { children: React.Re
   return <Typography component={component} sx={{ fontSize: 20, fontWeight: 600, lineHeight: '28px', overflowWrap: 'anywhere', minWidth: 0 }}>{children}</Typography>;
 }
 
+/** A list with no rows: one 40px row inside the list with a short message and its action. */
+export function EmptyRow({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
+  return <Stack direction="row" alignItems="center" gap={1} sx={{ minHeight: layout.row, px: `${layout.inset}px`, fontSize: 13, color: 'text.secondary' }}>
+    <span>{children}</span>{action}
+  </Stack>;
+}
+
 /**
- * A detail panel with nothing chosen yet: a plain prompt, not an alert. It has the same 40px header
- * band as the list panel beside it, so both tops line up.
+ * @deprecated A detail placeholder: v4 shows no detail until a row is chosen (`EmptyRow` for an
+ * empty list). Kept until every caller has moved.
  */
 export function EmptyPanel({ children, title = 'Details' }: { children: React.ReactNode; title?: string }) {
   return <Panel title={title} fill sx={{ flex: 1 }}>
