@@ -1,12 +1,14 @@
 """Transactional storage for run observation and its notification outbox."""
 
 import json
+import sqlite3
+from contextlib import closing
 from datetime import datetime
 from typing import Any, Dict, Optional
 
 from backend.models import JobExecution, ScheduledExperiment
 from backend.services.scheduling.schedule_review import ScheduleReview
-from backend.utils.datetime import utc_now_as_local_naive
+from backend.utils.datetime import parse_iso_datetime_to_local, utc_now_as_local_naive
 
 MONITOR_EVENTS = ("log_inactive", "monitoring_unavailable")
 
@@ -128,9 +130,63 @@ class RunLogStore:
                 schedule.updated_at = updated_at
             return True
 
+    def match_recent_runs(self, native_guids, pyhsl_ids):
+        """Find unambiguous ownership without latching a scheduler fault on a reporting read."""
+        uri = self.database.db_path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("""
+                WITH history AS (
+                    SELECT execution_id, schedule_id, status, end_time, error_message, pyhsl FROM JobExecutions
+                    UNION ALL
+                    SELECT execution_id, schedule_id, status, end_time, error_message, pyhsl FROM JobExecutionsArchive
+                ),
+                linked AS (
+                    SELECT h.*, 'venus' AS runner,
+                           CASE WHEN json_valid(m.data) THEN replace(lower(json_extract(m.data, '$.run_guid')), '-', '') END AS run_key
+                    FROM ExecutionMonitoring AS m JOIN history AS h USING (execution_id)
+                    UNION ALL
+                    SELECT h.*, 'pyhsl', CASE WHEN json_valid(h.pyhsl) THEN json_extract(h.pyhsl, '$.run_id') END
+                    FROM history AS h
+                )
+                SELECT linked.*,
+                       CASE WHEN json_valid(linked.pyhsl) THEN json_extract(linked.pyhsl, '$.result.hold') END AS pyhsl_held,
+                       s.recovery_marked_at, s.recovery_note
+                FROM linked LEFT JOIN ScheduledExperiments AS s
+                    ON s.schedule_id = linked.schedule_id AND s.recovery_required = 1 AND s.recovery_marked_by = 'scheduler'
+                WHERE (linked.runner = 'venus' AND run_key IN (SELECT value FROM json_each(?)))
+                   OR (linked.runner = 'pyhsl' AND run_key IN (SELECT value FROM json_each(?)))
+            """, (json.dumps(native_guids), json.dumps(pyhsl_ids))).fetchall()
+        matched = {}
+        for row in rows:
+            key = row["runner"], row["run_key"]
+            if key in matched:
+                matched[key] = None
+                continue
+            status = row["status"]
+            if (row["pyhsl_held"] == 1 and row["recovery_marked_at"]) or _held_native_execution(row):
+                status = "recovery_required"
+            matched[key] = status
+        return matched
+
     def execution(self, execution_id):
         with self.database._get_connection() as conn:
             row = conn.execute("SELECT * FROM JobExecutions WHERE execution_id = ?", (execution_id,)).fetchone()
             if not row:
                 row = conn.execute("SELECT * FROM JobExecutionsArchive WHERE execution_id = ?", (execution_id,)).fetchone()
             return JobExecution.from_dict(dict(row)) if row else None
+
+
+def _held_native_execution(row):
+    # Native recovery records have no execution ID. The scheduler marks an abort
+    # immediately after recording its end; exclude older runs and manual holds.
+    if row["runner"] != "venus" or row["status"] != "failed" or not row["recovery_marked_at"]:
+        return False
+    note = row["recovery_note"] or ""
+    if row["run_key"] in note.lower():
+        return True
+    if not note or note != row["error_message"]:
+        return False
+    marked = parse_iso_datetime_to_local(row["recovery_marked_at"])
+    end = parse_iso_datetime_to_local(row["end_time"])
+    return bool(end and 0 <= (marked - end).total_seconds() <= 60)

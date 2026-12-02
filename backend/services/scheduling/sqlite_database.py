@@ -593,7 +593,7 @@ class SQLiteSchedulingDatabase(SchedulerSafetyStore):
             return False
     
     def get_active_schedules(self) -> List[ScheduledExperiment]:
-        """Only checked schedules are eligible for the engine and calendar."""
+        """Only checked schedules are eligible for the scheduler."""
         return [schedule for schedule in self.get_schedules(active_only=True, archived_only=False)
                 if not isinstance(schedule, ScheduleReview)]
 

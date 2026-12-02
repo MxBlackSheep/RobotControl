@@ -315,10 +315,10 @@ class ExperimentMonitor:
         )
     
 
-def query_latest_experiment(db_service):
-    """Return the database result, keeping query failure distinct from no runs."""
+def query_latest_experiment(db_service, limit=1):
+    """Return up to 50 HxRun rows, newest first."""
     return db_service.execute_query("""
-        SELECT TOP 1 RunGUID, MethodName, StartTime, EndTime, RunState
+        SELECT TOP (?) RunGUID, MethodName, StartTime, EndTime, RunState
         FROM HamiltonVectorDB.dbo.HxRun
-        ORDER BY StartTime DESC
-    """)
+        ORDER BY StartTime DESC, RunGUID DESC
+    """, (min(limit, 50),))

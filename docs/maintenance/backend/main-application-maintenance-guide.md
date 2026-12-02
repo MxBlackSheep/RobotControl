@@ -1,6 +1,6 @@
 # Main Application Maintenance Guide
 
-This guide explains how the FastAPI entry point, logging, static assets, and build scripts fit together. For fresh setup, run `uv sync --locked` from the repository root; Python is managed by uv. The manifest and lockfile are the single dependency source. Use it whenever you touch `backend/main.py`, tweak environment flags, or package the app.
+This guide explains how the FastAPI entry point, logging, static assets, and build scripts fit together. For fresh setup, run `uv sync --locked` from the repository root; Python is managed by uv. The manifest and lockfile are the single dependency source. Use it whenever you touch `backend/main.py`, change startup settings, or package the app.
 
 ---
 
@@ -16,7 +16,7 @@ This guide explains how the FastAPI entry point, logging, static assets, and bui
   Builds plain-text handlers for the main log and warnings-and-errors log. Imported early in `main.py`.
 
 - API routers included by `main.py`:
-  - `backend/api/auth`, `backend/api/database`, `backend/api/camera`, `backend/api/monitoring`, `backend/api/scheduling`, `backend/api/labware`, `backend/api/maintenance`, `backend/api/admin`, `backend/api/system`, `backend/api/experiments`.
+  - `backend/api/auth`, `backend/api/database`, `backend/api/camera`, `backend/api/monitoring`, `backend/api/scheduling`, `backend/api/labware`, `backend/api/maintenance`, `backend/api/admin`, `backend/api/system`, `backend/api/experiments`, `backend/api/settings`.
   - `backend/api/logfiles` (restricted read-only log browser/preview API for the LogFile frontend page).
 
 - Static asset helpers
@@ -45,7 +45,7 @@ This guide explains how the FastAPI entry point, logging, static assets, and bui
 
 3. **Lifespan context** (`@asynccontextmanager lifespan`)  
    - Logs the version and data folder.
-   - Schedules scheduler auto-start after `_SCHEDULER_AUTOSTART_DELAY_SECONDS` (default 60) unless env disables it (`ROBOTCONTROL_SCHEDULER_AUTOSTART_DELAY_SECONDS=disable`).  
+   - Schedules automatic start after the configured delay, 60 seconds by default.
    - Starts automatic recording if enabled.
    - Starts the HxRun maintenance enforcer service so external HxRun launches are blocked whenever the persistent flag is enabled.
 
@@ -88,9 +88,14 @@ This guide explains how the FastAPI entry point, logging, static assets, and bui
 
 ## 4. Scheduler Auto-Start & Service Coordination
 
-- Scheduler auto-start delay controlled by `ROBOTCONTROL_SCHEDULER_AUTOSTART_DELAY_SECONDS`.  
-  - Positive integer ⇒ delay in seconds.  
-  - `disable`, `off`, `never` ⇒ auto-start disabled; admin must start scheduler manually via API/UI.
+- Admin Settings stores folders and run settings in `data/config/lab-settings.json`. A signed-in
+  administrator can read the saved settings and can change them from the computer running RobotControl.
+  Restart RobotControl when the robot is idle to apply the saved settings to its services.
+- Scheduler start delay accepts a number of seconds or `Off`. With `Off`, start the scheduler manually.
+  Automatic recording defaults to `On`. For interface development, set both to `Off` before startup
+  using `{"scheduler_start_delay":"Off","automatic_recording":"Off"}` in the dev installation's config.
+- On first use the app copies the five supported settings from a legacy `backend/.env` beside the
+  backend code when one exists. Once the JSON file exists, edit that file or use Admin Settings.
 
 - Shutdown sequence order matters:  
   1. Stop camera (saves clips).  
@@ -98,8 +103,6 @@ This guide explains how the FastAPI entry point, logging, static assets, and bui
   3. Stop live streaming and scheduler.
 
 - Startup logs show the version, mode, address, data folder and scheduler startup. Service failures retain warnings and errors.
-
-- Set `ROBOTCONTROL_AUTO_RECORDING_ENABLED=0` before startup to disable automatic recordings during interface development. Combine it with the scheduler flag above. Recording remains enabled by default; `1`, `true`, `yes`, and `on` enable it explicitly.
 
 ---
 
@@ -151,7 +154,7 @@ This guide explains how the FastAPI entry point, logging, static assets, and bui
 | Update LogFile allowlisted folders | `backend/api/logfiles.py` (`LOGFILE_SOURCES`) | Add/edit source IDs + Windows paths. Keep IDs stable because frontend stores selected source by ID. |
 | Update allowed CORS origins | `app.add_middleware(CORSMiddleware, allow_origins=[...])` | Add your host or port, redeploy backend, confirm browser requests include it. |
 | Change default port | `backend/main.py:main()` | Run `uv run --locked python backend/main.py --port 9000` (dev) or package with `--port`. For service installs, wrap command in a shortcut/batch file. |
-| Force scheduler to stay off | `ROBOTCONTROL_SCHEDULER_AUTOSTART_DELAY_SECONDS=disable` | Set the env var, restart backend, confirm logs say “Scheduler auto-start disabled by configuration.” |
+| Force scheduler to stay off | Set Scheduler start delay to `Off` | Restart the backend and confirm the logs say “Scheduler auto-start disabled by configuration.” |
 
 ---
 
