@@ -164,7 +164,7 @@ class RunLogStore:
                 matched[key] = None
                 continue
             status = row["status"]
-            if row["pyhsl_held"] == 1 or _held_native_execution(row):
+            if (row["pyhsl_held"] == 1 and row["recovery_marked_at"]) or _held_native_execution(row):
                 status = "recovery_required"
             matched[key] = status
         return matched

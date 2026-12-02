@@ -104,4 +104,5 @@ def test_settings_refuse_to_overwrite_unreadable_config(settings_api):
         assert client.get("/api/settings/lab").status_code == 503
         reply = client.put("/api/settings/lab/automatic_recording", json={"value": "Off"})
         assert reply.status_code == 503
+        assert str(config) in reply.json()["detail"]
         assert config.read_text(encoding="utf-8") == "{"

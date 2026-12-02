@@ -121,7 +121,7 @@ def _settings(change=None):
                 _write(path, values)
             return values
         except (OSError, ValueError, RecursionError) as exc:
-            raise SettingsUnavailable("Lab settings storage is unavailable") from exc
+            raise SettingsUnavailable(f"Lab settings storage is unavailable ({path})") from exc
 
 
 def get_setting(key):
