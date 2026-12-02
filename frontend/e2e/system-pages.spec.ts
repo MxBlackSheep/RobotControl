@@ -1,15 +1,15 @@
 import { test, expect } from '@playwright/test';
 import { signIn } from './sign-in';
 
-// System status (connection facts are shown in cards, not a collapsed disclosure):
+// System status (instrument strip, CPU/Memory/Disk/Live view tiles, then one row per database):
 // - Process CPU or cached JPEG throughput is presented as live-view utilization/health.
 // - A missing or non-integer session count prints a number, or a readable count still gets a chip.
 // - RobotControl's own CPU share reads 0 % or disappears while it is unknown (first sample).
 // - Incomplete database/size fields imply disconnection or print undefined capacity; an
 //   incomplete connection reply looks like an empty, healthy list.
 // - The Databases card shows only the built-in connection (once "EvoYeast, mode primary"), or a
-//   failing or unknown connection reads as connected; a failure message is hidden or detached
-//   from its connection.
+//   failing or unknown connection reads as connected; a failure message cannot be opened from
+//   its own connection's Details.
 // - Showing details creates another polling owner or loses the retained stale reading.
 // - Connection identifiers or session counts overflow a 320px screen or trap keyboard focus.
 // - On a 390x844 phone the Databases state ("1 cannot connect") is below the first screen.
@@ -21,6 +21,9 @@ import { signIn } from './sign-in';
 // - The role select does not save the chosen role, or the list keeps the old role after a save;
 //   the signed-in admin's own row can be changed; a refused change (403 "You are no longer an
 //   admin. Reload the page") is not shown on its row or leaves the select on the refused role.
+// About:
+// - The versions panel reads /api/system/about; a failed read shows Retry instead of blank or
+//   invented values, and Retry fills the panel once the read succeeds.
 // Keyboard shortcuts:
 // - Alt+number stops navigating, or navigates while a dialog is open.
 // - ? no longer opens the help list, or the list disagrees with the shortcuts that work.
@@ -71,6 +74,8 @@ test('monitoring has one refresh owner and shows stale and unknown services accu
   await expect(databases.getByTitle('1 cannot connect', { exact: true })).toBeVisible();
   await expect(databases.getByTitle('Cannot connect', { exact: true })).toBeVisible();
   await expect(databases.getByTitle('Unknown', { exact: true })).toBeVisible();
+  await expect(databases.getByText('Login timeout expired.', { exact: true })).toHaveCount(0);
+  await databases.getByRole('button', { name: 'Details', exact: true }).click();
   await expect(databases.getByText('Login timeout expired.', { exact: true })).toBeVisible();
   await expect(databases.getByTitle('Connected', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Live view', exact: true }).getByTitle('Unavailable', { exact: true })).toBeVisible();
@@ -421,19 +426,21 @@ for (const width of [320, 1280]) {
       checked_at: new Date().toISOString() } } }));
     await page.goto('/system-status');
     // A readable slot count needs no chip.
-    await expect(page.getByText('2 of 4 slots in use', { exact: true })).toBeVisible();
-    await expect(page.getByRole('region', { name: 'Live view', exact: true }).getByTitle(/^(Unavailable|Enabled|Disabled)$/)).toHaveCount(0);
+    const liveView = page.getByRole('region', { name: 'Live view', exact: true });
+    await expect(liveView.getByText('2 of 4', { exact: true })).toBeVisible();
+    await expect(liveView.getByText('slots in use', { exact: true })).toBeVisible();
+    await expect(liveView.getByTitle(/^(Unavailable|Enabled|Disabled)$/)).toHaveCount(0);
     await expect(page.getByRole('progressbar', { name: 'CPU usage', exact: true })).toHaveAttribute('aria-valuenow', '4');
     await expect(page.getByRole('region', { name: 'CPU', exact: true }).getByText('RobotControl 3%', { exact: true })).toBeVisible();
-    // Connection facts are shown in their cards, as in the approved mock (no disclosure).
+    // Each connection is one row: its name, then server and database; a failure's message opens from its own Details.
     const databases = page.getByRole('region', { name: 'Databases', exact: true });
     await expect(databases.getByTitle('1 cannot connect', { exact: true })).toBeVisible();
-    await expect(databases.getByText('Built-in · Hamilton run records · Labware · Backup and restore', { exact: true })).toBeVisible();
-    await expect(databases.getByText('Database changes · Select EvoYeast experiment (changes) · Before-run step of 2 active schedules', { exact: true })).toBeVisible();
-    await expect(databases.getByText('fixture-server-with-a-very-long-hostname.internal / Fixture database with a long identifier', { exact: true })).toBeVisible();
+    await expect(databases.getByText('fixture-server-with-a-very-long-hostname.internal · Fixture database with a long identifier', { exact: true })).toBeVisible();
+    await expect(databases.getByRole('button', { name: 'Details', exact: true })).toHaveCount(1);
+    await databases.getByRole('button', { name: 'Details', exact: true }).click();
     await expect(databases.getByText("Cannot use connection 'EvoYeast writer for the evening preparation steps'.", { exact: false })).toBeVisible();
     await expect(page.getByText(/Connection mode|primary/)).toHaveCount(0);
-    await expect(page.getByText('2 of 4 slots in use', { exact: true })).toBeVisible();
+    await expect(liveView.getByText('2 of 4', { exact: true })).toBeVisible();
     await expect(page.getByText(/Utilization|Bandwidth|Recording active|Robot healthy/i)).toHaveCount(0);
     expect(healthRequests).toBe(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
@@ -520,6 +527,26 @@ test('keyboard shortcuts navigate, show their help and yield to dialogs', async 
   await expect(help).toBeHidden();
   await page.keyboard.press('Alt+8');
   await expect(page).toHaveURL(/\/about$/);
+});
+
+test('About shows the versions it read and offers Retry when the read fails', async ({ page }) => {
+  let fail = true;
+  await page.route('**/api/system/about', route => route.fulfill(fail ? { status: 503, json: { detail: 'Package storage unavailable' } } : { json: {
+    robotcontrol_version: '5.4.0', robotcontrol_build: 'packaged', pyhsl_release: '2026.11.1',
+    packages: [{ id: 'evoyeast', name: 'EvoYeast', version: '1.2.0' }], data_folder: 'C:\\RobotControl\\data' } }));
+  await page.goto('/about');
+  const versions = page.getByRole('region', { name: 'Version & environment', exact: true });
+  await expect(versions.getByRole('alert')).toContainText('Package storage unavailable');
+  await expect(versions.getByText('—', { exact: true })).toHaveCount(3);
+  await expect(versions.getByText(/undefined|NaN/)).toHaveCount(0);
+  fail = false;
+  await versions.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(versions.getByText('5.4.0 · Packaged build', { exact: true })).toBeVisible();
+  await expect(versions.getByText('2026.11.1', { exact: true })).toBeVisible();
+  await expect(versions.getByText('EvoYeast 1.2.0', { exact: true })).toBeVisible();
+  await expect(versions.getByText('C:\\RobotControl\\data', { exact: true })).toBeVisible();
+  await expect(versions.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Project repository', exact: true })).toBeVisible();
 });
 
 for (const accepted of [true, false]) {

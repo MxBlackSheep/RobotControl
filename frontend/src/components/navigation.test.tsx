@@ -30,6 +30,7 @@ it.each([
   ['/database?section=operations', {role: 'admin', session_is_local: false}], ['/database?section=packages', {role: 'admin', session_is_local: false}],
   ['/database?section=settings', {role: 'admin', session_is_local: false}], ['/admin?section=storage', {role: 'admin', session_is_local: false}],
   ['/database?section=restore', {role: 'user', session_is_local: false}], ['/logfile?section=robotcontrol', {role: 'user', session_is_local: false}],
+  ['/camera?section=setup', {role: 'user', session_is_local: true}],
 ])('sends a remote direct link %s to the first section', async (entry, user) => {
   render(<MemoryRouter initialEntries={[entry]}><ModuleState path={entry.split('?')[0]} user={user} /></MemoryRouter>);
   await waitFor(() => expect(screen.getByLabelText('Location').textContent).toBe(entry.split('?')[0]));
@@ -64,9 +65,10 @@ it('preserves navigation shortcuts and leaves open dialogs in control', () => {
   fireEvent.keyDown(document, {key: '1', altKey: true}); expect(screen.getByLabelText('Location').textContent).toBe('/');
 });
 
-it('keeps Database backups admin-or-local and packages local-only', () => {
+it('keeps Database backups admin-or-local, packages local-only and Camera setup admin-only', () => {
   expect(allowedSections('/database', {role:'admin', session_is_local:false}).map(s=>s.id)).toEqual(['tables','procedures','tools','restore']);
   expect(allowedSections('/database', {role:'viewer', session_is_local:false}).map(s=>s.id)).toEqual(['tables','procedures','tools']);
   expect(allowedSections('/database', {role:'admin', session_is_local:true}).map(s=>s.id)).toEqual(['tables','procedures','tools','restore','packages']);
   expect(allowedSections('/logfile', {role:'user', session_is_local:false}).map(s=>s.id)).toEqual(['python','hamilton']);
+  expect(allowedSections('/camera', {role:'user', session_is_local:true}).map(s=>s.id)).toEqual(['live','archive']);
 });

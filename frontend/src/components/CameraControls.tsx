@@ -153,7 +153,7 @@ const recordingGrid = { ...buttonGrid, flex: '1 1 auto', gap: 1.5, gridAutoRows:
   '& .MuiButton-root': { flexDirection: 'column', gap: 1, fontSize: 15, fontWeight: 600 },
   '& .MuiButton-startIcon': { m: 0 }, '& .MuiButton-startIcon > svg': { fontSize: 32 }, '& .Mui-disabled .MuiButton-startIcon > svg': { color: 'action.disabled' } } as const;
 
-/** Camera setup (admin only): Recording beside Camera (choice and Reconnect), four columns each. */
+/** Camera setup (admin only): Recording beside Camera (choice and Reconnect), six columns each. */
 export default function CameraControls({ control }: { control: CameraControl }) {
   const { devices, selection, saved, changed, pending, act, health } = control;
   const selectedExists = devices.some(device => device.device_identity === selection);

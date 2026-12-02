@@ -30,7 +30,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     await page.screenshot({ path: path.join(output, 'native-zoom-100.png'), fullPage: true });
     console.log('Dedicated Edge window ready. Set browser zoom to200%.');
     await page.waitForFunction(() => devicePixelRatio >= 1.9, null, { timeout: 180000 });
-    await page.getByRole('button', { name: 'Find', exact: true }).click();
+    await page.getByRole('button', { name: 'Find in log', exact: true }).click();
     await page.getByLabel('Find in this section').fill('ACTIVE');
     await expect(page.getByText('2 matches in this section', { exact: true })).toBeVisible();
     const after = await page.evaluate(() => ({ ratio: devicePixelRatio, width: innerWidth, height: innerHeight, overflow: document.documentElement.scrollWidth > innerWidth + 1 }));
