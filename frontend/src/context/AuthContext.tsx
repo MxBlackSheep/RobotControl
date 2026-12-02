@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef, ReactNode } from 'react';
-import { authAPI, refreshSettled, signInChanged } from '../services/api';
+import { authAPI, refreshSettled, signInChanged, unwrapData } from '../services/api';
 import { isSignInRejected } from '../services/requestError';
+
+export type AccessFromHome = 'none' | 'asked' | 'could_not_send' | 'approved';
 
 interface User {
   user_id: string;
@@ -9,6 +11,10 @@ interface User {
   role: 'admin' | 'user';
   is_active?: boolean;
   must_reset?: boolean;
+  /** Access from home: never asked, asked and waiting, the request could not be sent, or approved. */
+  access_from_home?: AccessFromHome;
+  /** False for an account made from home that has no lab PC password yet. */
+  has_lab_password?: boolean;
   last_login_ip?: string | null;
   last_login_ip_type?: string | null;
   session_is_local?: boolean;
@@ -22,6 +28,8 @@ interface AuthContextType {
   register: (username: string, email: string, password: string) => Promise<void>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   logout: () => void;
+  /** Replaces the signed-in user's own fields with a server reply (access request, lab PC password). */
+  updateUser: (changes: Partial<Pick<User, 'access_from_home' | 'has_lab_password'>>) => void;
   isAuthenticated: boolean;
   loading: boolean;
 }
@@ -48,6 +56,8 @@ const normalizeUser = (rawUser: any, session: any = rawUser.session ?? {}): User
   role: rawUser.role,
   is_active: rawUser.is_active,
   must_reset: rawUser.must_reset,
+  access_from_home: rawUser.access_from_home,
+  has_lab_password: rawUser.has_lab_password,
   last_login_ip: rawUser.last_login_ip ?? null,
   last_login_ip_type: rawUser.last_login_ip_type ?? null,
   session_is_local: typeof session.is_local === 'boolean' ? session.is_local : undefined,
@@ -59,6 +69,17 @@ const normalizeUser = (rawUser: any, session: any = rawUser.session ?? {}): User
 // set, a page load sends Sign out again before /me, so a sign-out that never reached the server
 // cannot sign the person back in on reload.
 const SIGN_OUT_PENDING = 'robotcontrol-sign-out-pending';
+
+/**
+ * Through the tunnel the sign-out reply names Cloudflare's sign-out page; going there also ends the
+ * Cloudflare sign-in, which would otherwise sign the person straight back in. True when it leaves.
+ */
+const leaveCloudflare = (response: unknown) => {
+  const logoutUrl = unwrapData<{ logout_url?: string } | undefined>(response)?.logout_url;
+  if (!logoutUrl?.startsWith('https://')) return false;
+  window.location.assign(logoutUrl);
+  return true;
+};
 
 /**
  * The signed-in user. The sign-in itself lives in HttpOnly cookies that this code never sees,
@@ -82,8 +103,9 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       if (!isCurrent()) return;
       if (localStorage.getItem(SIGN_OUT_PENDING)) {
         try {
-          await authAPI.logout();
+          const response = await authAPI.logout();
           localStorage.removeItem(SIGN_OUT_PENDING);
+          if (leaveCloudflare(response)) return;
         } catch {
           // Stay signed out without asking /me; the next load tries again.
           if (!isCurrent()) return;
@@ -156,10 +178,14 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     localStorage.setItem(SIGN_OUT_PENDING, '1');
     signingOut.current = refreshSettled()
       .then(() => authAPI.logout())
-      .then(() => localStorage.removeItem(SIGN_OUT_PENDING), () => undefined);
+      .then(response => { localStorage.removeItem(SIGN_OUT_PENDING); leaveCloudflare(response); }, () => undefined);
     signInChanged();
     setLoading(false);
     setUser(null);
+  }, []);
+
+  const updateUser = useCallback((changes: Partial<Pick<User, 'access_from_home' | 'has_lab_password'>>) => {
+    setUser(current => (current ? { ...current, ...changes } : current));
   }, []);
 
   const value = useMemo(() => ({
@@ -168,9 +194,10 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     register,
     changePassword,
     logout,
+    updateUser,
     isAuthenticated: !!user,
     loading,
-  }), [user, login, register, changePassword, logout, loading]);
+  }), [user, login, register, changePassword, logout, updateUser, loading]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 };

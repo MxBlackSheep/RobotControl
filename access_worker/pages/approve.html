@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Access requests - RobotControl</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="page">
+  <h1>Access requests</h1>
+  <p class="error" id="error" role="alert" hidden></p>
+  <section class="panel" data-list="waiting"></section>
+  <section class="panel" data-list="allowed"></section>
+  <section class="panel" data-list="removed"></section>
+</main>
+<template id="confirm">
+  <div class="row">
+    <span class="wide">Remove <strong data-email></strong>? They are signed out on every device.</span>
+    <span class="actions"><button type="button" data-cancel>Cancel</button><button class="danger" type="button" data-remove>Remove</button></span>
+  </div>
+</template>
+<script>
+  const titles = { waiting: 'Waiting', allowed: 'Approved', removed: 'Removed' };
+  const columns = { waiting: ['Who', 'Email', 'From', 'Asked'], allowed: ['Who', 'Email', 'From', 'Approved'],
+                    removed: ['Who', 'Email', 'From', 'Removed'] };
+  // 'removing' stays retryable until Cloudflare has dropped the email and ended its sessions.
+  const listOf = { waiting: 'waiting', approved: 'allowed', removing: 'removed', removed: 'removed' };
+  const el = (tag, cls, text) => { const node = document.createElement(tag); if (cls) node.className = cls; if (text != null) node.textContent = text; return node; };
+  const from = item => item.source === 'lab_pc' ? (item.username ? `Lab PC, account ${item.username}` : 'Lab PC') : 'Request form';
+  const when = value => { const date = new Date(value); return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(); };
+  const error = document.getElementById('error');
+  const showError = message => { error.textContent = message; error.hidden = !message; };
+  let requests = [], confirmRemove = null, busy = false;
+
+  async function call(path, method = 'GET') {
+    const response = await fetch(path, { method, headers: { Accept: 'application/json', 'X-Requested-With': 'RobotControl' } });
+    const reply = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(reply.error || 'Service unavailable');
+    return reply;
+  }
+
+  async function load() {
+    try {
+      requests = (await call('/approve/requests')).requests;
+      showError('');
+    } catch (failure) {
+      showError(`The requests could not be loaded: ${failure.message}`);
+    }
+    render();
+  }
+
+  async function act(item, action) {
+    busy = true;
+    confirmRemove = null;
+    render();
+    try {
+      await call(`/approve/requests/${item.id}/${action}`, 'POST');
+      showError('');
+    } catch (failure) {
+      showError(`${item.email}: ${failure.message}`);
+    }
+    busy = false;
+    await load();
+  }
+
+  const button = (label, cls, onClick) => {
+    const node = el('button', cls, label);
+    node.type = 'button';
+    node.disabled = busy;
+    node.addEventListener('click', onClick);
+    return node;
+  };
+
+  function render() {
+    for (const section of document.querySelectorAll('[data-list]')) {
+      const kind = section.dataset.list;
+      const items = requests.filter(item => listOf[item.status] === kind);
+      section.replaceChildren();
+      const head = el('div', 'panel-head');
+      head.append(el('span', 'panel-label', `${titles[kind]} · ${items.length}`));
+      section.append(head);
+      const rows = el('div', 'rows');
+      if (!items.length) rows.append(el('div', 'empty', 'None'));
+      else {
+        const header = el('div', 'row head');
+        for (const name of columns[kind]) header.append(el('span', '', name));
+        header.append(el('span'));
+        rows.append(header);
+      }
+      for (const item of items) {
+        if (kind === 'allowed' && confirmRemove === item.id) {
+          const confirm = document.getElementById('confirm').content.cloneNode(true);
+          confirm.querySelector('[data-email]').textContent = item.email;
+          confirm.querySelector('[data-cancel]').addEventListener('click', () => { confirmRemove = null; render(); });
+          confirm.querySelector('[data-remove]').addEventListener('click', () => act(item, 'remove'));
+          rows.append(confirm);
+          continue;
+        }
+        const row = el('div', 'row');
+        const who = el('span');
+        who.append(item.name ? el('div', '', item.name) : el('div', 'mono', item.username));
+        if (item.name && item.username) who.append(el('div', 'mono muted', item.username));
+        const source = el('span', 'muted');
+        source.append(el('div', '', from(item)));
+        if (item.note) source.append(el('div', '', item.note));
+        row.append(who, el('span', '', item.email), source, el('span', 'muted', when(kind === 'waiting' ? item.requested_at : item.updated_at)));
+        const actions = el('span', 'actions');
+        if (kind === 'waiting') actions.append(button('Decline', '', () => act(item, 'remove')), button('Approve', 'primary', () => act(item, 'approve')));
+        if (kind === 'allowed') actions.append(button('Remove', 'danger', () => { confirmRemove = item.id; render(); }));
+        if (item.status === 'removing') actions.append(el('span', 'chip neu', 'Removing'), button('Retry', '', () => act(item, 'remove')));
+        row.append(actions);
+        rows.append(row);
+      }
+      section.append(rows);
+    }
+  }
+
+  load();
+</script>
+</body>
+</html>

@@ -126,6 +126,11 @@ export const authAPI = {
       current_password: currentPassword,
       new_password: newPassword,
     }),
+
+  requestAccess: () => api.post('/api/auth/access-request'),
+
+  // Only for an account made from home that has no lab PC password yet; the server answers 409 otherwise.
+  setLabPassword: (newPassword: string) => api.post('/api/auth/lab-password', { new_password: newPassword }),
 };
 
 export const databaseAPI = {
@@ -163,4 +168,21 @@ export const adminAPI = {
   setUserRole: (username: string, role: 'user' | 'admin') =>
     api.put(`/api/admin/users/${username}/role`, { role }),
   deleteUser: (username: string) => api.delete(`/api/admin/users/${username}`),
+  getAccessSettings: () => api.get('/api/admin/access-settings'),
+  // A field left out keeps its saved value; an empty worker_key removes the saved key.
+  saveAccessSettings: (changes: Partial<Record<'team_domain' | 'application_audience' | 'worker_address' | 'worker_key', string>>) =>
+    api.put('/api/admin/access-settings', changes),
+};
+
+/** Where RobotControl finds PyHSL: the install folder an admin sets and the data folder PyHSL's current file names. */
+export interface PyHslLocation { install_folder: string; current_file: string; data_folder: string | null; error: string | null }
+/** A lab setting kept in RobotControl's config; `default` is what a fresh install uses. */
+export interface LabSetting { key: string; label: string; value: string; default: string }
+
+// These replies are plain objects, without the success envelope.
+export const settingsAPI = {
+  getPyHsl: (signal?: AbortSignal) => api.get<PyHslLocation>('/api/settings/pyhsl', { signal }),
+  savePyHsl: (installFolder: string) => api.put<PyHslLocation>('/api/settings/pyhsl', { install_folder: installFolder }),
+  getLab: (signal?: AbortSignal) => api.get<LabSetting[]>('/api/settings/lab', { signal }),
+  saveLab: (key: string, value: string) => api.put<LabSetting[]>(`/api/settings/lab/${encodeURIComponent(key)}`, { value }),
 };
