@@ -53,6 +53,35 @@ Remote sessions are read-only; the backend enforces this.
   contacts: admin; every change also needs a local session.
 - Laboratory database settings (`/api/database/tools/scheduling-settings`): local admin.
 
+## Editing or cancelling an occurrence
+
+Until the worker commits to starting after dispatch checks, edits change the queued
+occurrence in place, including its runner, parameters and due time. Moving it later
+parks the same execution until the scheduler tick finds it due; other due work can
+proceed. Pending executions are restored from SQLite after restart. At dispatch the
+worker copies the complete schedule under its schedule and job locks. Preparation,
+launch, live queue details and History use that snapshot; later edits affect later
+occurrences. Launch still rechecks current eligibility, recovery, maintenance and
+robot state, and checks Simulation Mode against the chosen snapshot.
+
+`POST /api/scheduling/{schedule_id}/cancel-run` requires the same local admin/user
+access as editing. Its JSON body is `{ "due_time": "<local ISO datetime>" }`, taken
+from the current schedule or queue entry. Under the dispatch locks it refuses a
+started, stale or unavailable occurrence with 409. A failed storage write returns
+503. Success returns the standard `ApiResponse` with the cancelled execution in
+`data`, including `execution_id`, `due_time`, `cancelled_by`, null `start_time` and
+the cancellation `end_time`. History and next-time advancement commit together.
+A repeating schedule stays enabled and advances one interval from the cancelled
+due time. Cancelling a `once` schedule's only run ends the schedule
+(`is_active = False`, `start_time: null`).
+
+Queue details include `due_time`; a queued entry behind a running job reports
+`waiting_reason: "Behind <experiment_name>"`. History adds `due_time`, `cancelled_by`
+and `runner`. A null `start_time` means the run did not start; clients can render
+its due time using their normal date format. SQLite migration 7 adds nullable
+occurrence and snapshot fields to live and archived history. Older records remain
+readable and can have null due times; no historical due time is invented.
+
 ## PyHSL schedules
 
 Schedules default to `runner: "venus"`, including migrated rows. A PyHSL schedule
