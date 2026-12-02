@@ -4,22 +4,55 @@ import { api } from '../services/api';
 import { appErrorMessage } from '../services/requestError';
 import { layout } from '../theme';
 
-export type MonitorView = { deck: unknown; state: unknown };
+/** Run Control's run body or short reading, passed on as received. Only a short reading has `operation_count`. */
+export type MonitorReply = { status: string; after?: number; operation_count?: number } & Record<string, unknown>;
+export type MonitorView = { deck: unknown; reply: MonitorReply };
 
 /**
  * PyHSL's own read-only Run view (status, deck, transport and current step), mounted in a frame with scripts
- * only: no same origin, so PyHSL's code cannot reach RobotControl's sign-in tokens. The script and both bodies go
- * in unchanged by postMessage; PyHSL owns the drawing and shows "Run view not shown" itself when it cannot read them.
+ * only: no same origin, so PyHSL's code cannot reach RobotControl's sign-in tokens. The script and bodies go
+ * in unchanged by postMessage; PyHSL owns the drawing and merges short readings into the whole run it holds.
  */
-export default function PyHslMonitor({ view, error }: { view: MonitorView | null; error: string | null }) {
+export default function PyHslMonitor({ view, connected, error, onPosted, onNeedWhole }: { view: MonitorView | null;
+  connected: boolean; error: string | null; onPosted: (steps: number) => void; onNeedWhole: () => void }) {
   const theme = useTheme().palette.mode;
   const frame = useRef<HTMLIFrameElement | null>(null);
   const ready = useRef(false);
+  // What this frame already has (the deck, a whole run to add readings to), and the last view posted to any frame.
+  const hasDeck = useRef(false);
+  const hasWhole = useRef(false);
+  const sent = useRef<MonitorView | null>(null);
   const [script, setScript] = useState<string | null>(null);
   const [scriptError, setScriptError] = useState<string | null>(null);
-  // What the frame should show now; a frame that (re)loads asks for it with "ready".
-  const current = useRef({ script, input: view ? { ...view, theme } : null });
-  current.current = { script, input: view ? { ...view, theme } : null };
+  const current = useRef({ script, view, theme, connected, onPosted, onNeedWhole });
+  current.current = { script, view, theme, connected, onPosted, onNeedWhole };
+
+  const send = useCallback(() => {
+    const { view, theme, connected, onPosted, onNeedWhole } = current.current;
+    const target = frame.current?.contentWindow;
+    if (!ready.current || !view || !target) return;
+    const { deck, reply } = view;
+    // A PyHSL without short readings takes the deck and the whole run every time.
+    if (reply.operation_count === undefined) target.postMessage({ deck, state: reply, theme }, '*');
+    else if (reply.after === 0) {
+      target.postMessage({ ...(!hasDeck.current && { deck }), state: reply, theme, connected }, '*');
+      hasDeck.current = true;
+      hasWhole.current = true;
+    } else if (hasWhole.current) target.postMessage({ reading: reply, theme, connected }, '*');
+    else return onNeedWhole();
+    sent.current = view;
+    // The next reading starts after what the frame has, not after what was merely read.
+    if (reply.operation_count !== undefined) onPosted(reply.operation_count);
+  }, []);
+
+  /** Theme or reachability changed: say so without posting a reading again. */
+  const tell = useCallback(() => {
+    const { view, theme, connected } = current.current;
+    const target = frame.current?.contentWindow;
+    if (!ready.current || !view || !target) return;
+    if (view.reply.operation_count === undefined) target.postMessage({ deck: view.deck, state: view.reply, theme }, '*');
+    else if (hasDeck.current) target.postMessage({ theme, connected }, '*');
+  }, []);
 
   const loading = useRef(false);
   // Read once; after a failure, again with each new reading, so the view returns when Run Control does.
@@ -35,18 +68,29 @@ export default function PyHslMonitor({ view, error }: { view: MonitorView | null
   useEffect(() => {
     const listen = (event: MessageEvent) => {
       const target = frame.current?.contentWindow;
-      if (event.source !== target || event.data !== 'ready' || !target) return;
-      ready.current = true;
-      target.postMessage({ script: current.current.script }, '*');
-      if (current.current.input) target.postMessage(current.current.input, '*');
+      if (event.source !== target || !target) return;
+      if (event.data === 'whole') {
+        hasWhole.current = false;
+        current.current.onNeedWhole();
+      } else if (event.data === 'ready') {
+        ready.current = true;
+        hasDeck.current = false;
+        hasWhole.current = false;
+        target.postMessage({ script: current.current.script }, '*');
+        // A reloaded frame is not given a reply it already had: it gets a fresh whole run.
+        const view = current.current.view;
+        if (view && view === sent.current && view.reply.operation_count !== undefined) current.current.onNeedWhole();
+        else send();
+      }
     };
     window.addEventListener('message', listen);
     return () => window.removeEventListener('message', listen);
-  }, []);
+  }, [send]);
 
-  useEffect(() => {
-    if (ready.current && view) frame.current?.contentWindow?.postMessage({ ...view, theme }, '*');
-  }, [view, theme]);
+  useEffect(() => { send(); }, [view, send]);
+  // A new reading says connected again itself, so only a loss is told on its own.
+  useEffect(() => { if (!connected) tell(); }, [connected, tell]);
+  useEffect(() => { tell(); }, [theme, tell]);
 
   // Stable, so a re-render does not detach it; a frame that unmounts must say "ready" again.
   const attachFrame = useCallback((element: HTMLIFrameElement | null) => { frame.current = element; if (!element) ready.current = false; }, []);
@@ -83,7 +127,7 @@ addEventListener('message', event => {
   try {
     if (typeof PyHSLMonitor === 'undefined') throw new Error('the view did not load');
     element.removeAttribute('style');
-    PyHSLMonitor.mount(element, event.data);
+    if (PyHSLMonitor.mount(element, event.data) === 'whole') parent.postMessage('whole', '*');
   } catch (error) {
     element.style.cssText = 'display:grid;place-items:center;text-align:center;font:500 18px system-ui,sans-serif';
     element.textContent = 'Run view not shown: ' + (error && error.message || error);
