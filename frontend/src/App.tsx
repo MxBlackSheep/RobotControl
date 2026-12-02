@@ -73,7 +73,7 @@ function AppShell() {
   React.useEffect(() => { if (user?.must_reset) setPasswordDialogOpen(true); }, [user?.must_reset]);
   const { mobile: isMobile, expanded: sidebarExpanded, toggle: toggleSidebar } = useSidebarLayout();
   const robotStatus = useRobotStatus(user?.username ?? null);
-  const pyhslStatus = usePyHslPolling(canOpen('/pyhsl', user) ? user?.username ?? null : null);
+  const pyhslStatus = usePyHslPolling(user?.username ?? null);
   const { helpOpen: shortcutsHelpOpen, closeHelp: hideShortcutsHelp } = useKeyboardNavigation(user);
   const { pathname } = useLocation();
   const railFooter = <Box sx={{ display: 'flex', flexDirection: sidebarExpanded ? 'row' : 'column', alignItems: 'center', gap: 0.5, width: '100%', color: 'rail.text', '& .MuiIconButton-root': { color: 'rail.text' } }}>

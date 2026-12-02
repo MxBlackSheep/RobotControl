@@ -40,9 +40,6 @@ modules only; the account menu (Change password, About, Log out) and Appearance 
 Below 900px the phone is a monitor, not a smaller workstation: through the tunnel the server
 refuses robot and lab changes (`require_local_access`), so the phone offers places to look, not
 every module. `PhoneTabs` replaces the rail as the last row of the frame: four fixed tabs, Now (`/`),
-"PyHSL run" sits under Overview for the roles that may open it, with the running dot while a run has not ended. The
-shell reads the PyHSL status once (`usePyHslPolling` in `App.tsx`); the rail, Overview and the run page share it
-through `usePyHslStatus`.
 Runs (`/scheduling`, admin and user), Camera and More (`/more`), with the rail's icons. While a
 run is held the Now tab carries an amber dot (`robotAttention`, no extra polling). `MorePage`
 lists read-only places one level deep: Tip racks, Cytomat (admin and user), Run logs (Hamilton
@@ -58,6 +55,10 @@ Now). `PageHeader sectionMenu={false}` gives a plain title to a page with its ow
 (Runs). On phones the robot status banner is a 32px strip naming the held run ("Cell feeding ·
 stack 2 held since 11:02", plus "· N more"); on Now and What happened it leaves out the hold,
 which they show first; connection and stale-status warnings stay everywhere.
+
+"PyHSL run" sits under Overview for the roles that may open it, with the running dot while a run has not ended. The
+shell reads the PyHSL status once for every signed-in role, viewers included (`usePyHslPolling` in `App.tsx`); the rail, Overview and the run page share it
+through `usePyHslStatus`.
 
 **Recovery is workstation work.** The server refuses recovery and resume to remote sessions
 (only the workstation's own browser is local), so the banner link and Needs attention send a
