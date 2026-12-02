@@ -31,7 +31,15 @@ and [machine-token permissions](https://github.com/MxBlackSheep/pyhsl/blob/main/
 `state` describes the service. A `running` reading means the service answered.
 It can answer with the Run Control operator window closed. `run` is the
 newest row without a terminal status, shown with its raw status, so an unfamiliar
-status never reads as finished. The monitor reports `not_running` if the connection
+status never reads as finished. `last_run` has the same fields and selects the newest
+row by `created_at` across all statuses. When the last run ends, `run` becomes null
+and `last_run` still identifies it. Run Control rebuilds its default History list
+from retained journals after a restart. A recorded run counts even if it ended
+before its first operation. Validation alone and Start requests refused before a
+run record exists add no row. An empty list, an unavailable or invalid reading,
+or a reading older than 60 seconds gives `last_run: null`.
+
+The monitor reports `not_running` if the connection
 or discovery file is unavailable, the client cannot open or read the machine-token
 file, or the health response fails to match the instance ID in the discovery file.
 Timeouts, rejected credentials and other invalid responses produce `unknown`.

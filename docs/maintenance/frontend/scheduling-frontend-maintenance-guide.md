@@ -252,7 +252,8 @@ merges them. A reloaded frame, or a view that answers `whole`, gets a fresh whol
 `operation_count` comes from a PyHSL without short readings: it is read every five seconds and posted as
 `{deck, state, theme}`. After a successful run read the page reads `/api/pyhsl/deck` (about 2 MB) once for that run ID, again only after a failed read;
 PyHSL keeps the deck fixed while a run is in progress. Without `?run=` the page follows the active run from
-`usePyHslStatus`. The view fills the window below the title (`useLabwareWorkspace`; the warning lines sit in an
+`usePyHslStatus`, or with none the status reading's `last_run`; the header then says when it ended. The page has no
+width cap (`PageContent variant="spatial"`). The view fills the window below the title (`useLabwareWorkspace`; the warning lines sit in an
 always-present box so the fit is measured again) and scrolls its own panels. RobotControl adds only the title,
 "PyHSL not reachable since HH:MM" (the last reading stays), "Loading" or "Run view not shown: <reason>" in the
 view's place, and Show report for an ended run; the report opens in a dialog in an iframe with an empty `sandbox`.

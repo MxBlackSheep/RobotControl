@@ -56,6 +56,10 @@ Now). `PageHeader sectionMenu={false}` gives a plain title to a page with its ow
 stack 2 held since 11:02", plus "· N more"); on Now and What happened it leaves out the hold,
 which they show first; connection and stale-status warnings stay everywhere.
 
+"PyHSL run" sits under Overview for the roles that may open it, with the running dot while a run has not ended. The
+shell reads the PyHSL status once for every signed-in role, viewers included (`usePyHslPolling` in `App.tsx`); the rail, Overview and the run page share it
+through `usePyHslStatus`.
+
 **Recovery is workstation work.** The server refuses recovery and resume to remote sessions
 (only the workstation's own browser is local), so the banner link and Needs attention send a
 remote session to What happened (`pages/HeldRunPage.tsx`) and a local one to Recovery. What
