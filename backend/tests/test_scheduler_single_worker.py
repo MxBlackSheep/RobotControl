@@ -533,3 +533,280 @@ def test_interval_tick_preserves_cleanup_selection(refused_cleanup):
     engine._execute_job(occurrence, execution, start_lock)
     popen.assert_called_once()
     assert popen.call_args.args[0][1] == schedule.timeout_config.cleanup_experiment_path
+
+
+# An occurrence can be cancelled on either side of enqueue, but only before start.
+# A stale request or a failed write must leave the current occurrence intact. Moving
+# the time keeps its queue identity across restart. A runner edit during start must
+# not change the command, preparation, history, or next start of the picked run.
+@pytest.fixture
+def schedule_edit_engine(monkeypatch, tmp_path):
+    manager = SchedulingDatabaseManager.__new__(SchedulingDatabaseManager)
+    monkeypatch.setattr('backend.services.scheduling.sqlite_database.get_data_path', lambda: tmp_path)
+    manager.sqlite_db = SQLiteSchedulingDatabase()
+    manager.main_db_service = None
+    monkeypatch.setattr(scheduler_engine, 'get_scheduling_database_manager', lambda: manager)
+    monkeypatch.setattr(scheduler_engine, 'get_hamilton_process_monitor', StubMonitor)
+    monkeypatch.setattr(scheduler_engine, 'get_hxrun_maintenance_service', StubHxRunMaintenanceService)
+    monkeypatch.setattr(scheduler_engine, 'venus_dispatch_reason', lambda: None)
+    from backend.services.scheduling.venus_start_lock import VenusStartLock
+    monkeypatch.setattr(VenusStartLock, 'acquire', lambda self: None)
+    config = SchedulerConfig(enable_notifications=False)
+    engine = SchedulerEngine(config)
+    engine._running = True
+    due = datetime.now().replace(second=0, microsecond=0) - timedelta(minutes=2)
+    method = tmp_path / 'old.med'
+    method.touch()
+    schedule = ScheduledExperiment('wash', 'Daily tip wash', str(method), 'daily', start_time=due)
+    assert engine.add_schedule(schedule)
+    return engine, schedule
+
+
+@pytest.mark.parametrize('queued', [False, True])
+def test_cancel_run_http(schedule_edit_engine, monkeypatch, queued):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from backend.api import scheduling as api
+
+    engine, schedule = schedule_edit_engine
+    storage = engine.db_manager.sqlite_db
+    monkeypatch.setattr(api, 'get_services', lambda: (engine, engine.db_manager, None))
+    monkeypatch.setattr(api, 'log_action', lambda **kwargs: None)
+    app = FastAPI()
+    app.include_router(api.router)
+    user = {'role': 'user', 'username': 'operator'}
+    app.dependency_overrides[api.get_current_user] = lambda: user
+    client = TestClient(app, client=('127.0.0.1', 50000))
+    route = '/api/scheduling/wash/cancel-run'
+    due = schedule.start_time
+    body = {'due_time': due.isoformat()}
+    if queued:
+        engine._process_due_job(schedule, datetime.now())
+        before, = storage.get_execution_history('wash')
+    assert client.post(route, json=body, headers={'x-forwarded-for': '8.8.8.8'}).status_code == 403
+    user['role'] = 'viewer'
+    assert client.post(route, json=body).status_code == 403
+    user['role'] = 'user'
+    assert client.post(route, json={'due_time': (due - timedelta(days=1)).isoformat()}).status_code == 409
+    with storage._get_connection() as conn:
+        conn.execute("CREATE TRIGGER reject_advance BEFORE UPDATE OF start_time ON ScheduledExperiments "
+                     "BEGIN SELECT RAISE(ABORT, 'fixture failure'); END")
+        conn.commit()
+    assert client.post(route, json=body).status_code == 503
+    assert storage.get_schedule_by_id('wash').start_time == due
+    assert [row['status'] for row in storage.get_execution_history('wash')] == (['pending'] if queued else [])
+    with storage._get_connection() as conn:
+        conn.execute('DROP TRIGGER reject_advance')
+        conn.commit()
+
+    response = client.post(route, json=body)
+    assert response.status_code == 200, response.text
+    assert client.post(route, json=body).status_code == 409
+    engine._process_due_job(schedule, datetime.now())  # A scheduler tick may have read it before cancellation.
+    assert not engine.get_runtime_queue_status()['queued_jobs']
+    restarted = SchedulerEngine(engine.config)
+    restarted._load_schedules_from_database()
+    restarted._restore_queued_jobs()
+    assert not restarted._find_due_jobs(datetime.now())
+    assert not restarted.get_runtime_queue_status()['queued_jobs']
+    saved = storage.get_schedule_by_id('wash')
+    assert saved.is_active and saved.start_time == due + timedelta(days=1)
+    row, = client.get('/api/scheduling/executions/history?schedule_id=wash').json()['data']
+    assert row['status'] == 'cancelled' and row['start_time'] is None and row['end_time']
+    assert row['due_time'] == due.isoformat() and row['cancelled_by'] == 'operator'
+    assert row['execution_id'] == response.json()['data']['execution_id']
+    if queued:
+        assert row['execution_id'] == before['execution_id']
+    assert engine.remove_schedule('wash')
+    archived, = storage.get_execution_history('wash')
+    assert archived['due_time'] == row['due_time'] and archived['cancelled_by'] == 'operator'
+
+
+def test_rescheduled_queue_keeps_execution_through_restart(schedule_edit_engine, monkeypatch):
+    engine, schedule = schedule_edit_engine
+    storage = engine.db_manager.sqlite_db
+    engine._process_due_job(schedule, datetime.now())
+    original, = storage.get_execution_history('wash')
+    moved = storage.get_schedule_by_id('wash')
+    moved.start_time = datetime.now() + timedelta(hours=1)
+    moved.runner = 'pyhsl'
+    moved.experiment_path = 'pyhsl:wash'
+    moved.protocol_id = 'wash'
+    moved.parameters = {'cycles': 2}
+    assert engine.update_schedule(moved)
+    with pytest.raises(scheduler_engine.SafetyConflict, match='no longer queued or due'):
+        engine.cancel_run('wash', schedule.start_time, 'operator')
+    running = ScheduledExperiment('feed', 'Cell feeding · stack 1', 'feed.med', 'once')
+    engine._active_schedules['feed'] = running
+    engine._running_jobs.add('feed')
+    queued, = engine.get_runtime_queue_status()['queued_job_details']
+    assert queued['due_time'] == moved.start_time.isoformat()
+    assert queued['runner'] == 'pyhsl' and queued['waiting_reason'] == 'Behind Cell feeding · stack 1'
+
+    restarted = SchedulerEngine(engine.config)
+    restarted._running = True
+    restarted._load_schedules_from_database()
+    restarted._restore_queued_jobs()
+    assert not restarted._find_due_jobs(datetime.now())
+    assert restarted.get_runtime_queue_status()['queued_jobs'] == 1
+    monkeypatch.setattr(restarted, '_resolve_dispatch_block_reason', lambda _: None)
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = moved.start_time + timedelta(seconds=1)
+    monkeypatch.setattr(scheduler_engine, 'datetime', clock)
+    picked, = restarted._find_due_jobs(clock.now())
+    restarted._process_due_job(picked, clock.now())
+
+    def launch(snapshot, execution, start_lock):
+        assert snapshot.start_time == moved.start_time and snapshot.parameters == {'cycles': 2}
+        assert execution.execution_id == original['execution_id']
+        restarted._running = False
+
+    launch_job = Mock(side_effect=launch)
+    monkeypatch.setattr(restarted, '_execute_job', launch_job)
+    restarted._job_worker_loop()
+    launch_job.assert_called_once()
+
+
+def test_runner_switch_during_venus_start_keeps_picked_settings(schedule_edit_engine, monkeypatch):
+    engine, schedule = schedule_edit_engine
+    storage = engine.db_manager.sqlite_db
+    engine._process_due_job(schedule, datetime.now())
+    monkeypatch.setattr(engine, '_simulation_block_reason', lambda _: None)
+    original = engine.run_log_monitor.prepare
+    monkeypatch.setattr(engine.run_log_monitor.reader, 'boundary', lambda _: ('', ''))
+    monkeypatch.setattr(engine.run_log_monitor, 'check', lambda _: SimpleNamespace(run_state='Complete'))
+    popen = Mock(return_value=Mock(pid=42, returncode=0, communicate=lambda: ('', '')))
+    monkeypatch.setattr(executor_module.subprocess, 'Popen', popen)
+    following = schedule.start_time + timedelta(days=2)
+
+    def edit_during_start(snapshot, execution, path, terminate_schedule):
+        with pytest.raises(scheduler_engine.SafetyConflict, match='already started'):
+            engine.cancel_run('wash', schedule.start_time, 'operator')
+        edited = storage.get_schedule_by_id('wash')
+        edited.experiment_name = 'New protocol'
+        edited.runner = 'pyhsl'
+        edited.protocol_id = 'wash'
+        edited.experiment_path = 'pyhsl:wash'
+        edited.parameters = {'cycles': 3}
+        edited.start_time = following
+        assert engine.update_schedule(edited)
+        try:
+            return original(snapshot, execution, path, terminate_schedule)
+        finally:
+            engine._job_queue.put(None)
+
+    monkeypatch.setattr(engine.run_log_monitor, 'prepare', edit_during_start)
+    launch = engine._execute_job
+
+    def stop_after_launch(*args):
+        launch(*args)
+        engine._running = False
+
+    monkeypatch.setattr(engine, '_execute_job', stop_after_launch)
+    engine._job_worker_loop()
+    popen.assert_called_once()
+    assert popen.call_args.args[0][1] == schedule.experiment_path
+    result, = storage.get_execution_history('wash')
+    assert (result['status'], result['runner'], result['experiment_name'], result['experiment_path']) == (
+        'completed', 'venus', schedule.experiment_name, schedule.experiment_path)
+    assert result['due_time'] == schedule.start_time.isoformat()
+    edited = storage.get_schedule_by_id('wash')
+    assert edited.runner == 'pyhsl' and edited.parameters == {'cycles': 3} and edited.start_time == following
+
+
+# A later queued time must not block other due work. A one-off edit during start
+# must remain available as a later run, and the reverse runner switch must use
+# the original parameters even through restart recovery.
+def test_future_queue_yields_to_other_due_work(schedule_edit_engine, monkeypatch):
+    engine, schedule = schedule_edit_engine
+    engine._process_due_job(schedule, datetime.now())
+    moved = engine.db_manager.get_schedule_by_id('wash')
+    moved.start_time = datetime.now() + timedelta(hours=1)
+    assert engine.update_schedule(moved)
+    other = ScheduledExperiment('feed', 'Feeding', schedule.experiment_path, 'once', start_time=schedule.start_time)
+    assert engine.add_schedule(other)
+    engine._process_due_job(other, datetime.now())
+    monkeypatch.setattr(engine, '_resolve_dispatch_block_reason', lambda _: None)
+
+    def launched(snapshot, execution, start_lock):
+        assert snapshot.schedule_id == 'feed'
+        engine._running = False
+
+    launch = Mock(side_effect=launched)
+    monkeypatch.setattr(engine, '_execute_job', launch)
+    engine._job_worker_loop()
+    launch.assert_called_once()
+    pending = engine.db_manager.sqlite_db.get_execution_history('wash')
+    assert len(pending) == 1 and pending[0]['status'] == 'pending'
+
+
+def test_pyhsl_switch_during_start_keeps_snapshot(schedule_edit_engine, monkeypatch):
+    from backend.services.scheduling import pyhsl_runner
+    engine, schedule = schedule_edit_engine
+    schedule.runner = 'pyhsl'
+    schedule.protocol_id = 'wash'
+    schedule.protocol_revision = 'revision-1'
+    schedule.parameters = {'cycles': 2}
+    schedule.experiment_path = 'pyhsl:wash'
+    schedule.schedule_type = 'once'
+    assert engine.update_schedule(schedule)
+    engine._process_due_job(schedule, datetime.now())
+    monkeypatch.setattr(engine, '_resolve_dispatch_block_reason', lambda _: None)
+    later = schedule.start_time + timedelta(days=1)
+
+    def edit(*args):
+        edited = engine.db_manager.get_schedule_by_id('wash')
+        edited.runner = 'venus'
+        edited.experiment_path = 'later.med'
+        edited.parameters = {}
+        edited.start_time = later
+        assert engine.update_schedule(edited)
+
+    monkeypatch.setattr(pyhsl_runner, 'PreExecutionPipeline', Mock(return_value=Mock(prepare=edit)))
+    client = Mock()
+    client.post.side_effect = [{'protocol': {'revision': 'revision-1'}}, {'run_id': 'run-1'}]
+    monkeypatch.setattr(engine.pyhsl_runner, 'client', client)
+
+    def follow(snapshot, execution):
+        assert snapshot.parameters == {'cycles': 2} and snapshot.runner == 'pyhsl'
+        restored = SchedulerEngine(engine.config)
+        resumed, = restored.pyhsl_runner.unfinished()
+        assert resumed.schedule_snapshot['parameters'] == {'cycles': 2}
+        assert resumed.schedule_snapshot['runner'] == 'pyhsl'
+        execution.status = 'completed'
+        execution.end_time = datetime.now()
+        engine._finalize_execution(snapshot, execution)
+        engine._running = False
+
+    monkeypatch.setattr(engine.pyhsl_runner, '_follow', follow)
+    engine._job_worker_loop()
+    assert [call.args[0] for call in client.post.call_args_list] == ['/validate', '/runs']
+    assert client.post.call_args_list[-1].args[1]['parameters'] == {'cycles': 2}
+    row, = engine.db_manager.sqlite_db.get_execution_history('wash')
+    assert row['runner'] == 'pyhsl' and row['status'] == 'completed'
+    saved = engine.db_manager.get_schedule_by_id('wash')
+    assert saved.runner == 'venus' and saved.start_time == later and saved.is_active
+
+
+def test_venus_restart_completion_preserves_later_once_edit(schedule_edit_engine, monkeypatch, tmp_path):
+    engine, schedule = schedule_edit_engine
+    monkeypatch.setattr(engine, '_simulation_block_reason', lambda _: None)
+    schedule.schedule_type = 'once'
+    assert engine.update_schedule(schedule)
+    execution = JobExecution('', 'wash', 'pending')
+    with engine.launch_guard(schedule, execution):
+        pass
+    engine.run_log_monitor.prepare(schedule, execution, schedule.experiment_path)
+    engine.run_log_monitor.launched(execution.execution_id, 123)
+    later = schedule.start_time + timedelta(days=1)
+    edited = engine.db_manager.get_schedule_by_id('wash')
+    edited.start_time = later
+    assert engine.update_schedule(edited)
+    reader = Mock()
+    reader.find.return_value = {'guid': 'fixture', 'state': 'Complete', 'end_time': datetime.now().isoformat()}
+    engine.run_log_monitor = RunLogMonitor(engine.db_manager, reader=reader, directory=tmp_path)
+    engine.run_log_monitor.restore()
+    engine._evaluate_active_executions(datetime.now())
+    saved = engine.db_manager.get_schedule_by_id('wash')
+    assert saved.is_active and saved.start_time == later
+    assert engine.run_log_monitor.store.execution(execution.execution_id).status == 'completed'

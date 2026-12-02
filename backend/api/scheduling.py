@@ -1039,6 +1039,25 @@ def update_schedule(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
+class CancelRunRequest(BaseModel):
+    due_time: datetime
+
+
+@router.post("/{schedule_id}/cancel-run")
+def cancel_schedule_run(schedule_id: str, payload: CancelRunRequest,
+                        current_user: dict = Depends(get_current_user),
+                        connection: ConnectionContext = Depends(require_local_access)):
+    if current_user.get('role') not in ('admin', 'user'):
+        raise HTTPException(status_code=403, detail='Insufficient permissions')
+    scheduler, _, _ = get_services()
+    actor = current_user.get('username') or current_user.get('user_id', 'system')
+    execution = scheduler.cancel_run(schedule_id, payload.due_time, actor)
+    log_action(actor=actor, action='cancel_schedule_run', scope='scheduling',
+               client_ip=connection.client_ip, success=True,
+               details={'schedule_id': schedule_id, 'execution_id': execution.execution_id})
+    return ApiResponse(success=True, message='Run cancelled', data=execution.to_dict())
+
+
 @router.post("/{schedule_id}/recovery/require")
 def require_schedule_recovery(
     schedule_id: str,

@@ -13,7 +13,8 @@ Failure cases:
 8. Restart reconciliation consumes a saved observed failure and persists schedule state.
 9. Duplicate finalization returns False and changes nothing; a real SQLite write
    failure retains the observation and storage safety hold.
-10. Edit schedule can reactivate a consumed once occurrence; in-flight edits survive.
+10. Edit schedule can reactivate a consumed once occurrence; an in-flight edit
+    scheduling a later occurrence stays active and its failure email names that run.
 11. An interval without interval_hours is listed for review, never runs or advances, and an edit repairs it.
     Contract changed by the owner on 11 Nov: invalid stored schedules become review records.
 12. Ended occurrences reject stale edits; fresh/list tokens and in-flight edits work.
@@ -211,7 +212,7 @@ class Fixture:
             self.now += timedelta(seconds=30)
 
     def assert_consumed(self, schedule, *, status='failed', trigger='execution_failed', preparations=1,
-                        launches=1, executions=1, emails=1):
+                        launches=1, executions=1, emails=1, retained_run=False, checked_emails=0):
         stored = SQLiteSchedulingDatabase(str(self.storage.db_path)).get_schedule_by_id(schedule.schedule_id)
         history = self.storage.get_execution_history(schedule.schedule_id)
         assert len(history) == executions, f'executions={len(history)}, emails={len(self.sent)}, database_steps={len(self.prepared)}, active={stored.is_active}'
@@ -224,12 +225,12 @@ class Fixture:
         assert len(self.sent) == emails
         assert all(item[0] == trigger for item in self.sent)
         interval = self.engine._resolve_interval_hours(stored)
-        assert stored.is_active == bool(interval) and not stored.recovery_required
-        if interval:
+        assert stored.is_active == bool(interval or retained_run) and not stored.recovery_required
+        if interval or retained_run:
             assert stored.start_time > self.now
         if trigger in ('execution_failed', 'aborted'):
-            for _, context, alert in self.sent:
-                if interval:
+            for _, context, alert in self.sent[checked_emails:]:
+                if interval or retained_run:
                     assert context['next_run_time'] == stored.start_time.isoformat()
                     assert ('Next run', moment(stored.start_time, self.now, ago=False)) in alert.rows
                     assert moment(stored.start_time, self.now, ago=False) in alert.html()
@@ -529,14 +530,16 @@ def run():
             assert f.engine.update_schedule(current, expected_updated_at=current.updated_at)
         f.during_run = edit
         f.loops()
-        stored = f.assert_consumed(value)
+        stored = f.assert_consumed(value, retained_run=True)
         assert stored.experiment_name == 'Edited during run' and stored.estimated_duration == 42
         assert stored.start_time == future
         f.during_run = lambda: None
         stored.is_active, stored.start_time = True, f.now - timedelta(minutes=1)
         assert f.engine.update_schedule(stored, expected_updated_at=stored.updated_at)
         f.loops()
-        f.assert_consumed(value, preparations=2, launches=2, executions=2, emails=2)
+        # The first alert already checked the retained next run; the retry's alert
+        # must describe the now-consumed schedule, without rewriting that old mail.
+        f.assert_consumed(value, preparations=2, launches=2, executions=2, emails=2, checked_emails=1)
 
     @case('11 missing interval')
     def missing(f):
