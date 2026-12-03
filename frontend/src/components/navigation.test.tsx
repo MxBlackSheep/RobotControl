@@ -14,7 +14,7 @@ function RouteState({user = admin}: {user?: typeof admin}) {
 }
 beforeEach(() => { localStorage.clear(); vi.mocked(useMediaQuery).mockReturnValue(false); });
 it('shares permission filtering for desktop, mobile and direct section links', () => {
-  expect(allowedSchedulingSections({role: 'user', session_is_local: false}).map(section => section.id)).toEqual(['schedules','calendar','history','archived','recovery']);
+  expect(allowedSchedulingSections({role: 'user', session_is_local: false}).map(section => section.id)).toEqual(['schedules','runs','recovery']);
   expect(visibleNavigation({role: 'user'}).some(item => item.path === '/admin')).toBe(false);
   expect(allowedSchedulingSections({role: 'viewer', session_is_local: true})).toEqual([]);
 });

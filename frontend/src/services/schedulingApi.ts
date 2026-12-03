@@ -213,6 +213,10 @@ export const schedulingAPI = {
   archiveSchedule: (scheduleId: string, archived: boolean, expectedUpdatedAt?: string) =>
     api.post<ScheduleResponse>(`/api/scheduling/${scheduleId}/archive`, { archived, expected_updated_at: expectedUpdatedAt }),
 
+  /** Drops the run due at `dueTime` if it has not started; the schedule stays on. */
+  cancelRun: (scheduleId: string, dueTime: string) =>
+    api.post<ScheduleResponse>(`/api/scheduling/${scheduleId}/cancel-run`, { due_time: dueTime }),
+
   getQueueStatus: () => coalesceRead(`queue:${currentSignIn()}`, () => api.get<QueueStatusResponse>('/api/scheduling/status/queue')),
 
   getAvailableExperiments: () =>
@@ -315,6 +319,10 @@ export const schedulingService = {
 
   async archiveSchedule(scheduleId: string, archived: boolean, expectedUpdatedAt?: string): Promise<{ error?: string }> {
     return call(schedulingAPI.archiveSchedule(scheduleId, archived, expectedUpdatedAt), 'Failed to update archive state');
+  },
+
+  async cancelRun(scheduleId: string, dueTime: string): Promise<{ error?: string }> {
+    return call(schedulingAPI.cancelRun(scheduleId, dueTime), 'Failed to cancel the run');
   },
 
   async getNotificationSettings(): Promise<{ settings?: NotificationSettings; error?: string }> {

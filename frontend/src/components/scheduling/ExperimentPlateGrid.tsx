@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Box, ButtonBase, Typography } from '@mui/material';
 
 import WellPaintGrid from '../labware/WellPaintGrid';
+import { wideWorkspace } from '../PageLayout';
 
 export type PlateAssignment = {value:string; label:string; symbol:string};
 export type PlateLayout = Record<string, string>;
@@ -22,9 +23,9 @@ export default function ExperimentPlateGrid({assignments, value, onChange, disab
       onChange(next);
     }}>
     {({control, viewport, grid, handlers, preview, activate, keyMove}) => <Box sx={{display:'flex', flexDirection:'column', flex:1}}>
-    <Box sx={{mb:1.5, '@media (min-width:1280px)':{mb:4}}}>{control}</Box>
+    <Box sx={{mb:1.5, [wideWorkspace]:{mb:4}}}>{control}</Box>
     <Box ref={viewport} sx={{overflowX:'auto', display:'flex', flex:1}}>
-      <Box ref={grid} aria-label="Plate layout" {...handlers} sx={{display:'grid', gridTemplateColumns:'20px repeat(12, minmax(0, 1fr))', gap:0.5, width:'100%', maxWidth:644, mx:'auto', '@media (min-width:1280px)':{maxWidth:'none', gridTemplateRows:'40px repeat(8, 1fr)', justifyItems:'center', alignItems:'center'}, touchAction:'manipulation'}}>
+      <Box ref={grid} aria-label="Plate layout" {...handlers} sx={{display:'grid', gridTemplateColumns:'20px repeat(12, minmax(0, 1fr))', gap:0.5, width:'100%', maxWidth:644, mx:'auto', [wideWorkspace]:{maxWidth:'none', gridTemplateRows:'40px repeat(8, 1fr)', justifyItems:'center', alignItems:'center'}, touchAction:'manipulation'}}>
         <span />{Array.from({length:12}, (_,i) => <Typography key={i} align="center">{i+1}</Typography>)}
         {Array.from(rows).map(row => <Box key={row} sx={{display:'contents'}}>
           <Typography sx={{alignSelf:'center'}}>{row}</Typography>

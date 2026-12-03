@@ -99,7 +99,7 @@ export default function HeldRunPage() {
   } else if (!attention) {
     body = <Panel title="Nothing is held" bodySx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
       <Typography variant="body2">No run is waiting for recovery.</Typography>
-      <Button variant="outlined" component={Link} to="/" sx={{ alignSelf: 'flex-start' }}>Back to Now</Button>
+      <Button variant="outlined" component={Link} to="/" sx={{ alignSelf: 'flex-start' }}>Back to now</Button>
     </Panel>;
   } else {
     const remoteNote = attention.kind === 'recovery' ? 'Acknowledge and resume on the workstation, after checking the deck.'
@@ -124,7 +124,7 @@ export default function HeldRunPage() {
     </>;
   }
 
-  return <PageContent reading>
+  return <PageContent variant="task">
     <PageHeader title="What happened" />
     <Stack gap={`${layout.gutter}px`} sx={{ minWidth: 0 }}>{body}</Stack>
   </PageContent>;
