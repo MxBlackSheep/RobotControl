@@ -1,6 +1,9 @@
 """Rolling clips stored as H.264: the real ffmpeg, CameraService, archive, cleanup and download.
 
 Run: uv run --locked python backend/e2e/clip_transcode_check.py [--clips <folder of real clip_*.avi>]
+By default every case runs. To skip when video-related files are unchanged, pass
+--skip-unchanged-from <verified base commit> or set RC_CLIP_CHECK_BASE for a gate run.
+--full overrides the gate setting, and --clips always runs the full check.
 Needs the bundled ffmpeg (uv run --locked python build_scripts/fetch_ffmpeg.py); no camera, SQL
 Server or robot. Clips are disposable MJPEG AVIs written like camera_worker.py writes them (noise,
 moving plate, text) in a temporary folder; --clips also copies up to three real clips there and
@@ -48,6 +51,35 @@ import psutil
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 EVIDENCE = ROOT / "test-output/clip-transcode-verification"
+
+# Watch shared backend code as well as the video code so changes to its dependencies run the check.
+WATCHED_PATHS = (
+    "backend/api",
+    "backend/scripts",
+    "backend/services",
+    "backend/utils",
+    ":(glob)backend/*.py",
+    "backend/e2e/clip_transcode_check.py",
+    "build_scripts",
+    ".python-version",
+    "pyproject.toml",
+    "uv.lock",
+    "frontend/package.json",
+    "frontend/package-lock.json",
+    "frontend/src/hooks/useMonitoring.ts",
+    "frontend/src/pages/HeldRunPage.tsx",
+    "frontend/src/services/api.ts",
+    ":(icase)frontend/src/*camera*",
+    ":(icase)frontend/src/*clip*",
+    ":(icase)frontend/src/*ffmpeg*",
+    ":(icase)frontend/src/*frame*",
+    ":(icase)frontend/src/*h264*",
+    ":(icase)frontend/src/*liveview*",
+    ":(icase)frontend/src/*record*",
+    ":(icase)frontend/src/*render*",
+    ":(icase)frontend/src/*stream*",
+    ":(icase)frontend/src/*video*",
+)
 
 from backend.config import CAMERA_CONFIG  # noqa: E402
 from backend.services.h264_encoder import EncoderUnavailable, find_ffmpeg  # noqa: E402
@@ -132,6 +164,27 @@ transcoder = ClipTranscoder(Path(sys.argv[1]), threading.Lock(), 1000)
 transcoder.wake()
 time.sleep(600)
 """
+
+
+def watched_paths_unchanged(base: str) -> bool:
+    git_options = dict(cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
+    try:
+        commit = subprocess.run(
+            ["git", "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}"],
+            check=True, **git_options,
+        ).stdout.strip()
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=all", "--no-renames", "--", *WATCHED_PATHS],
+            check=True, **git_options,
+        )
+        if status.stdout:
+            return False
+        return subprocess.run(
+            ["git", "diff", "--quiet", "--no-ext-diff", "--no-renames", commit, "HEAD", "--", *WATCHED_PATHS],
+            **git_options,
+        ).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False  # Run the check if Git cannot establish that the watched paths are unchanged.
 
 
 def run(real_clips: Path = None):
@@ -267,6 +320,7 @@ def run(real_clips: Path = None):
         crash.with_suffix(".json").unlink()
 
         # A clip rotated out while its verified MP4 waits for the clip lock.
+        done = status["transcoded"] + status["failed"]
         rotated = write_clip(rolling, now + timedelta(seconds=60), 30)
         with service.clips_lock:
             accept_thread = threading.Thread(target=transcoder.wake)
@@ -274,16 +328,18 @@ def run(real_clips: Path = None):
             waiting = wait_for(lambda: list(rolling.glob(f"*{TEMPORARY_SUFFIX}")) and not ffmpeg_children(), 60)
             rotated.unlink()
             rotated.with_suffix(".json").unlink()
-        settled(transcoder, 8)
-        check("rotated-out clip leaves no MP4 or temporary file", bool(waiting) and not rotated.with_suffix(".mp4").exists()
+        # Discarding a rotated clip does not increment either counter.
+        rotation_settled = settled(transcoder, done)
+        check("rotated-out clip leaves no MP4 or temporary file", bool(waiting) and rotation_settled
+              and not rotated.with_suffix(".mp4").exists()
               and not list(rolling.glob(f"*{TEMPORARY_SUFFIX}")))
 
         # AVI held open (a download) when the MP4 is published: both kept, one listed; removed later.
         held = write_clip(rolling, now + timedelta(seconds=70), 30)
         handle = open(held, "rb")
         accept(service, held)
-        settled(transcoder, 9)
-        both = held.exists() and held.with_suffix(".mp4").exists()
+        held_settled = settled(transcoder, done + 1)
+        both = held_settled and held.exists() and held.with_suffix(".mp4").exists()
         names = [Path(clip["path"]).name for clip in service._storage_manager._read_finalized_clips()]
         names_after_sync = [Path(clip["path"]).name for clip in service._storage_manager._read_finalized_clips()]
         check("held AVI: both files kept, the clip listed once as MP4", both and held.name not in names
@@ -417,4 +473,13 @@ def run(real_clips: Path = None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--clips", type=Path, help="folder of real clip_*.avi files to copy and measure")
-    sys.exit(0 if run(parser.parse_args().clips) else 1)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--skip-unchanged-from", default=os.environ.get("RC_CLIP_CHECK_BASE"), metavar="BASE",
+                      help="skip if video-related paths are unchanged from a verified base commit")
+    mode.add_argument("--full", action="store_true", help="run all cases even if RC_CLIP_CHECK_BASE is set")
+    args = parser.parse_args()
+    base = args.skip_unchanged_from
+    if base and not args.full and args.clips is None and watched_paths_unchanged(base):
+        print(f"SKIP clip transcode check: watched paths unchanged from {base}")
+        sys.exit(0)
+    sys.exit(0 if run(args.clips) else 1)

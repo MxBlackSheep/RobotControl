@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr, Field
 from typing import Optional, Dict, Any
 import logging
+import asyncio
 import time
 from datetime import datetime
 
@@ -137,6 +138,10 @@ async def login(
     """
     throttled = not connection.is_local
 
+    if http_request.scope.get('state', {}).get('access_user'):
+        return ResponseFormatter.success(data={'user': http_request.scope['state']['access_user'],
+                                              'session': {'is_local': False, 'ip_classification': 'remote'}})
+
     if throttled:
         wait = login_throttle.retry_after(request.username, connection.client_ip)
         if wait:
@@ -192,6 +197,11 @@ async def login(
     )
     return signed_in_reply(result, http_request)
 
+@router.get("/sign-up")
+async def sign_up_availability(connection: ConnectionContext = Depends(get_connection_context)):
+    return ResponseFormatter.success(data={"allowed": connection.is_local})
+
+
 @router.post("/register")
 async def register(
     request: RegisterRequest,
@@ -202,8 +212,17 @@ async def register(
     """
     Register a new user account and issue tokens.
     """
+    if not connection.is_local:
+        logger.warning("Refused remote registration from %s", connection.client_ip)
+        return ResponseFormatter.error(
+            message="Accounts are created at the lab PC.",
+            error_code="REGISTRATION_REMOTE",
+            status_code=403,
+        )
     try:
-        auth_service.register_user(request.username.strip(), request.email.lower(), request.password)
+        user = auth_service.register_user(request.username.strip(), request.email.lower(), request.password)
+        from backend.services.access_accounts import get_access_accounts
+        await asyncio.to_thread(get_access_accounts().request_access, user.id)
         client_info = {
             "ip": connection.client_ip,
             "ip_classification": connection.ip_classification,
@@ -344,7 +363,11 @@ async def logout(http_request: Request, auth_service: AuthService = Depends(get_
             auth_service.revoke_refresh_token(refresh)
         except AUTH_STORAGE_ERRORS as exc:
             logger.error("Sign-in storage unavailable during sign out; refresh token not revoked: %s", exc)
-    response = ResponseFormatter.success(data={})
+    data = {}
+    if http_request.scope.get('state', {}).get('access_user'):
+        from backend.services.access_accounts import get_access_accounts
+        data['logout_url'] = 'https://' + get_access_accounts().settings.read()['team_domain'] + '/cdn-cgi/access/logout'
+    response = ResponseFormatter.success(data=data)
     clear_sign_in_cookies(response, http_request)
     return response
 
@@ -355,7 +378,7 @@ async def get_current_user_info(
     connection: ConnectionContext = Depends(get_connection_context),
 ):
     return ResponseFormatter.success(data={
-        **{key: current_user[key] for key in ("user_id", "username", "role", "is_active", "must_reset")},
+        **{key: current_user[key] for key in ("user_id", "username", "email", "role", "is_active", "must_reset", "access_from_home", "has_lab_password")},
         "session": {"is_local": connection.is_local, "ip_classification": connection.ip_classification,
                     "client_ip": connection.client_ip},
     })

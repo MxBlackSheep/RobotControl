@@ -1,5 +1,4 @@
 import axios from 'axios';
-import { getApiBase } from '@/utils/apiBase';
 import { isMaintenanceActive } from '@/utils/MaintenanceManager';
 import { isAppResponse, isSignInRejected, recordRequestFailure, recordRequestSuccess } from './requestError';
 
@@ -16,8 +15,6 @@ declare module 'axios' {
 // The sign-in travels in HttpOnly cookies the page cannot read. The header marks requests as
 // the page's own: the server refuses a cookie-signed change without it (another site cannot send it).
 const clientOptions = {
-  // Derive API base dynamically so phone/tablet clients proxy to the correct backend
-  baseURL: getApiBase() || undefined,
   headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'RobotControl' },
   timeout: 10000, // 10 second timeout for API calls
 };
@@ -113,6 +110,9 @@ export const authAPI = {
   register: (username: string, email: string, password: string) =>
     api.post('/api/auth/register', { username, email, password }),
 
+  // Asked once when the sign-in page opens, which can be during the restore pause (after Sign out).
+  signUp: () => api.get('/api/auth/sign-up', { headers: { 'X-Allow-Maintenance': 'true' } }),
+
   requestPasswordReset: (payload: { username?: string; email?: string; note?: string }) =>
     api.post('/api/auth/password-reset/request', payload),
 
@@ -126,6 +126,11 @@ export const authAPI = {
       current_password: currentPassword,
       new_password: newPassword,
     }),
+
+  requestAccess: () => api.post('/api/auth/access-request'),
+
+  // Only for an account made from home that has no lab PC password yet; the server answers 409 otherwise.
+  setLabPassword: (newPassword: string) => api.post('/api/auth/lab-password', { new_password: newPassword }),
 };
 
 export const databaseAPI = {
@@ -142,8 +147,22 @@ export const databaseAPI = {
     api.get('/api/database/stored-procedures', { params: { source_id: sourceId } }),
 };
 
+/** `data_folder` is present only for an administrator. */
+export type AboutInfo = {
+  robotcontrol_version: string;
+  robotcontrol_build: 'packaged' | 'development';
+  pyhsl_release: string;
+  packages: { id: string; name: string; version: string }[];
+  data_folder?: string;
+};
+
+export const systemAPI = {
+  getAbout: (signal?: AbortSignal) => api.get<AboutInfo>('/api/system/about', { signal }),
+};
+
 export const experimentsAPI = {
-  getLatest: () => api.get('/api/experiments/latest'),
+  /** The newest runs on the robot; the server caps `limit` at 50. */
+  getRecent: (limit: number, signal?: AbortSignal) => api.get('/api/experiments/recent', { params: { limit }, signal }),
 };
 
 export const adminAPI = {
@@ -163,4 +182,21 @@ export const adminAPI = {
   setUserRole: (username: string, role: 'user' | 'admin') =>
     api.put(`/api/admin/users/${username}/role`, { role }),
   deleteUser: (username: string) => api.delete(`/api/admin/users/${username}`),
+  getAccessSettings: () => api.get('/api/admin/access-settings'),
+  // A field left out keeps its saved value; an empty worker_key removes the saved key.
+  saveAccessSettings: (changes: Partial<Record<'team_domain' | 'application_audience' | 'worker_address' | 'worker_key', string>>) =>
+    api.put('/api/admin/access-settings', changes),
+};
+
+/** Where RobotControl finds PyHSL: the install folder an admin sets and the data folder PyHSL's current file names. */
+export interface PyHslLocation { install_folder: string; current_file: string; data_folder: string | null; error: string | null }
+/** A lab setting kept in RobotControl's config; `default` is what a fresh install uses. */
+export interface LabSetting { key: string; label: string; value: string; default: string }
+
+// These replies are plain objects, without the success envelope.
+export const settingsAPI = {
+  getPyHsl: (signal?: AbortSignal) => api.get<PyHslLocation>('/api/settings/pyhsl', { signal }),
+  savePyHsl: (installFolder: string) => api.put<PyHslLocation>('/api/settings/pyhsl', { install_folder: installFolder }),
+  getLab: (signal?: AbortSignal) => api.get<LabSetting[]>('/api/settings/lab', { signal }),
+  saveLab: (key: string, value: string) => api.put<LabSetting[]>(`/api/settings/lab/${encodeURIComponent(key)}`, { value }),
 };

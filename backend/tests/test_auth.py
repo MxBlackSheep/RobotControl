@@ -16,10 +16,8 @@ client = TestClient(app, client=("127.0.0.1", 50000), headers={"X-Requested-With
 
 @pytest.fixture(autouse=True)
 def reset_auth_service(tmp_path, monkeypatch):
-    monkeypatch.setenv("ROBOTCONTROL_AUTH_DB_FILENAME", str(tmp_path / "auth.db"))
-    # Keys from the environment, so no key file is written to the real data folder.
-    monkeypatch.setenv("ROBOTCONTROL_ACCESS_TOKEN_SECRET", "test-access-key-" + "a" * 48)
-    monkeypatch.setenv("ROBOTCONTROL_REFRESH_TOKEN_SECRET", "test-refresh-key-" + "b" * 48)
+    monkeypatch.setattr(auth_database, "get_data_path", lambda: tmp_path)
+    monkeypatch.setattr(auth_module.get_path_manager(), "config_path", tmp_path / "config")
     monkeypatch.setattr(auth_module, "_token_secrets", None)
     client.cookies.clear()
     monkeypatch.setattr(auth_module, "_auth_service", None)
@@ -107,6 +105,34 @@ def test_api_registration_and_login():
     # The tokens travel only in HttpOnly cookies, never in the body page scripts read.
     assert "access_token" not in login_data["data"] and "refresh_token" not in login_data["data"]
     assert login_response.cookies.get("rc_access") and login_response.cookies.get("rc_refresh")
+
+
+@pytest.mark.parametrize(("peer", "headers"), [
+    ("192.168.1.50", {}),
+    ("127.0.0.1", {"cf-connecting-ip": "203.0.113.5"}),
+], ids=["lan", "tunnel"])
+def test_remote_registration_refused(peer, headers):
+    remote = TestClient(app, client=(peer, 50000), headers={"X-Requested-With": "RobotControl", **headers})
+    payload = {"username": "visitor", "email": "visitor@example.com", "password": "SecurePass!1"}
+    response = remote.post("/api/auth/register", json=payload)
+    assert response.status_code == 403
+    assert response.json()['error_code'] == 'CLOUDFLARE_ENTRANCE_REQUIRED'
+    assert get_service().db.get_user_by_username("visitor") is None
+
+
+@pytest.mark.parametrize(("peer", "headers", "allowed"), [
+    ("127.0.0.1", {}, True),
+    ("192.168.1.50", {}, False),
+    ("127.0.0.1", {"cf-connecting-ip": "203.0.113.5"}, False),
+], ids=["local", "lan", "tunnel"])
+def test_public_sign_up_availability(peer, headers, allowed):
+    visitor = TestClient(app, client=(peer, 50000), headers=headers)
+    response = visitor.get("/api/auth/sign-up")
+    assert response.status_code == (200 if allowed else 403)
+    if allowed:
+        assert response.json() == {"success": True, "message": "Success", "data": {"allowed": allowed}}
+    else:
+        assert response.json()['error_code'] == 'CLOUDFLARE_ENTRANCE_REQUIRED'
 
 
 def test_api_change_password_and_refresh():

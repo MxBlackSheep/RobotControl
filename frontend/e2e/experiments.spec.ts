@@ -253,12 +253,12 @@ test('registration and reuse open only a prepared schedule draft; setup refusals
     if (reused) await expect(page.getByText(/Existing note retained/)).toBeVisible();
     for (const detail of ['Select EvoYeast experiment is not installed', 'Assign Select EvoYeast experiment read and operation connections to the Experiments database in Database settings.']) {
       await page.route(`${endpoint}/123/schedule-draft?*`,r => r.fulfill({status:409,json:{detail}}));
-      await page.getByRole('button',{name:'Open Scheduling',exact:true}).click();
+      await page.getByRole('button',{name:'Open scheduling',exact:true}).click();
       await expect(page.getByText(`Scheduling setup needed: ${detail}`,{exact:true})).toBeVisible();
       await expect(page.getByRole('dialog',{name:'Create schedule',exact:true})).toHaveCount(0);
     }
     await page.route(`${endpoint}/123/schedule-draft?*`,r => r.fulfill({json:preparation}));
-    await page.getByRole('button',{name:'Open Scheduling',exact:true}).click();
+    await page.getByRole('button',{name:'Open scheduling',exact:true}).click();
     const dialog = page.getByRole('dialog',{name:'Create schedule',exact:true});
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole('button',{name:'Choose method',exact:true})).toBeEnabled();

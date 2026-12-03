@@ -156,9 +156,8 @@ class ReportAuthoring:
             service.sources.snapshot(draft.package_id, aliases, mappings)
             if set(mappings) != set(aliases):
                 raise PackageError('Map exactly the declared source aliases.', 400)
-            operation_source = draft.operation_source
+            operation_source = draft.operation_source or service.sources.state['operation_bindings'].get(draft.package_id)
             if any(t.kind == 'operation' for t in manifest.tools):
-                operation_source = operation_source or service.sources.state['operation_bindings'].get(draft.package_id)
                 service.sources.get(operation_source, 'operation')
             # Save connection assignments first under both locks; restore on failure.
             # The package index remains the single activation point. No reader can
@@ -167,9 +166,7 @@ class ReportAuthoring:
             old_sources = copy.deepcopy(service.sources.state)
             self.begin_activation(draft.package_id, content)
             try:
-                service.sources.bind(draft.package_id, aliases, mappings)
-                if operation_source:
-                    service.sources.bind_operation(draft.package_id, operation_source)
+                service.sources.bind(draft.package_id, aliases, mappings, operation_source=operation_source)
                 result = service.catalogue.install(content, expected_current=payload.expected_current, actor=owner,
                     note=note,
                     draft=dict(id=key, revision=payload.revision))

@@ -41,7 +41,7 @@ test('a More entry opens its section, titled with the name that was tapped', asy
   const more = page.getByRole('list', { name: 'More pages' });
   await expect(more.getByRole('link')).toHaveText(['Tip racks', 'Cytomat', 'Run logs', 'Database tables', 'Reports', 'System status', 'Account']);
   await more.getByRole('link', { name: 'Reports' }).click();
-  await expect(page).toHaveURL(/\/database\?section=retrieval$/);
+  await expect(page).toHaveURL(/\/database\?section=tools$/);
   await expect(page.locator('main h1')).toHaveText('Reports');
   // No section menu: other database sections are workstation work.
   await expect(page.locator('main h1').getByRole('button')).toHaveCount(0);

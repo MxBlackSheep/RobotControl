@@ -15,6 +15,11 @@ class SchedulerSafetyStore:
             raise StorageUnavailable("Scheduler safety state is missing; review SQLite storage health")
         return row
 
+    def _storage_healthy(self, conn):
+        return (not getattr(self, '_integrity_error', None)
+                and conn.execute('PRAGMA foreign_key_check').fetchone() is None
+                and conn.execute("SELECT 1 FROM JobExecutionsArchive WHERE status IN ('pending', 'queued', 'running')").fetchone() is None)
+
     def _safety_event(self, conn, action, actor, note=None):
         conn.execute("UPDATE SchedulerState SET safety_revision = safety_revision + 1 WHERE id = 1")
         state = dict(self._safety_row(conn))
@@ -56,10 +61,8 @@ class SchedulerSafetyStore:
                 pending.insert(0, dict(schedule_id=origin, experiment_name=row['recovery_experiment_name'], note=row['recovery_note'],
                                        triggered_at=row['recovery_triggered_at'], triggered_by=row['recovery_triggered_by'],
                                        schedule_missing=not exists, archived=False))
-            broken_links = conn.execute("PRAGMA foreign_key_check").fetchone() is not None
-            archived_unfinished = conn.execute("SELECT 1 FROM JobExecutionsArchive WHERE status IN ('pending', 'queued', 'running')").fetchone() is not None
             structural_error = getattr(self, '_integrity_error', None)
-            healthy = not broken_links and not structural_error and not archived_unfinished
+            healthy = self._storage_healthy(conn)
             result = ManualRecoveryState(
                 active=bool(pending), note=row['recovery_note'], schedule_id=origin, experiment_name=row['recovery_experiment_name'],
                 triggered_by=row['recovery_triggered_by'], triggered_at=self._parse_timestamp(row['recovery_triggered_at']),

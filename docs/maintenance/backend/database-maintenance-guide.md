@@ -50,7 +50,7 @@ versions, ShouLab-RC-Packages tool details and authoring steps are owned by
 
 ## Backup and restore
 
-`LOCAL_BACKUP_PATH` resolves to `BACKUP_DIR` (default `data/backups`, relative to the application folder).
+The Backup folder setting defaults to `data/backups` under the application folder. It is read at startup.
 SQL Server writes the `.bak` directly to that path, so the SQL Server service account needs
 write access there and RobotControl needs read and delete access. Both must see the folder
 under the same path. The unused `SQL_BACKUP_PATH` setting has been removed; old values in
@@ -143,6 +143,39 @@ separate connection instead.
 - Manual setup: download the SQL, replace `<REPLACE_WITH_STRONG_PASSWORD>`, run it as a SQL
   administrator, then use **Use existing account**. Do not also run **Create account** for the
   same login.
+
+## Diagnosing and managing saved readers
+
+The account routes under `/api/database/tools/sources` require a local administrator.
+A refused sign-in on save returns HTTP 400 with `cause="sign_in_refused"`. Post the
+connection settings and a one-time administrator authority to `/access/diagnose` to
+check whether the server accepts Windows sign-in only and inspect the login name,
+spelling, lock and disabled status. SQL Server's collation
+determines whether the spelling matches. A driver response containing 4060 reports
+a database access failure even when it also contains sign-in error 18456. A lookup
+without sufficient metadata visibility reports that the cause is unknown.
+
+Creation returns the generated reader password once. For a password change or login
+deletion, send the saved profile's `revision` from `GET /api/database/tools/sources`
+alongside `username`, `password` and `windows_auth`. A stale revision returns HTTP 409
+before a SQL connection opens. Before either change, RobotControl signs in with the
+saved profile and checks its effective read permissions. A refused sign-in allows
+recovery with the administrator credentials. Any other check failure stops the
+change and returns the reason. Posting these fields to `/{id}/password` changes
+the SQL password with policy enabled, reconnects as the reader, checks effective
+permissions and saves the encrypted credential. If the reply
+has `saved=false`, copy the returned password before closing the screen. Verify it
+with **Use existing account** to recover from an uncertain commit or failed local save.
+
+Deleting a connection without a request body removes its local profile. Adding
+`drop_login=true` to the revision and administrator credentials also removes the mapped
+database user and SQL login in one SQL transaction. Viewer and package assignments
+block removal. The administrator must be able to inspect server roles and database
+users. RobotControl disables ODBC pooling so closing a connection releases its
+session. An active session for the login blocks removal until it disconnects.
+A user in another database or ownership of SQL
+objects can also block removal. Check the reported outcome before
+retrying. Both operations protect privileged, shared and in-use logins.
 
 ## Database packages
 

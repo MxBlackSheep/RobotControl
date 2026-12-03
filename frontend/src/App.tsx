@@ -19,6 +19,7 @@ import SkipLink from './components/SkipLink';
 import KeyboardShortcutsHelp from './components/KeyboardShortcutsHelp';
 import { useKeyboardNavigation } from './hooks/useKeyboardNavigation';
 import { RobotStatusContext, useRobotStatus } from './hooks/useRobotStatus';
+import { PyHslStatusContext, usePyHslPolling } from './hooks/usePyHslStatus';
 import LoginPage from './pages/LoginPage';
 import Dashboard from './pages/Dashboard';
 import ChangePasswordDialog from './components/ChangePasswordDialog';
@@ -59,6 +60,7 @@ function AccountMenu({ compact, onChangePassword }: { compact: boolean; onChange
     </Button>
     </Tooltip>
     <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)}>
+      <MenuItem component={Link} to="/account" onClick={() => setAnchor(null)}>Account</MenuItem>
       <MenuItem onClick={() => { setAnchor(null); onChangePassword(); }}>Change password</MenuItem>
       <MenuItem component={Link} to="/about" onClick={() => setAnchor(null)}>About</MenuItem>
       <MenuItem onClick={() => { setAnchor(null); logout(); }}>Log out</MenuItem>
@@ -72,6 +74,7 @@ function AppShell() {
   React.useEffect(() => { if (user?.must_reset) setPasswordDialogOpen(true); }, [user?.must_reset]);
   const { mobile: isMobile, expanded: sidebarExpanded, toggle: toggleSidebar } = useSidebarLayout();
   const robotStatus = useRobotStatus(user?.username ?? null);
+  const pyhslStatus = usePyHslPolling(user?.username ?? null);
   const { helpOpen: shortcutsHelpOpen, closeHelp: hideShortcutsHelp } = useKeyboardNavigation(user);
   const { pathname } = useLocation();
   const railFooter = <Box sx={{ display: 'flex', flexDirection: sidebarExpanded ? 'row' : 'column', alignItems: 'center', gap: 0.5, width: '100%', color: 'rail.text', '& .MuiIconButton-root': { color: 'rail.text' } }}>
@@ -80,7 +83,7 @@ function AppShell() {
   </Box>;
 
   return (
-    <RobotStatusContext.Provider value={robotStatus}><Box sx={{
+    <RobotStatusContext.Provider value={robotStatus}><PyHslStatusContext.Provider value={pyhslStatus}><Box sx={{
       // A fixed frame (see appShell.ts): only main scrolls, so iOS bounce or a collapsing browser
       // toolbar cannot pull the header or page bar away from the screen edge.
       height: '100vh', '@supports (height: 100dvh)': { height: '100dvh' }, overflow: 'hidden', bgcolor: 'background.default', display: 'flex' }}>
@@ -119,6 +122,7 @@ function AppShell() {
               path="/admin"
               element={canOpen('/admin', user) ? <AdminPage /> : <Navigate to="/" replace />}
             />
+            <Route path="/settings" element={<Navigate to="/admin?section=settings" replace />} />
             <Route path="/about" element={<AboutPage />} />
             <Route path="/account" element={<AccountPage />} />
             <Route path="/more" element={<MorePage />} />
@@ -146,7 +150,7 @@ function AppShell() {
         requireChange={Boolean(user?.must_reset)}
       />
       </Box>
-    </Box></RobotStatusContext.Provider>
+    </Box></PyHslStatusContext.Provider></RobotStatusContext.Provider>
   );
 }
 

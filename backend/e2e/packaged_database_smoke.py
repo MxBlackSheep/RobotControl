@@ -33,7 +33,6 @@ import io
 import json
 import os
 import secrets
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -56,7 +55,7 @@ PORT = packaged_app.port(8018)
 
 def authoring_check(request, token, result, evidence):
     from backend.e2e.sql_server_fixture import sql_fixture
-    with sql_fixture() as fixture:
+    with sql_fixture(clean_leftovers=True) as fixture:
         created_login = fixture['login'] + '_packaged'
         result['fixture'] = {'databases': fixture['names'], 'login': fixture['login']}
         for alias, database in zip(('primary', 'plates'), fixture['names']):
@@ -216,19 +215,17 @@ def run(candidate, report_package=None, evidence=ROOT/'test-output/database-veri
         with urllib.request.urlopen(req,timeout=40) as response:
             data=response.read()
             return json.loads(data) if 'application/json' in response.headers.get('Content-Type','') else data
-    with tempfile.TemporaryDirectory(prefix='relocated-database-',dir=ROOT/'test-output') as temp:
-        relocated=Path(temp)/'Application in another folder'
-        shutil.copytree(candidate, relocated, ignore=shutil.ignore_patterns('data'))
+    with packaged_app.isolated_install(candidate, 'relocated-database-', 'Application in another folder') as (relocated, target):
         password=secrets.token_urlsafe(24)
+        packaged_app.seed_auth_storage(relocated, "package-smoke", password)
         environment={key:value for key,value in os.environ.items() if key not in {'PYTHONPATH','PYTHONHOME','VIRTUAL_ENV','UV_PROJECT_ENVIRONMENT'}}
-        environment.update(PATH=str(Path(os.environ['SystemRoot'])/'System32'), ROBOTCONTROL_AUTO_RECORDING_ENABLED='false',
-            ROBOTCONTROL_SCHEDULER_AUTOSTART_DELAY_SECONDS='disabled', ROBOTCONTROL_ADMIN_USERNAME='package-smoke',
-            ROBOTCONTROL_ADMIN_PASSWORD=password, ROBOTCONTROL_ACCESS_TOKEN_SECRET=secrets.token_urlsafe(32),
-            ROBOTCONTROL_REFRESH_TOKEN_SECRET=secrets.token_urlsafe(32), VM_SQL_SERVER='127.0.0.1,1')
+        packaged_app.disable_automation(relocated)
+        environment.update(PATH=str(Path(os.environ['SystemRoot'])/'System32'))
         process=packaged_app.launch(relocated, environment, PORT)
         try:
             packaged_app.wait_until_serving(process, PORT, lambda: request('/health'))
             token=packaged_app.sign_in(PORT,'package-smoke',password)
+            packaged_app.check_sql_target(request, token, target)
             request('/api/auth/change-password',dict(current_password=password,new_password=secrets.token_urlsafe(24)),token)
             packages=request('/api/database/tools/packages',token=token)
             assert {p['id'] for p in packages}=={'champions-experiment','culture-history','delete-experiment','evoyeast-experiment','plate-data-export'}
@@ -250,7 +247,7 @@ def run(candidate, report_package=None, evidence=ROOT/'test-output/database-veri
                     time.sleep(.2); job=request('/api/database/tools/reports/'+job['id'],token=token)
                 assert job['status']=='ready',job
                 return request('/api/database/tools/reports/'+job['id']+'/download',token=token)
-            with sql_fixture() as sql:
+            with sql_fixture(clean_leftovers=True) as sql:
                 result['fixture']={'database':sql['names'][0],'login':sql['login'],'rows':'backend/e2e/database_fixture.py DatabaseFixture'}
                 copy_fixture_rows(sql['admin'], sql['names'][0], extra_culture=bool(report_package))
                 request('/api/database/tools/sources',dict(id='primary',name='Primary',server=sql['server'],database=sql['names'][0],

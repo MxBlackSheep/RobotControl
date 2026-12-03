@@ -1,12 +1,14 @@
 """Transactional storage for run observation and its notification outbox."""
 
 import json
+import sqlite3
+from contextlib import closing
 from datetime import datetime
 from typing import Any, Dict, Optional
 
 from backend.models import JobExecution, ScheduledExperiment
 from backend.services.scheduling.schedule_review import ScheduleReview
-from backend.utils.datetime import utc_now_as_local_naive
+from backend.utils.datetime import parse_iso_datetime_to_local, utc_now_as_local_naive
 
 MONITOR_EVENTS = ("log_inactive", "monitoring_unavailable")
 
@@ -19,7 +21,7 @@ class RunLogStore:
         with self.database._get_connection() as conn:
             rows = conn.execute("SELECT data FROM ExecutionMonitoring WHERE finished = 0").fetchall()
             # A crash may have happened between SMTP acceptance and recording success.
-            conn.execute("UPDATE NotificationLog SET status = 'unknown', error_message = 'Delivery was interrupted; check recipients before resending.' WHERE status = 'sending' AND event_type IN (?, ?)", MONITOR_EVENTS)
+            conn.execute("UPDATE NotificationLog SET status = 'unknown', error_message = 'Delivery was interrupted; check recipients before resending.' WHERE status = 'sending' AND event_type IN (?, ?, 'execution_failed')", MONITOR_EVENTS)
             conn.execute("""
                 UPDATE NotificationLog SET status = 'cancelled', processed_at = ?
                 WHERE event_type IN (?, ?) AND status IN ('pending', 'error')
@@ -69,6 +71,14 @@ class RunLogStore:
             """, MONITOR_EVENTS).fetchall()
             return [dict(row) for row in rows]
 
+    def pending_alert_id(self, execution_id, event_type):
+        with self.database._get_connection() as conn:
+            row = conn.execute("""
+                SELECT log_id FROM NotificationLog
+                WHERE execution_id = ? AND event_type = ? AND status = 'pending'
+            """, (execution_id, event_type)).fetchone()
+            return row["log_id"] if row else None
+
     def claim_alert(self, log_id):
         with self.database._get_connection() as conn:
             count = conn.execute("""
@@ -97,14 +107,67 @@ class RunLogStore:
             # Do not overwrite settings or contacts edited while the method was running.
             if not isinstance(schedule, ScheduleReview):
                 updated_at = utc_now_as_local_naive() if touch_updated_at else schedule.updated_at
-                conn.execute("UPDATE ScheduledExperiments SET is_active = CASE WHEN is_active = 0 OR recovery_required = 1 OR archived = 1 THEN 0 ELSE ? END, start_time = ?, updated_at = ? WHERE schedule_id = ? AND updated_at = ?",
-                             (int(schedule.is_active), schedule.start_time.isoformat() if schedule.start_time else None,
+                # The execution UPDATE already holds the write lock. Compare parsed revisions
+                # so SQLite defaults and editor timestamps retain their full precision.
+                row = conn.execute("SELECT updated_at FROM ScheduledExperiments WHERE schedule_id = ?",
+                                   (schedule.schedule_id,)).fetchone()
+                expected_revision = None
+                if row and self.database._parse_timestamp(row["updated_at"]) == schedule.updated_at:
+                    expected_revision = row["updated_at"]
+                updated = conn.execute("""
+                    UPDATE ScheduledExperiments SET
+                        is_active = CASE WHEN is_active = 0 OR recovery_required = 1 OR archived = 1 THEN 0 ELSE ? END,
+                        inactive_reason = ?, start_time = ?, updated_at = ?
+                    WHERE schedule_id = ? AND updated_at = ?
+                """,
+                             (int(schedule.is_active), schedule.inactive_reason, schedule.start_time.isoformat() if schedule.start_time else None,
                               self.database._serialize_timestamp(updated_at), schedule.schedule_id,
-                              self.database._serialize_timestamp(schedule.updated_at)))
+                              expected_revision))
+                if schedule.inactive_reason and not updated.rowcount:
+                    raise RuntimeError("Schedule changed during finalization; retry with its latest state")
             conn.commit()
             if not isinstance(schedule, ScheduleReview):
                 schedule.updated_at = updated_at
             return True
+
+    def match_recent_runs(self, native_guids, pyhsl_ids):
+        """Find unambiguous ownership without latching a scheduler fault on a reporting read."""
+        uri = self.database.db_path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("""
+                WITH history AS (
+                    SELECT execution_id, schedule_id, status, end_time, error_message, pyhsl FROM JobExecutions
+                    UNION ALL
+                    SELECT execution_id, schedule_id, status, end_time, error_message, pyhsl FROM JobExecutionsArchive
+                ),
+                linked AS (
+                    SELECT h.*, 'venus' AS runner,
+                           CASE WHEN json_valid(m.data) THEN replace(lower(json_extract(m.data, '$.run_guid')), '-', '') END AS run_key
+                    FROM ExecutionMonitoring AS m JOIN history AS h USING (execution_id)
+                    UNION ALL
+                    SELECT h.*, 'pyhsl', CASE WHEN json_valid(h.pyhsl) THEN json_extract(h.pyhsl, '$.run_id') END
+                    FROM history AS h
+                )
+                SELECT linked.*,
+                       CASE WHEN json_valid(linked.pyhsl) THEN json_extract(linked.pyhsl, '$.result.hold') END AS pyhsl_held,
+                       s.recovery_marked_at, s.recovery_note
+                FROM linked LEFT JOIN ScheduledExperiments AS s
+                    ON s.schedule_id = linked.schedule_id AND s.recovery_required = 1 AND s.recovery_marked_by = 'scheduler'
+                WHERE (linked.runner = 'venus' AND run_key IN (SELECT value FROM json_each(?)))
+                   OR (linked.runner = 'pyhsl' AND run_key IN (SELECT value FROM json_each(?)))
+            """, (json.dumps(native_guids), json.dumps(pyhsl_ids))).fetchall()
+        matched = {}
+        for row in rows:
+            key = row["runner"], row["run_key"]
+            if key in matched:
+                matched[key] = None
+                continue
+            status = row["status"]
+            if (row["pyhsl_held"] == 1 and row["recovery_marked_at"]) or _held_native_execution(row):
+                status = "recovery_required"
+            matched[key] = status
+        return matched
 
     def execution(self, execution_id):
         with self.database._get_connection() as conn:
@@ -112,3 +175,18 @@ class RunLogStore:
             if not row:
                 row = conn.execute("SELECT * FROM JobExecutionsArchive WHERE execution_id = ?", (execution_id,)).fetchone()
             return JobExecution.from_dict(dict(row)) if row else None
+
+
+def _held_native_execution(row):
+    # Native recovery records have no execution ID. The scheduler marks an abort
+    # immediately after recording its end; exclude older runs and manual holds.
+    if row["runner"] != "venus" or row["status"] != "failed" or not row["recovery_marked_at"]:
+        return False
+    note = row["recovery_note"] or ""
+    if row["run_key"] in note.lower():
+        return True
+    if not note or note != row["error_message"]:
+        return False
+    marked = parse_iso_datetime_to_local(row["recovery_marked_at"])
+    end = parse_iso_datetime_to_local(row["end_time"])
+    return bool(end and 0 <= (marked - end).total_seconds() <= 60)

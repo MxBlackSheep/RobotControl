@@ -16,11 +16,12 @@ const output = process.env.WALKTHROUGH_EVIDENCE;
 if (!process.env.PACKAGED_E2E_PORT) throw new Error('Run through backend/e2e/packaged_walkthrough.py, which sets PACKAGED_E2E_PORT');
 const base = `http://127.0.0.1:${process.env.PACKAGED_E2E_PORT}`;
 const pages = [
-  ['/', []], ['/database', ['tables', 'procedures', 'restore', 'operations', 'retrieval', 'packages', 'settings']],
-  ['/scheduling', ['schedules', 'methods', 'calendar', 'history', 'archived', 'recovery', 'notifications']],
-  ['/camera', ['archive', 'live']], ['/labware', ['tips', 'cytomat']], ['/maintenance', []],
+  ['/', []], ['/database', ['tables', 'procedures', 'tools', 'restore', 'packages']],
+  ['/scheduling', ['schedules', 'runs', 'methods', 'experiments', 'recovery']],
+  ['/camera', ['archive', 'live', 'setup']], ['/labware', ['tips', 'cytomat']], ['/maintenance', []],
   ['/logfile', ['python', 'hamilton', 'robotcontrol']], ['/system-status', []],
-  ['/admin', ['users', 'password-resets', 'storage']], ['/about', []],
+  ['/admin', ['users', 'settings', 'storage']], ['/about', []],
+  ['/pyhsl', []], ['/account', []], ['/held', []],
 ];
 
 (async () => {

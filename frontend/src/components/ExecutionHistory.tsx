@@ -2,10 +2,9 @@ import { Link as MuiLink } from '@mui/material';
 import { Link as RouterLink } from 'react-router-dom';
 import { pyhslFullError, pyhslRunId } from '../hooks/usePyHslStatus';
 import PyHslFullError from './PyHslFullError';
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Box,
-  Button,
   Typography,
   Table,
   TableBody,
@@ -14,8 +13,6 @@ import {
   TableHead,
   TableRow,
   Chip,
-  Collapse,
-  IconButton,
   LinearProgress,
   Select,
   MenuItem,
@@ -26,23 +23,22 @@ import {
   Switch,
   FormControlLabel
 } from '@mui/material';
-import {
-  ExpandMore as ExpandMoreIcon,
-  ExpandLess as ExpandLessIcon
-} from '@mui/icons-material';
 import { schedulingAPI } from '../services/schedulingApi';
 import { useSerialPolling } from '../hooks/useSerialPolling';
 import StatusDialog from './StatusDialog';
 import StatusChip from './StatusChip';
 import { dayTime } from '../utils/displayTime';
-import { Panel } from './PageLayout';
-import { columnHeading } from '../theme';
+import InspectionWorkspace from './InspectionWorkspace';
+import { DetailTitle, EmptyRow, headerLink, ListRow, Panel } from './PageLayout';
+import { columnHeading, fontMono, layout } from '../theme';
 import { executionTone } from './scheduling/executionStatus';
+import { runTime, targetLine, usePyHslCatalogue } from './scheduling/runTarget';
+import DetailClose, { closeOnEscape } from './DetailClose';
 
 interface ExecutionHistoryProps {
-  scheduleId?: string;
-  maxHeight?: string;
   active?: boolean;
+  /** Raised by the page's Refresh: each new value reads the history again. */
+  version?: number;
 }
 
 interface ExecutionRecord {
@@ -53,9 +49,16 @@ interface ExecutionRecord {
   experiment_name: string;
   experiment_name_snapshot?: string | null;
   experiment_path?: string | null;
+  runner?: string | null;
+  protocol_id?: string | null;
+  parameters?: Record<string, unknown>;
   status: string;
   status_display?: string;
   start_time?: string | null;
+  /** When the run was due; a run cancelled before it started has no start time. */
+  due_time?: string | null;
+  /** Who cancelled the run before it started. */
+  cancelled_by?: string | null;
   end_time?: string | null;
   duration_minutes?: number | null;
   calculated_duration_minutes?: number | null;
@@ -70,19 +73,18 @@ interface ExecutionRecord {
 type FilterOption = { label: string; value: string };
 
 export const ExecutionHistory: React.FC<ExecutionHistoryProps> = ({
-  scheduleId,
   active = true,
-  maxHeight = 'min(65dvh, 900px)'
+  version = 0,
 }) => {
   const [executions, setExecutions] = useState<ExecutionRecord[]>([]);
-  const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
+  const [openId, setOpenId] = useState<string | null>(null);
   const [limit, setLimit] = useState(50);
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [experimentFilter, setExperimentFilter] = useState<string>('all');
   const [methodFilter, setMethodFilter] = useState<string>('all');
   const [executionFilter, setExecutionFilter] = useState<string>('all');
   const [search, setSearch] = useState<string>('');
-  const [filtersOpen, setFiltersOpen] = useState(false);
+  const protocols = usePyHslCatalogue();
 
   const fetchHistory = async (signal: AbortSignal) => {
       const { data } = await schedulingAPI.getExecutionHistory(undefined, limit, signal);
@@ -101,9 +103,14 @@ export const ExecutionHistory: React.FC<ExecutionHistoryProps> = ({
           experiment_name: snapshotName || responseName || 'Archived Schedule',
           experiment_name_snapshot: snapshotName,
           experiment_path: record.experiment_path,
+          runner: record.runner,
+          protocol_id: record.protocol_id,
+          parameters: record.parameters,
           status: record.status,
           status_display: record.status_display || record.status_formatted,
           start_time: record.start_time,
+          due_time: record.due_time,
+          cancelled_by: record.cancelled_by,
           end_time: record.end_time,
           duration_minutes: record.duration_minutes,
           calculated_duration_minutes: record.calculated_duration_minutes,
@@ -120,24 +127,12 @@ export const ExecutionHistory: React.FC<ExecutionHistoryProps> = ({
       return normalised;
   };
   const polling = useSerialPolling({
-    request: fetchHistory, onSuccess: setExecutions, identity: String(limit),
+    request: fetchHistory, onSuccess: setExecutions, identity: `${limit}:${version}`,
     interval: autoRefresh ? 30000 : 0, enabled: active,
   });
   const loadExecutionHistory = polling.refresh;
   const loading = polling.pending;
   const error = polling.error;
-
-  const toggleRowExpansion = (executionId: string) => {
-    setExpandedRows(prev => {
-      const newSet = new Set(prev);
-      if (newSet.has(executionId)) {
-        newSet.delete(executionId);
-      } else {
-        newSet.add(executionId);
-      }
-      return newSet;
-    });
-  };
 
   const formatDateTime = (dateString?: string | null) => {
     if (!dateString) {
@@ -149,14 +144,6 @@ export const ExecutionHistory: React.FC<ExecutionHistoryProps> = ({
     }
     return dayTime(dateString);
   };
-
-  useEffect(() => {
-    if (scheduleId) {
-      setExperimentFilter(scheduleId);
-    } else {
-      setExperimentFilter('all');
-    }
-  }, [scheduleId]);
 
   const experimentOptions: FilterOption[] = useMemo(() => {
     const unique = new Map<string, { name: string }>();
@@ -311,21 +298,35 @@ export const ExecutionHistory: React.FC<ExecutionHistoryProps> = ({
     return label.charAt(0).toUpperCase() + label.slice(1);
   };
 
-  return (
-    <Panel title={`${filteredExecutions.length} of ${executions.length} runs`} label="Execution history" inset={false}
+  // A run cancelled before it started has no start time, only the time it was due.
+  const startedLabel = (execution: ExecutionRecord) => !execution.start_time && execution.due_time
+    ? `Not started · due ${runTime(execution.due_time)}` : formatDateTime(execution.start_time);
+
+  const selected = executions.find(execution => execution.execution_id === openId);
+  const close = () => setOpenId(null);
+  const open = (id: string) => setOpenId(current => current === id ? null : id);
+  const facts: [string, React.ReactNode][] = selected ? [
+    ['Runs', <Box component="span" sx={{ fontFamily: fontMono, fontSize: 12 }}>{targetLine(selected, protocols)}</Box>],
+    ['Started', startedLabel(selected)],
+    ...(selected.cancelled_by ? [['Cancelled by', selected.cancelled_by] as [string, React.ReactNode]] : []),
+    ['Ended', formatDateTime(selected.end_time)],
+    ['Duration', formatDurationDisplay(selected)],
+    ['Retries', String(selected.retry_count)],
+    ['Execution ID', <Box component="span" sx={{ fontFamily: fontMono, fontSize: 12 }}>{selected.execution_id}</Box>],
+  ] : [];
+
+  // History spans 12 columns; a chosen run opens its detail in 4 beside 8, where Retries hides.
+  const list = (
+    <Panel title={`${filteredExecutions.length} of ${executions.length} runs`} label="Execution history" inset={false} bounded
+      bodySx={{ display: 'flex', flexDirection: 'column' }}
       actions={<>
         <FormControlLabel sx={{ mr: 0, '& .MuiFormControlLabel-label': { fontSize: 13 } }} control={<Switch size="small" checked={autoRefresh} onChange={(event) => setAutoRefresh(event.target.checked)} />} label="Auto refresh" />
-        <Button size="small" onClick={loadExecutionHistory} disabled={loading}>Refresh</Button>
       </>}>
+      {/* Search and every filter on one line; they wrap only on a narrow screen. */}
       <Box sx={{ px: 2, py: 1.5, borderBottom: 1, borderColor: 'surface.rowLine' }}>
         <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center">
-          <TextField size="small" label="Search history" value={search} onChange={event => setSearch(event.target.value)} sx={{ flex: '1 1 140px', maxWidth: 480 }} />
-          <Button variant="outlined" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(value => !value)}>Filters</Button>
-        </Stack>
-        <Collapse in={filtersOpen}>
-        <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} flexWrap="wrap" alignItems={{ xs: 'stretch', md: 'center' }} sx={{ mt: 1 }}>
-          <Stack direction="row" flexWrap="wrap" gap={1} flexGrow={1}>
-            <FormControl size="small" sx={{ minWidth: 160 }}>
+            <TextField size="small" label="Search history" value={search} onChange={event => setSearch(event.target.value)} sx={{ flex: '2 1 200px', minWidth: 0 }} />
+            <FormControl size="small" sx={{ flex: '1.5 1 170px', minWidth: 0 }}>
               <InputLabel>Schedule</InputLabel>
               <Select
                 value={experimentFilter}
@@ -340,7 +341,7 @@ export const ExecutionHistory: React.FC<ExecutionHistoryProps> = ({
               </Select>
             </FormControl>
 
-            <FormControl size="small" sx={{ minWidth: 160 }}>
+            <FormControl size="small" sx={{ flex: '1.5 1 170px', minWidth: 0 }}>
               <InputLabel>Method or protocol</InputLabel>
               <Select
                 value={methodFilter}
@@ -355,7 +356,7 @@ export const ExecutionHistory: React.FC<ExecutionHistoryProps> = ({
               </Select>
             </FormControl>
 
-            <FormControl size="small" sx={{ minWidth: 160 }}>
+            <FormControl size="small" sx={{ flex: '1 1 140px', minWidth: 0 }}>
               <InputLabel>Execution ID</InputLabel>
               <Select
                 value={executionFilter}
@@ -369,10 +370,8 @@ export const ExecutionHistory: React.FC<ExecutionHistoryProps> = ({
                 ))}
               </Select>
             </FormControl>
-          </Stack>
 
-          <Stack direction="row" flexWrap="wrap" gap={1} alignItems="center">
-            <FormControl size="small" sx={{ minWidth: 120 }}>
+            <FormControl size="small" sx={{ flex: '0 0 120px' }}>
               <InputLabel>Show Last</InputLabel>
               <Select
                 value={limit}
@@ -385,10 +384,7 @@ export const ExecutionHistory: React.FC<ExecutionHistoryProps> = ({
                 <MenuItem value={200}>200 runs</MenuItem>
               </Select>
             </FormControl>
-          </Stack>
         </Stack>
-
-        </Collapse>
       </Box>
 
       {/* Error Display */}
@@ -404,9 +400,7 @@ export const ExecutionHistory: React.FC<ExecutionHistoryProps> = ({
       <TableContainer
         tabIndex={0} aria-label="Execution history records"
         sx={{
-          maxHeight,
-          overflowY: 'auto',
-
+          flex: 1, minHeight: 0, overflowY: 'auto',
           '& .MuiTableCell-root': { py: 1 },
           '& .MuiTableCell-head': { bgcolor: 'background.paper', ...columnHeading },
         }}
@@ -418,29 +412,30 @@ export const ExecutionHistory: React.FC<ExecutionHistoryProps> = ({
               <TableCell>Status</TableCell>
               <TableCell>Started</TableCell>
               <TableCell>Duration</TableCell>
-              <TableCell>Retries</TableCell>
-              <TableCell width="40px"></TableCell>
+              {!selected && <TableCell>Retries</TableCell>}
             </TableRow>
           </TableHead>
           <TableBody>
             {filteredExecutions.length === 0 && !loading ? (
               <TableRow>
-                <TableCell colSpan={6} align="center">
-                  <Typography variant="body2" color="text.secondary" py={4}>
-                    No execution history found
-                  </Typography>
-                </TableCell>
+                <TableCell colSpan={5} sx={{ p: 0 }}><EmptyRow>No execution history found</EmptyRow></TableCell>
               </TableRow>
             ) : (
               filteredExecutions.map((execution) => (
-                <React.Fragment key={execution.execution_id}>
-                  <TableRow hover>
+                  <TableRow hover key={execution.execution_id} selected={execution.execution_id === openId} tabIndex={0}
+                    aria-label={`Open run ${execution.experiment_name} ${formatDateTime(execution.start_time)}`} aria-current={execution.execution_id === openId ? 'true' : undefined}
+                    onClick={() => open(execution.execution_id)}
+                    onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); open(execution.execution_id); } }}
+                    sx={{ cursor: 'pointer' }}>
                     <TableCell>
                       <Typography variant="body2" fontWeight="medium">
                         {execution.pyhslRun
-                          ? <MuiLink component={RouterLink} to={`/pyhsl?run=${execution.pyhslRun}`} underline="hover" color="inherit">{execution.experiment_name}</MuiLink>
+                          ? <MuiLink component={RouterLink} to={`/pyhsl?run=${execution.pyhslRun}`} underline="hover" color="inherit" onClick={event => event.stopPropagation()}>{execution.experiment_name}</MuiLink>
                           : execution.experiment_name}
                       </Typography>
+                      {(execution.protocol_id || execution.experiment_path) && <Typography sx={{ width: 'fit-content', fontFamily: fontMono, fontSize: 12, lineHeight: '16px', color: 'text.secondary' }}>
+                        {targetLine(execution, protocols)}
+                      </Typography>}
                       {execution.archived_at && (
                         <Chip
                           size="small"
@@ -456,7 +451,7 @@ export const ExecutionHistory: React.FC<ExecutionHistoryProps> = ({
                     </TableCell>
                     <TableCell>
                       <Typography variant="body2">
-                        {formatDateTime(execution.start_time)}
+                        {startedLabel(execution)}
                       </Typography>
                     </TableCell>
                     <TableCell>
@@ -464,7 +459,7 @@ export const ExecutionHistory: React.FC<ExecutionHistoryProps> = ({
                         {formatDurationDisplay(execution)}
                       </Typography>
                     </TableCell>
-                    <TableCell>
+                    {!selected && <TableCell>
                       {execution.retry_count > 0 && (
                         <Chip
                           label={`${execution.retry_count} retries`}
@@ -473,41 +468,8 @@ export const ExecutionHistory: React.FC<ExecutionHistoryProps> = ({
                           size="small"
                         />
                       )}
-                    </TableCell>
-                    <TableCell>
-                      {execution.error_message && (
-                        <IconButton
-                          size="small"
-                          onClick={() => toggleRowExpansion(execution.execution_id)}
-                        >
-                          {expandedRows.has(execution.execution_id) ?
-                            <ExpandLessIcon /> :
-                            <ExpandMoreIcon />
-                          }
-                        </IconButton>
-                      )}
-                    </TableCell>
+                    </TableCell>}
                   </TableRow>
-
-                  {/* Expanded Error Details */}
-                  {execution.error_message && (
-                    <TableRow>
-                      <TableCell colSpan={6} sx={{ py: 0 }}>
-                        <Collapse in={expandedRows.has(execution.execution_id)}>
-                          <Box p={2} sx={{ bgcolor: 'action.hover', borderLeft: 3, borderColor: 'error.main' }}>
-                            <Typography variant="subtitle2" color="error" gutterBottom>
-                              Error Details:
-                            </Typography>
-                            <Typography variant="body2" color="text.secondary">
-                              {execution.error_message}
-                            </Typography>
-                            <PyHslFullError error={execution.pyhslError ?? null} />
-                          </Box>
-                        </Collapse>
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </React.Fragment>
               ))
             )}
           </TableBody>
@@ -515,6 +477,29 @@ export const ExecutionHistory: React.FC<ExecutionHistoryProps> = ({
       </TableContainer>
     </Panel>
   );
+
+  return <InspectionWorkspace label="Run history" selectorLabel="Runs" variant="table" detailOpen={Boolean(selected)} onBack={close} selector={list}>
+    {selected && <Box onKeyDown={closeOnEscape(close)} sx={{ minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      <Panel title="Run" bounded inset={false} actions={selected.pyhslRun ? headerLink(`/pyhsl?run=${selected.pyhslRun}`, 'Open in PyHSL') : undefined}>
+        <Stack direction="row" gap={1} alignItems="flex-start" sx={{ p: 2, borderBottom: 1, borderColor: 'surface.rowLine' }}>
+          <Box sx={{ flex: 1, minWidth: 0 }}><DetailTitle>{selected.experiment_name}</DetailTitle></Box>
+          <Box sx={{ flexShrink: 0, pt: 0.25 }}><StatusChip label={statusLabel(selected)} tone={executionTone(selected.status ?? '')[1]} /></Box>
+          <DetailClose onClose={close} />
+        </Stack>
+        {selected.archived_at && <Box sx={{ px: 2, pt: 1.5 }}><Chip size="small" label="Deleted" variant="outlined" /></Box>}
+        <Box component="dl" sx={{ m: 0 }}>
+          {facts.map(([name, value]) => <ListRow key={name} columns="112px minmax(0, 1fr)" sx={{ height: 'auto', minHeight: layout.row, py: 1, '& > *': { whiteSpace: 'normal', overflowWrap: 'anywhere' } }}>
+            <Typography component="dt" variant="body2" color="text.secondary">{name}</Typography><Typography component="dd" variant="body2" sx={{ m: 0 }}>{value}</Typography>
+          </ListRow>)}
+        </Box>
+        {selected.error_message && <Box sx={{ p: 2 }}>
+          <Typography variant="subtitle2" color="error" gutterBottom>Error Details:</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{selected.error_message}</Typography>
+          <PyHslFullError error={selected.pyhslError ?? null} />
+        </Box>}
+      </Panel>
+    </Box>}
+  </InspectionWorkspace>;
 };
 
 export default ExecutionHistory;

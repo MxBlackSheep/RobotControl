@@ -12,6 +12,9 @@ try:
     import pyodbc  # type: ignore
 except ImportError:  # pragma: no cover - optional dependency during packaging
     pyodbc = None  # type: ignore
+else:
+    # pyodbc configures the ODBC environment on first use. Release sessions on close.
+    pyodbc.pooling = False
 
 logger = logging.getLogger(__name__)
 

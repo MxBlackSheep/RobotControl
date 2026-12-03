@@ -2,7 +2,7 @@
 import json
 import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from copy import deepcopy
 from datetime import datetime
 from types import SimpleNamespace
@@ -19,12 +19,54 @@ from backend.services.scheduling.run_log_store import RunLogStore
 from backend.services.scheduling.scheduler_engine import SchedulerEngine
 from backend.services.sqlite_health import SQLiteHealthService
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
+from backend.services.stored_data import upgrade_sqlite
 
 
 @pytest.fixture
 def db(tmp_path, monkeypatch):
     monkeypatch.setattr(sqlite_database, 'get_data_path', lambda: tmp_path)
     return sqlite_database.SQLiteSchedulingDatabase()
+
+
+@pytest.mark.parametrize('version', [0, 5, 6])
+def test_scheduling_occurrence_schema_upgrade(tmp_path, monkeypatch, version):
+    monkeypatch.setattr(sqlite_database, 'get_data_path', lambda: tmp_path)
+    store_type = sqlite_database.SQLiteSchedulingDatabase
+    path = tmp_path / 'scheduling.db'
+    if version:
+        def connect():
+            conn = sqlite3.connect(path)
+            conn.row_factory = sqlite3.Row
+            return closing(conn)
+
+        # Recreate released migration history independently of the current startup order.
+        released_steps = [store_type._upgrade_recovery, store_type._upgrade_schema,
+                          store_type._upgrade_hourly, store_type._upgrade_preparation_tokens,
+                          store_type._upgrade_inactive_reason, store_type._upgrade_earlier_starts]
+        upgrade_sqlite(connect, released_steps[:version], lambda: None)
+        with connect() as conn:
+            conn.execute("INSERT INTO JobExecutionsArchive (execution_id, schedule_id, status, created_at) "
+                         "VALUES ('old-execution', 'old-schedule', 'completed', CURRENT_TIMESTAMP)")
+            if version == 6:
+                conn.execute("INSERT INTO EarlierStarts (source_run_id, outcome, reason, recorded_at) "
+                             "VALUES ('source-run', 'applied', 'existing decision', CURRENT_TIMESTAMP)")
+            conn.commit()
+
+    store = store_type(path.name)
+    with store._get_connection() as conn:
+        assert [row[0] for row in conn.execute('SELECT version FROM SchemaMigrations ORDER BY version')] == list(range(1, 8))
+        assert conn.execute('SELECT COUNT(*) FROM EarlierStarts').fetchone()[0] == (version == 6)
+        for table in ('JobExecutions', 'JobExecutionsArchive'):
+            columns = {row['name']: row['type'] for row in conn.execute(f'PRAGMA table_info({table})')}
+            assert {name: columns.get(name) for name in ('due_time', 'cancelled_by', 'schedule_snapshot')} == {
+                'due_time': 'TEXT', 'cancelled_by': 'TEXT', 'schedule_snapshot': 'TEXT',
+            }
+        if version:
+            row = conn.execute("SELECT status, due_time, cancelled_by, schedule_snapshot "
+                               "FROM JobExecutionsArchive WHERE execution_id = 'old-execution'").fetchone()
+            assert tuple(row) == ('completed', None, None, None)
+    if version == 6:
+        assert store.get_earlier_start('source-run')['reason'] == 'existing decision'
 
 
 def schedule(db, key='a'):
@@ -255,7 +297,6 @@ def test_repair_requires_fresh_preview_and_successful_backup(db, tmp_path, monke
 def test_auth_foreign_keys_cleanup_and_no_secret_preview(tmp_path, monkeypatch):
     from backend.services import auth_database
     monkeypatch.setattr(auth_database, 'get_data_path', lambda: tmp_path)
-    monkeypatch.delenv('ROBOTCONTROL_AUTH_DB_FILENAME', raising=False)
     db = auth_database.AuthDatabase()
     db.create_user('operator', 'operator@example.org', 'secret-hash', 'user')
     with db._get_connection() as conn:

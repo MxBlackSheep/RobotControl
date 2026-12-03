@@ -214,13 +214,14 @@ test('restore messages stay inline instead of stacking dialogs', async ({ page }
   await page.route('**/api/admin/backup/list', route => route.fulfill({ json: { success: true, data: [] } }));
   await page.route('**/api/admin/backup/create', route => route.fulfill({ status: 500, json: { detail: 'Backup folder is not writable' } }));
   await page.goto('/database?section=restore');
-  await expect(page.getByRole('alert').filter({ hasText: 'No backup files.' })).toBeVisible();
+  const backups = page.getByRole('region', { name: 'Backups', exact: true });
+  await expect(backups.getByText('No backup files.', { exact: true })).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Create Managed Backup', exact: true }).click();
-  const create = page.getByRole('dialog', { name: 'Create Managed Backup' });
-  await create.getByRole('textbox', { name: 'Backup Description' }).fill('Before restore check');
-  await create.getByRole('button', { name: 'Create Backup', exact: true }).click();
+  await backups.getByRole('button', { name: 'Create backup', exact: true }).click();
+  const create = page.getByRole('dialog', { name: 'Create backup' });
+  await create.getByRole('textbox', { name: 'Backup description' }).fill('Before restore check');
+  await create.getByRole('button', { name: 'Create backup', exact: true }).click();
   await expect(create.getByRole('alert').filter({ hasText: 'Backup folder is not writable' })).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(1);
   await page.screenshot({ path: testInfo.outputPath('restore-create-failure.png') });

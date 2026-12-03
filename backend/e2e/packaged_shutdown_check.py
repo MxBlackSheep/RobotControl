@@ -26,9 +26,9 @@ def run(candidate):
         number=packaged_app.port(8037)
         assert not packaged_app._listeners(number),"Choose a free PACKAGED_E2E_PORT"
         password=secrets.token_urlsafe(24)
-        env={**os.environ,"ROBOTCONTROL_ADMIN_PASSWORD":password,
-             "ROBOTCONTROL_SCHEDULER_AUTOSTART_DELAY_SECONDS":"disabled",
-             "ROBOTCONTROL_AUTO_RECORDING_ENABLED":"false"}
+        packaged_app.seed_auth_storage(root, "admin", password)
+        packaged_app.disable_automation(root)
+        env=os.environ.copy()
         def request(path,body=None,token=None,method=None):
             headers={"Content-Type":"application/json"}
             if token:headers["Authorization"]="Bearer "+token

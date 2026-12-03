@@ -13,7 +13,7 @@ import {
 import { classifyRequestError, isConnectionProblem, requestErrorMessage } from '../services/requestError';
 import { useAuth } from '../context/AuthContext';
 import StatusDialog from '../components/StatusDialog';
-import { authAPI } from '../services/api';
+import { authAPI, unwrapData } from '../services/api';
 import { AppearanceControl } from '../context/AppearanceContext';
 
 type AuthMode = 'login' | 'register' | 'forgot';
@@ -28,7 +28,17 @@ const LoginPage: React.FC = () => {
   const [connectionFailed, setConnectionFailed] = useState(false);
   const [successMessage, setSuccessMessage] = useState('');
   const [loading, setLoading] = useState(false);
+  // Accounts are made only at the lab PC; the link stays hidden until the server says this connection may.
+  const [signUpAllowed, setSignUpAllowed] = useState(false);
   const { login, register } = useAuth();
+
+  React.useEffect(() => {
+    let current = true;
+    authAPI.signUp()
+      .then((response) => { if (current) setSignUpAllowed(unwrapData<{ allowed?: boolean }>(response)?.allowed === true); })
+      .catch(() => undefined);
+    return () => { current = false; };
+  }, []);
 
   React.useEffect(() => {
     const usernameInput = document.querySelector('input[name="username"]') as HTMLInputElement | null;
@@ -285,7 +295,7 @@ const LoginPage: React.FC = () => {
                     Back to sign in
                   </Button>
                 )}
-                {mode !== 'register' && (
+                {mode !== 'register' && signUpAllowed && (
                   <Button
                     variant="text"
                     color="primary"

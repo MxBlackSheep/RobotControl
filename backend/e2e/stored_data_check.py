@@ -22,7 +22,7 @@ Users: any user of a copy of this PC's installed sign-in database, the administr
 its dot-less email above all, fails the check (a lockout); a user under review is missing
 from the Admin list or hides its reason, signs in, keeps a working access or refresh token,
 cannot request a password reset, stays under review after the admin's reset or email edit,
-or cannot be deleted; another user cannot sign in. A bad ROBOTCONTROL_ADMIN_EMAIL stops an
+or cannot be deleted; another user cannot sign in. A bad bootstrap email stops an
 installation whose administrator exists, or writes an administrator into a fresh database.
 No email or hash is printed.
 Report drafts: one unreadable draft file hides the others or fails the list; a truncated file
@@ -38,7 +38,6 @@ the list or hides its reason, opens, saves, tries, checks or installs, or change
 from contextlib import closing, contextmanager
 import hashlib
 import json
-import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -48,11 +47,6 @@ from unittest.mock import patch
 from backend.services.sqlite_health import SQLiteHealthService
 from backend.services.sqlite_safety import StorageUnavailable, configure_connection
 from backend.services.stored_data import UpgradeStopped, upgrade_json, upgrade_sqlite
-
-# Sign-in keys from the environment, so no key file is written to the real data folder.
-os.environ.setdefault('ROBOTCONTROL_ACCESS_TOKEN_SECRET', 'check-access-key-' + 'a' * 48)
-os.environ.setdefault('ROBOTCONTROL_REFRESH_TOKEN_SECRET', 'check-refresh-key-' + 'b' * 48)
-
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -154,7 +148,10 @@ def schema_checks(root):
         fresh = module.SQLiteSchedulingDatabase('empty.db')
         for store in (old, fresh):
             with store._get_connection() as conn:
-                assert conn.execute('SELECT MAX(version) FROM SchemaMigrations').fetchone()[0] == 4
+                assert {r['name'] for r in conn.execute('PRAGMA table_info(EarlierStarts)')} == {
+                    'source_run_id', 'source_protocol_name', 'schedule_id', 'protocol_id', 'mode', 'start_time', 'note',
+                    'outcome', 'reason', 'old_start', 'new_start', 'recorded_at'}
+                assert conn.execute('SELECT MAX(version) FROM SchemaMigrations').fetchone()[0] == 7
         with old._get_connection() as a, fresh._get_connection() as b:
             tables = [r[0] for r in b.execute("SELECT name FROM sqlite_master WHERE type='table'")]
             for table in tables:
@@ -753,7 +750,7 @@ def user_review_checks(root):
             with patch.object(module, 'get_auth_database', return_value=fresh):
                 module.AuthService()
         except ValueError as exc:
-            assert 'ROBOTCONTROL_ADMIN_EMAIL' in str(exc), str(exc)
+            assert 'email has no "@"' in str(exc), str(exc)
         else:
             raise AssertionError('A bootstrap administrator that fails the user check must not be written')
         assert fresh.list_users() == []
@@ -916,7 +913,10 @@ def draft_review_checks(root):
 
 
 def run():
-    with tempfile.TemporaryDirectory(prefix='rc-stored-data-') as folder:
+    from backend.services import auth
+    with tempfile.TemporaryDirectory(prefix='rc-stored-data-') as folder, \
+            patch.object(auth.get_path_manager(), 'config_path', Path(folder) / 'config'), \
+            patch.object(auth, '_token_secrets', None):
         root = Path(folder)
         schedule_status_checks(root)
         runner_checks(root)

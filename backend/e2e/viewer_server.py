@@ -16,9 +16,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from fastapi import FastAPI, Request, WebSocket, HTTPException
+from fastapi import FastAPI, Query, Request, WebSocket, HTTPException
 from fastapi.responses import FileResponse
 from backend.api import logfiles
+from backend.api.response_formatter import ResponseFormatter, ResponseMetadata
 from backend.services.auth import get_current_user, request_token
 from backend.services.h264_encoder import find_ffmpeg, read_flv_packets
 from backend.services.streaming_session import FLAG_KEYFRAME, FRAME_HEADER, FRAME_VERSION
@@ -360,6 +361,37 @@ def queue_status():
                    running_job_details=[], queued_job_details=[], execution_windows=[], hamilton_available=True),
         hamilton=dict(is_running=False),
         manual_recovery=dict(active=False, safety_revision=1, storage_healthy=True, pending_recoveries=[])))
+
+
+# Same shapes as backend/api/settings.py (no envelope), so Admin settings renders; no lab settings stored.
+@app.get('/api/settings/pyhsl')
+def pyhsl_location():
+    return dict(install_folder='C:\\PyHSL', current_file='C:\\PyHSL\\current.json', data_folder='C:\\PyHSL\\data', error=None)
+
+
+@app.get('/api/settings/lab')
+def lab_settings(): return []
+
+
+# Same plain object as backend/api/system.py: versions and installed packages for any signed-in user,
+# the data folder only for an admin.
+@app.get('/api/system/about')
+def about(request: Request):
+    data = dict(robotcontrol_version='5.0.0', robotcontrol_build='development', pyhsl_release='2026.11.1',
+                packages=[dict(id='lab-reports', name='Lab reports', version='1.2.0')])
+    if user(request)['role'] == 'admin':
+        data['data_folder'] = 'C:\\RobotControl\\data'
+    return data
+
+
+# Same envelope and record fields as backend/api/experiments.py: one finished VENUS run, capped by limit.
+@app.get('/api/experiments/recent')
+def recent_experiments(limit: int = Query(10, ge=1)):
+    runs = [dict(run_guid='5d2c0f3e-0000-4000-8000-000000000001', name='Daily tip wash', runner='venus', started_by='venus',
+                 start_time='2026-09-30T08:00:00', duration_minutes=58, status='completed', pyhsl_run_id=None)]
+    metadata = ResponseMetadata()
+    metadata.add_metadata('operation', 'get_recent_experiments')
+    return ResponseFormatter.success(data=runs[:limit], metadata=metadata, message='Recent experiments retrieved successfully')
 
 
 @app.get('/api/{path:path}')

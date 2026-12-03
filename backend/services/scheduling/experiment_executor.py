@@ -113,7 +113,7 @@ def resolve_timeout_context(experiment: ScheduledExperiment, current_time: datet
 class ExperimentExecutor:
     """Service for executing scheduled experiments"""
     
-    def __init__(self, run_log_monitor, launch_guard, config: Optional[ExecutionConfig] = None):
+    def __init__(self, run_log_monitor, launch_guard, config: Optional[ExecutionConfig] = None, *, start_lock=None):
         """
         Initialize the experiment executor
         
@@ -125,6 +125,7 @@ class ExperimentExecutor:
         self.pre_execution = PreExecutionPipeline(self.db_manager)
         self.run_log_monitor = run_log_monitor
         self.launch_guard = launch_guard
+        self.start_lock = start_lock
         
         # Validate Hamilton installation
         if not os.path.exists(self.config.hxrun_path):
@@ -215,8 +216,6 @@ class ExperimentExecutor:
                     else:
                         result.error_message = NOT_REPORTED_COMPLETE
 
-            execution.hamilton_command = result.command_executed
-
             if result.success:
                 logger.info("Experiment completed successfully: %s", run_target.experiment_name)
                 execution.error_message = None
@@ -258,16 +257,16 @@ class ExperimentExecutor:
             raw_path = experiment.experiment_path or experiment.experiment_name
             method_path = resolve_experiment_path(raw_path, self.config)
 
-            if not method_path.exists():
-                return ExecutionResult(
-                    success=False,
-                    return_code=-1,
-                    stdout="",
-                    stderr="",
-                    execution_time_seconds=0,
-                    command_executed="",
-                    error_message=f"Method file not found: {method_path}"
-                )
+            try:
+                if terminate_schedule:
+                    with method_path.open("rb") as method:
+                        method.read(1)
+                elif not method_path.exists():
+                    raise FileNotFoundError
+            except OSError as exc:
+                reason = (f"Method file not found: {method_path}" if isinstance(exc, FileNotFoundError)
+                          else f"Cannot read method file {method_path}: {exc}")
+                return ExecutionResult(False, -1, "", "", 0, "", reason)
 
             experiment.experiment_path = str(method_path)
 
@@ -292,7 +291,11 @@ class ExperimentExecutor:
                     text=True,
                     creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
                 )
+                execution.hamilton_command = command_str
             
+            if self.start_lock:
+                self.start_lock.release_after_launch(process)
+
             try:
                 self.run_log_monitor.launched(execution.execution_id, process.pid)
             except Exception:

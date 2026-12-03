@@ -35,6 +35,11 @@ authoring steps are in [database_packages/README.md](../../../database_packages/
   **Assign connections** dialog for an installed package, opened from Database settings and
   Manage packages. It adds the **Writing connection** (operation accounts) for packages that
   write, and saves only the declared aliases.
+- `SqlAdministratorTasks.tsx`: the tasks that need a SQL administrator sign-in, typed per task and never kept:
+  **Find out why** after a refused sign-in, **Change password** for a read-only connection, and the optional
+  deletion of its SQL account on **Remove**. A new password is shown once and its dialog closes with Done only.
+  The administrator is sent to the diagnosis nested as `authority`, so its user name never replaces the account
+  being looked up.
 - `services/api.ts` supplies `databaseAPI`.
 
 ## Sections and access

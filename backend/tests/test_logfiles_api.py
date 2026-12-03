@@ -240,7 +240,7 @@ def test_hamilton_logfiles_source_shows_only_trc_and_blocks_other_preview(monkey
     assert "not enabled" in payload["message"].lower()
 
 
-def test_logfiles_remote_can_access_allowed_source_but_not_local_only(monkeypatch, tmp_path):
+def test_logfiles_remote_can_access_allowed_source_but_not_local_only(monkeypatch, tmp_path, tunnel_client):
     roots = _set_test_sources(monkeypatch, tmp_path)
     (roots["primary"] / "remote_ok.trc").write_text("remote ok", encoding="utf-8")
     (roots["secondary"] / "local_only.trc").write_text("local only", encoding="utf-8")
@@ -262,24 +262,17 @@ def test_logfiles_remote_can_access_allowed_source_but_not_local_only(monkeypatc
         },
     )
 
-    sources_response = client.get("/api/logfiles/sources", headers={"x-forwarded-for": "8.8.8.8"})
+    remote = tunnel_client(as_admin=True)
+    sources_response = remote.get("/api/logfiles/sources")
     assert sources_response.status_code == 200
     sources_payload = {item["id"]: item for item in sources_response.json()["data"]}
     assert sources_payload["python_log"]["permissions"]["can_access"] is True
     assert sources_payload["robotcontrol_logs"]["permissions"]["can_access"] is False
 
-    remote_ok_response = client.get(
-        "/api/logfiles/browse",
-        params={"source_id": "python_log"},
-        headers={"x-forwarded-for": "8.8.8.8"},
-    )
+    remote_ok_response = remote.get("/api/logfiles/browse", params={"source_id": "python_log"})
     assert remote_ok_response.status_code == 200
 
-    remote_blocked_response = client.get(
-        "/api/logfiles/browse",
-        params={"source_id": "robotcontrol_logs"},
-        headers={"x-forwarded-for": "8.8.8.8"},
-    )
+    remote_blocked_response = remote.get("/api/logfiles/browse", params={"source_id": "robotcontrol_logs"})
     assert remote_blocked_response.status_code == 403
 
 

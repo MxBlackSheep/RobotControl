@@ -48,6 +48,7 @@ import pyodbc
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from backend.lab_settings import get_setting
 from backend.api import backup as backup_api
 from backend.services import backup as backup_module
 from backend.services.auth import get_current_admin_user, get_current_user
@@ -75,7 +76,7 @@ def session_alive(connection):
 
 
 def run():
-    server = backup_module.settings.DB_CONFIG_PRIMARY["server"]
+    server = r'LOCALHOST\HAMILTON'
     database = f'RC_BackupCheck_{uuid.uuid4().hex[:8]}'
     checks, commands, created = [], [], []
     held = None
@@ -92,9 +93,8 @@ def run():
     def access():
         return sql(server, f"SELECT user_access_desc FROM sys.databases WHERE name = N'{database}'")
 
-    service = backup_module.BackupService()
-    service.database_name = database
-    service._sql_executor = backup_module.SqlCommandExecutor(server, database)
+    with patch.object(backup_module.settings, 'DB_CONFIG_PRIMARY', {'server': server, 'database': database}):
+        service = backup_module.BackupService()
     execute = service._sql_executor.execute
     def recording_execute(command, *, timeout=backup_module.BACKUP_TIMEOUT):
         commands.append((command, timeout))
@@ -112,7 +112,7 @@ def run():
     app.dependency_overrides[get_current_admin_user] = lambda: admin
 
     try:
-        if 'LOCAL_BACKUP_PATH' not in os.environ:
+        if Path(get_setting('backup_folder')) == ROOT / 'data/backups':
             check('default folder is <app root>/data/backups',
                   Path(service.backup_dir) == (ROOT / 'data/backups').resolve(), service.backup_dir)
 

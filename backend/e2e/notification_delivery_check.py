@@ -23,6 +23,7 @@ Alert layout, read back from the bytes the mail sink received:
 import argparse
 import email
 import email.policy
+import functools
 import html
 import json
 import re
@@ -31,6 +32,7 @@ import tempfile
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
+from smtplib import SMTP
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -219,120 +221,123 @@ def run_layout_checks(smtp, email_service, db, render):
 
 def run(baseline=False, render=None):
     results = []
-    with tempfile.TemporaryDirectory(prefix='rc-mail-') as folder, socketserver.ThreadingTCPServer(('127.0.0.1', 0), MailSink) as smtp:
+    with tempfile.TemporaryDirectory(prefix='rc-mail-') as folder, socketserver.ThreadingTCPServer(('127.0.0.1', 0), MailSink) as smtp, \
+            patch('backend.services.notifications.smtplib.SMTP', functools.partial(SMTP, local_hostname="localhost")):
         smtp.mode, smtp.messages, smtp.raw = 'sent', 0, []
         smtp.entered, smtp.release = threading.Event(), threading.Event()
         smtp.release.set()
         threading.Thread(target=smtp.serve_forever, daemon=True).start()
-        db = SQLiteSchedulingDatabase(str(Path(folder)/'schedule.db'))
-        schedule = ScheduledExperiment('fixture', 'Fixture', 'fixture.med', 'once', notification_contacts=['contact'])
-        contact = NotificationContact('contact', 'Fixture', 'accepted@example.com')
-        manager = SimpleNamespace(get_schedule_by_id=lambda key: schedule, get_notification_contacts=lambda **kw: [contact],
-            create_notification_log=db.create_notification_log, update_notification_log=db.update_notification_log,
-            get_notification_logs=db.get_notification_logs)
-        def email():
-            service = EmailNotificationService.__new__(EmailNotificationService)
-            service.config = EmailConfig('127.0.0.1', smtp.server_address[1], 'fixture', 'fixture', 'sender@example.com', [], [], False, False)
-            service.last_error = service._settings_error = None
-            service._smtp_timeout, service._smtp_retries, service._smtp_retry_delay = 3, 1, 0
-            return service
-        app = FastAPI()
-        app.include_router(scheduling.router)
-        app.dependency_overrides[get_current_user] = lambda: {'username': 'fixture', 'role': 'admin'}
-        with patch.object(scheduling, 'get_services', return_value=(None, manager, None)), patch.object(scheduling, 'EmailNotificationService', side_effect=email), patch('backend.services.scheduling.get_scheduling_database_manager', return_value=manager), TestClient(app, client=('127.0.0.1', 1234)) as client:
-            for status in ['pending', 'sent', 'error']:
-                db.create_notification_log(NotificationLogEntry('', None, None, 'seed', status))
-            records = client.get('/api/scheduling/notifications/logs').json()['data']
-            assert {r['status'] for r in records} == {'pending', 'sent', 'error'}
-            results.append('HTTP logs return pending, sent and error: passed')
-            for mode in ['sent', 'error']:
-                smtp.mode = mode
-                response = client.post('/api/scheduling/notifications/settings/test', json={'recipient': 'accepted@example.com'})
-                assert response.status_code == (200 if mode == 'sent' else 502), response.text
+        try:
+            db = SQLiteSchedulingDatabase(str(Path(folder)/'schedule.db'))
+            schedule = ScheduledExperiment('fixture', 'Fixture', 'fixture.med', 'once', notification_contacts=['contact'])
+            contact = NotificationContact('contact', 'Fixture', 'accepted@example.com')
+            manager = SimpleNamespace(get_schedule_by_id=lambda key: schedule, get_notification_contacts=lambda **kw: [contact],
+                create_notification_log=db.create_notification_log, update_notification_log=db.update_notification_log,
+                get_notification_logs=db.get_notification_logs)
+            def email():
+                service = EmailNotificationService.__new__(EmailNotificationService)
+                service.config = EmailConfig('127.0.0.1', smtp.server_address[1], 'fixture', 'fixture', 'sender@example.com', [], [], False, False)
+                service.last_error = service._settings_error = None
+                service._smtp_timeout, service._smtp_retries, service._smtp_retry_delay = 3, 1, 0
+                return service
+            app = FastAPI()
+            app.include_router(scheduling.router)
+            app.dependency_overrides[get_current_user] = lambda: {'username': 'fixture', 'role': 'admin'}
+            with patch.object(scheduling, 'get_services', return_value=(None, manager, None)), patch.object(scheduling, 'EmailNotificationService', side_effect=email), patch('backend.services.scheduling.get_scheduling_database_manager', return_value=manager), TestClient(app, client=('127.0.0.1', 1234)) as client:
+                for status in ['pending', 'sent', 'error']:
+                    db.create_notification_log(NotificationLogEntry('', None, None, 'seed', status))
                 records = client.get('/api/scheduling/notifications/logs').json()['data']
-                recorded = any(r['event_type'] == 'smtp_test' and r['status'] == mode for r in records)
-                results.append(f'SMTP test {mode} persisted: {recorded}')
+                assert {r['status'] for r in records} == {'pending', 'sent', 'error'}
+                results.append('HTTP logs return pending, sent and error: passed')
+                for mode in ['sent', 'error']:
+                    smtp.mode = mode
+                    response = client.post('/api/scheduling/notifications/settings/test', json={'recipient': 'accepted@example.com'})
+                    assert response.status_code == (200 if mode == 'sent' else 502), response.text
+                    records = client.get('/api/scheduling/notifications/logs').json()['data']
+                    recorded = any(r['event_type'] == 'smtp_test' and r['status'] == mode for r in records)
+                    results.append(f'SMTP test {mode} persisted: {recorded}')
+                    if not baseline:
+                        assert recorded
                 if not baseline:
-                    assert recorded
-            if not baseline:
-                smtp.mode = 'sent'
-                smtp.entered.clear(); smtp.release.clear()
-                responses = []
-                sender = threading.Thread(target=lambda: responses.append(client.post('/api/scheduling/notifications/send',
-                    json={'schedule_id':'fixture', 'subject':'Manual', 'body':'Fixture body'})))
-                sender.start()
-                try:
-                    assert smtp.entered.wait(3)
-                    rows = client.get('/api/scheduling/notifications/logs').json()['data']
-                    assert any(row['event_type']=='manual_email' and row['status']=='pending' for row in rows)
-                finally:
-                    smtp.release.set(); sender.join(5)
-                assert responses[0].status_code == 200
-                assert any(row.event_type=='manual_email' and row.status=='sent' for row in db.get_notification_logs())
-                results.append('Manual email pending during SMTP, then sent: passed')
-                recovery = SchedulingNotificationService.__new__(SchedulingNotificationService)
-                recovery.email = email()
-                recovery._manual_recovery_recipients = lambda schedule: ['accepted@example.com']
-                recovery.manual_recovery_required(schedule, note='Fixture', actor='fixture')
-                recovery.manual_recovery_cleared(schedule, note='Fixture', actor='fixture')
-                for event in ['manual_recovery_required','manual_recovery_cleared']:
-                    assert any(row.event_type==event and row.status=='sent' for row in db.get_notification_logs())
-                results.append('Recovery notifications recorded: passed')
-                # With no manual-recovery recipients, the real service mails the schedule's checked contacts only.
-                from backend.services.scheduling.database_manager import SchedulingDatabaseManager
-                checked_manager = SchedulingDatabaseManager.__new__(SchedulingDatabaseManager)
-                checked_manager.sqlite_db = db
-                for key in ('checked', 'review'):
-                    assert db.create_notification_contact(NotificationContact(key, key.title(), f'{key}@example.com'))
-                with db._get_connection() as conn:
-                    conn.execute("UPDATE NotificationContacts SET display_name='' WHERE contact_id='review'")
-                    conn.commit()
-                contacted = ScheduledExperiment('contacted', 'Contacted', 'contacted.med', 'once', notification_contacts=['checked', 'review'])
-                recovery = SchedulingNotificationService.__new__(SchedulingNotificationService)
-                recovery.email = email()
-                with patch('backend.services.scheduling.get_scheduling_database_manager', return_value=checked_manager):
-                    recovery.manual_recovery_required(contacted, note='Fixture', actor='fixture')
-                    recovery.manual_recovery_cleared(contacted, note='Fixture', actor='fixture')
-                for event in ['manual_recovery_required', 'manual_recovery_cleared']:
-                    row = next(row for row in db.get_notification_logs(event_type=event)
-                               if (row.metadata or {}).get('original_schedule_id') == 'contacted' or row.schedule_id == 'contacted')
-                    assert row.status == 'sent' and row.recipients == ['checked@example.com'], (event, row)
-                results.append('Recovery mail with no recovery recipients reaches checked contacts only: passed')
-                for subject in ['RobotControl SMTP test message', 'Manual']:
-                    message = next(m for m in (message_parts(raw)[0] for raw in smtp.raw) if m['Subject'] == subject)
-                    assert message.get_content_type() == 'text/plain' and not message.is_multipart(), subject
-                results.append('SMTP test and manual email stay plain text: passed')
-                run_layout_checks(smtp, email, db, render)
-                results.append('Alert and recovery emails: text and HTML parts with the same facts, escaped, recorded as text: passed')
-                from backend.services.notification_delivery import send_recorded
-                smtp.mode = 'partial'; partial = email(); before = smtp.messages
-                assert not send_recorded(partial, 'Partial', 'Fixture', event_type='partial_fixture',
-                    to=['accepted@example.com','refused@example.com'])
-                assert smtp.messages == before+1
-                assert any(row.event_type=='partial_fixture' and row.status=='partial' for row in db.get_notification_logs())
-                smtp.mode='sent'
-                original = manager.update_notification_log
-                manager.update_notification_log = lambda *args, **kw: False
-                before=smtp.messages; sent=email()
-                assert send_recorded(sent, 'Storage fault', 'Fixture', event_type='storage_fault', to=['accepted@example.com'])
-                assert smtp.messages==before+1 and sent.delivery_log_warning
-                manager.update_notification_log=original
-                results.append('Partial refusal and log-storage failure do not resend accepted email: passed')
-                # Exercise the existing scheduler owner: one event, one record, repeated dispatch deduplicates.
-                manager.notification_log_exists = db.notification_log_exists
-                engine=SchedulerEngine.__new__(SchedulerEngine)
-                engine.config=SimpleNamespace(enable_notifications=True)
-                engine.db_manager=manager
-                engine.get_notification_contact=lambda _: contact
-                engine.run_log_monitor=SimpleNamespace(snapshot=lambda _: None)
-                engine._notification_service=SimpleNamespace(schedule_alert=lambda *args, **kw: ScheduleAlertResult(True,'Automatic','Fixture',['accepted@example.com']))
-                execution=SimpleNamespace(execution_id='fixture-execution', pyhsl=None)
-                for _ in range(2):
-                    engine._dispatch_execution_notification(schedule, execution, event_type='automatic_fixture', context={}, contact_ids={'contact'})
-                rows=[row for row in db.get_notification_logs() if row.event_type=='automatic_fixture']
-                assert len(rows)==1 and rows[0].status=='sent'
-                results.append('Existing automatic-alert success and deduplication: passed')
-        smtp.shutdown()
+                    smtp.mode = 'sent'
+                    smtp.entered.clear(); smtp.release.clear()
+                    responses = []
+                    sender = threading.Thread(target=lambda: responses.append(client.post('/api/scheduling/notifications/send',
+                        json={'schedule_id':'fixture', 'subject':'Manual', 'body':'Fixture body'})))
+                    sender.start()
+                    try:
+                        assert smtp.entered.wait(3)
+                        rows = client.get('/api/scheduling/notifications/logs').json()['data']
+                        assert any(row['event_type']=='manual_email' and row['status']=='pending' for row in rows)
+                    finally:
+                        smtp.release.set(); sender.join(5)
+                    assert responses[0].status_code == 200
+                    assert any(row.event_type=='manual_email' and row.status=='sent' for row in db.get_notification_logs())
+                    results.append('Manual email pending during SMTP, then sent: passed')
+                    recovery = SchedulingNotificationService.__new__(SchedulingNotificationService)
+                    recovery.email = email()
+                    recovery._manual_recovery_recipients = lambda schedule: ['accepted@example.com']
+                    recovery.manual_recovery_required(schedule, note='Fixture', actor='fixture')
+                    recovery.manual_recovery_cleared(schedule, note='Fixture', actor='fixture')
+                    for event in ['manual_recovery_required','manual_recovery_cleared']:
+                        assert any(row.event_type==event and row.status=='sent' for row in db.get_notification_logs())
+                    results.append('Recovery notifications recorded: passed')
+                    # With no manual-recovery recipients, the real service mails the schedule's checked contacts only.
+                    from backend.services.scheduling.database_manager import SchedulingDatabaseManager
+                    checked_manager = SchedulingDatabaseManager.__new__(SchedulingDatabaseManager)
+                    checked_manager.sqlite_db = db
+                    for key in ('checked', 'review'):
+                        assert db.create_notification_contact(NotificationContact(key, key.title(), f'{key}@example.com'))
+                    with db._get_connection() as conn:
+                        conn.execute("UPDATE NotificationContacts SET display_name='' WHERE contact_id='review'")
+                        conn.commit()
+                    contacted = ScheduledExperiment('contacted', 'Contacted', 'contacted.med', 'once', notification_contacts=['checked', 'review'])
+                    recovery = SchedulingNotificationService.__new__(SchedulingNotificationService)
+                    recovery.email = email()
+                    with patch('backend.services.scheduling.get_scheduling_database_manager', return_value=checked_manager):
+                        recovery.manual_recovery_required(contacted, note='Fixture', actor='fixture')
+                        recovery.manual_recovery_cleared(contacted, note='Fixture', actor='fixture')
+                    for event in ['manual_recovery_required', 'manual_recovery_cleared']:
+                        row = next(row for row in db.get_notification_logs(event_type=event)
+                                   if (row.metadata or {}).get('original_schedule_id') == 'contacted' or row.schedule_id == 'contacted')
+                        assert row.status == 'sent' and row.recipients == ['checked@example.com'], (event, row)
+                    results.append('Recovery mail with no recovery recipients reaches checked contacts only: passed')
+                    for subject in ['RobotControl SMTP test message', 'Manual']:
+                        message = next(m for m in (message_parts(raw)[0] for raw in smtp.raw) if m['Subject'] == subject)
+                        assert message.get_content_type() == 'text/plain' and not message.is_multipart(), subject
+                    results.append('SMTP test and manual email stay plain text: passed')
+                    run_layout_checks(smtp, email, db, render)
+                    results.append('Alert and recovery emails: text and HTML parts with the same facts, escaped, recorded as text: passed')
+                    from backend.services.notification_delivery import send_recorded
+                    smtp.mode = 'partial'; partial = email(); before = smtp.messages
+                    assert not send_recorded(partial, 'Partial', 'Fixture', event_type='partial_fixture',
+                        to=['accepted@example.com','refused@example.com'])
+                    assert smtp.messages == before+1
+                    assert any(row.event_type=='partial_fixture' and row.status=='partial' for row in db.get_notification_logs())
+                    smtp.mode='sent'
+                    original = manager.update_notification_log
+                    manager.update_notification_log = lambda *args, **kw: False
+                    before=smtp.messages; sent=email()
+                    assert send_recorded(sent, 'Storage fault', 'Fixture', event_type='storage_fault', to=['accepted@example.com'])
+                    assert smtp.messages==before+1 and sent.delivery_log_warning
+                    manager.update_notification_log=original
+                    results.append('Partial refusal and log-storage failure do not resend accepted email: passed')
+                    # Exercise the existing scheduler owner: one event, one record, repeated dispatch deduplicates.
+                    manager.notification_log_exists = db.notification_log_exists
+                    engine=SchedulerEngine.__new__(SchedulerEngine)
+                    engine.config=SimpleNamespace(enable_notifications=True)
+                    engine.db_manager=manager
+                    engine.get_notification_contact=lambda _: contact
+                    engine.run_log_monitor=SimpleNamespace(snapshot=lambda _: None)
+                    engine._notification_service=SimpleNamespace(schedule_alert=lambda *args, **kw: ScheduleAlertResult(True,'Automatic','Fixture',['accepted@example.com']))
+                    execution=SimpleNamespace(execution_id='fixture-execution', pyhsl=None)
+                    for _ in range(2):
+                        engine._dispatch_execution_notification(schedule, execution, event_type='automatic_fixture', context={}, contact_ids={'contact'})
+                    rows=[row for row in db.get_notification_logs() if row.event_type=='automatic_fixture']
+                    assert len(rows)==1 and rows[0].status=='sent'
+                    results.append('Existing automatic-alert success and deduplication: passed')
+        finally:
+            smtp.shutdown()
     evidence = Path('test-output/database-verification')
     evidence.mkdir(parents=True, exist_ok=True)
     (evidence/('notification-baseline.json' if baseline else 'notification-results.json')).write_text(json.dumps(results, indent=2))

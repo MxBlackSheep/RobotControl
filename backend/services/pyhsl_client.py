@@ -1,9 +1,10 @@
 """Machine-token access to the local Run Control instance; never follows redirects."""
 import http.client
 import json
-import os
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from backend.lab_settings import pyhsl_install_folder
 
 
 class PyHslError(Exception):
@@ -22,18 +23,26 @@ class PyHslRefusal(PyHslError):
     """Run Control refused the request (HTTP 409)."""
 
 
-def pyhsl_data_directory():
-    override = os.environ.get('ROBOTCONTROL_PYHSL_DATA_DIR', '').strip()
-    if override:
-        return Path(override)
-    base = Path(r'C:\PyHSL')
-    try:
-        data = json.loads((base / 'current.json').read_text(encoding='utf-8')).get('data')
-        if isinstance(data, str) and data.strip():
-            return Path(data)
-    except (OSError, ValueError, AttributeError):
-        pass
-    return base / 'data'
+# Keep the selected Run Control instance stable while this server may own a run.
+PYHSL_INSTALL = pyhsl_install_folder()
+
+
+def pyhsl_install_directory():
+    return PYHSL_INSTALL
+
+
+def pyhsl_manifest(install):
+    manifest = json.loads((install / 'current.json').read_text(encoding='utf-8-sig'))
+    if not isinstance(manifest, dict):
+        raise ValueError('Invalid PyHSL current.json')
+    return manifest
+
+
+def pyhsl_data_directory(install=None):
+    data = pyhsl_manifest(install or pyhsl_install_directory()).get('data')
+    if not isinstance(data, str) or not data.strip():
+        raise ValueError('Missing PyHSL data folder')
+    return Path(data)
 
 
 class PyHslClient:
@@ -79,8 +88,8 @@ class PyHslClient:
             connection.close()
 
     def _discover(self):
-        folder = Path(self.data_dir or pyhsl_data_directory()) / 'sessions' / 'app'
         try:
+            folder = Path(self.data_dir or pyhsl_data_directory()) / 'sessions' / 'app'
             instance = json.loads((folder / 'instance.json').read_text(encoding='utf-8'))
             # Only these discovery fields are accessed. Bootstrap is never used.
             url = urlsplit(instance['url'])
@@ -92,7 +101,7 @@ class PyHslClient:
                 raise PyHslError('PyHSL discovery URL or identity is invalid')
         except OSError:
             raise PyHslUnavailable('PyHSL discovery is unavailable') from None
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             raise PyHslError('PyHSL discovery is invalid') from None
         health = self._request(url, '/api/v1/health')
         if not isinstance(health, dict) or health.get('instance_id') != instance_id:
@@ -105,23 +114,30 @@ class PyHslClient:
             raise PyHslError('PyHSL machine token is invalid') from None
         if not token or not token.isascii() or any(c.isspace() for c in token):
             raise PyHslError('PyHSL machine token is invalid')
-        return url, token
+        return url, token, health
 
     def get(self, path, *, timeout=None):
-        url, token = self._discover()
+        url, token, _ = self._discover()
         return self._request(url, '/api/v1' + path, token=token, timeout=timeout)
+
+    def get_run_monitor(self, run_id, after):
+        url, token, health = self._discover()
+        path = f'/api/v1/runs/{run_id}'
+        if health.get('monitor_reading') == 1:
+            path += f'/monitor?after={after}'
+        return self._request(url, path, token=token)
 
     def post(self, path, data, *, timeout=60):
         """Validate or start through the machine API; the monitor only reads."""
-        url, token = self._discover()
+        url, token, _ = self._discover()
         return self._request(url, '/api/v1' + path, token=token, method='POST', data=data, timeout=timeout)
 
     def get_report(self, run_id, *, max_bytes):
         """Read bounded HTML through the same discovery and token handling."""
-        url, token = self._discover()
+        url, token, _ = self._discover()
         return self._request(url, f'/api/v1/runs/{run_id}/report', token=token, max_bytes=max_bytes)
 
     def get_monitor_script(self, *, max_bytes):
         """Read the public script after verifying the discovered instance."""
-        url, _ = self._discover()
+        url, _, _ = self._discover()
         return self._request(url, '/monitor.js', max_bytes=max_bytes)

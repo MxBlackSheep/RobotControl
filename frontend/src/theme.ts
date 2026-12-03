@@ -33,7 +33,19 @@ export const layout = {
   contentMaxWidth: 1600,
   pagePhone: 16,
   gutter: 12,
+  /** Between panel groups on a page of groups (Settings, System status). */
+  group: 24,
   inset: 16,
+  /** Content width (the workspace container) below which a 3-span tile becomes 6 and every other span becomes 12. */
+  narrow: 1040,
+  /** Viewport height below which bounded panels stop bounding and the page scrolls. */
+  short: 600,
+  /** Narrowest field in a form's field grid. */
+  field: 320,
+  /** A bounded list never shows fewer rows than this before it scrolls. */
+  boundedRows: 5,
+  /** Tallest a screen-filling row or workspace grows (4K); above it the page background shows below. */
+  fillMax: 1400,
   header: 40,
   row: 40,
   touchRow: 44,

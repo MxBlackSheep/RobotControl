@@ -2,9 +2,9 @@ import { test, expect } from '@playwright/test';
 import { signIn } from './sign-in';
 import { mkdirSync } from 'node:fs';
 
-/** Failure cases for the Database Restore dialog, against faked API answers. The restore
+/** Failure cases for the Restore database dialog, against faked API answers. The restore
  * API answers a failed restore with HTTP 200 and { success: false, message, data }.
- * - A success:false answer for a browsed .bck shows "Restore Completed" or turns on
+ * - A success:false answer for a browsed .bck shows "Restore completed" or turns on
  *   maintenance mode, or hides the reason or recovery warnings.
  * - A failed restore closes the confirmation or clears its choices, so retrying means
  *   starting over.
@@ -14,7 +14,7 @@ import { mkdirSync } from 'node:fs';
  *   eventually display completion; the SQL check cannot detect a browser timeout.
  * - After "Got it" the browser still sends its own requests during the restore pause; the
  *   pause outlives a /health answer or ends before it or 60 s; a later restore shows no dialog.
- * - A dropped connection during restore reads "Restore Failed" (the restore may have run)
+ * - A dropped connection during restore reads "Restore failed" (the restore may have run)
  *   or is retried automatically.
  * - Stale listings must not change the backup being selected; navigating clears old
  *   selection, and slow responses must retain the next path draft.
@@ -37,12 +37,15 @@ async function openRestore(page: any, answer: any) {
   return sent;
 }
 
+/** The Backups list is a row per managed .bak file; choosing one opens its detail with Restore database. */
+const chooseBackup = (page: any, filename: string) => page.getByRole('button', { name: filename, exact: true }).click();
+
 async function confirmRestore(page: any) {
-  await page.getByRole('button', { name: 'Restore Database', exact: true }).click();
-  const confirm = page.getByRole('dialog').filter({ hasText: 'Confirmation Required' });
+  await page.getByRole('region', { name: 'Backup', exact: true }).getByRole('button', { name: 'Restore database', exact: true }).click();
+  const confirm = page.getByRole('dialog').filter({ hasText: 'What this restore will do' });
   await confirm.getByRole('checkbox').nth(0).check();
   await confirm.getByRole('checkbox').nth(1).check();
-  await confirm.getByRole('button', { name: 'Restore Database', exact: true }).click();
+  await confirm.getByRole('button', { name: 'Restore database', exact: true }).click();
   return confirm;
 }
 
@@ -50,14 +53,13 @@ test('failed .bck restore shows the reason and keeps the confirmation for retry'
   const warning = 'Database may still be in single-user mode';
   const failed = { success: false, message: 'Database restore failed', data: { success: false, error_details: 'SQL Server error: The media family on device is incorrectly formed.', warnings: [warning] } };
   const sent = await openRestore(page, failed);
-  await page.getByRole('tab', { name: 'Browse Files (.bck)' }).click();
-  await page.getByRole('button', { name: 'Browse', exact: true }).click();
+  await page.getByRole('button', { name: 'Browse files (.bck)…', exact: true }).click();
   await page.getByRole('button', { name: 'nightly.bck', exact: false }).click();
-  await page.getByRole('button', { name: 'Select File', exact: true }).click();
-  await expect(page.getByLabel('Selected .bck File')).toHaveValue(bckPath);
+  await page.getByRole('button', { name: 'Select file', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Backup', exact: true }).getByText(bckPath, { exact: true })).toBeVisible();
   const confirm = await confirmRestore(page);
 
-  const status = page.getByRole('dialog', { name: 'Restore Failed' });
+  const status = page.getByRole('dialog', { name: 'Restore failed' });
   for (const t of [failed.message, failed.data.error_details, warning]) await expect(status).toContainText(t);
   await page.screenshot({ path: `${evidence}/bck-failed.png`, animations: 'disabled' });
   await expect(page.getByText('Database Maintenance In Progress')).toHaveCount(0);
@@ -72,8 +74,7 @@ test('failed .bck restore shows the reason and keeps the confirmation for retry'
 test('slow successful restore stays pending, then shows warnings and maintenance', async ({ page }) => {
   const warning = 'Database connectivity check after restore timed out';
   const sent = await openRestore(page, { success: true, message: 'Database restored successfully', data: { warnings: [warning] } });
-  await page.getByRole('main').getByRole('combobox').click();
-  await page.getByRole('option', { name: bak.filename, exact: false }).click();
+  await chooseBackup(page, bak.filename);
   await page.route('**/api/admin/backup/restore', async route => {
     sent.push(route.request().postDataJSON());
     await new Promise(resolve => setTimeout(resolve, 12_000));
@@ -83,9 +84,9 @@ test('slow successful restore stays pending, then shows warnings and maintenance
   await page.waitForTimeout(10_500);
   await expect(confirm.getByRole('button', { name: 'Restoring...' })).toBeDisabled();
   await expect(confirm.getByRole('button', { name: 'Cancel', exact: true })).toBeDisabled();
-  await expect(page.getByText('Restore Failed')).toHaveCount(0);
+  await expect(page.getByText('Restore failed')).toHaveCount(0);
 
-  const dialog = page.getByRole('dialog', { name: 'Restore Completed with Warnings' });
+  const dialog = page.getByRole('dialog', { name: 'Restore completed with warnings' });
   await expect(dialog).toContainText(warning);
   await expect(page.getByText('Database Maintenance In Progress')).toBeVisible();
   await expect(confirm).toHaveCount(0);
@@ -104,17 +105,16 @@ test('the restore pause holds requests until the server answers, and each restor
   });
   await openRestore(page, { success: true, message: 'Database restored successfully', data: { warnings: [] } });
   const restore = async () => {
-    await page.getByRole('main').getByRole('combobox').click();
-    await page.getByRole('option', { name: bak.filename, exact: false }).click();
+    await chooseBackup(page, bak.filename);
     await confirmRestore(page);
-    await page.getByRole('dialog', { name: 'Restore Completed' }).getByRole('button', { name: 'Close' }).click();
+    await page.getByRole('dialog', { name: 'Restore completed' }).getByRole('button', { name: 'Close' }).click();
   };
   const pause = page.getByText('Database Maintenance In Progress');
   const createBackup = async () => {
-    await page.getByRole('button', { name: 'Create Managed Backup' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Create Managed Backup' });
-    await dialog.getByLabel('Backup Description').fill('After restore');
-    await dialog.getByRole('button', { name: 'Create Backup' }).click();
+    await page.getByRole('region', { name: 'Backups', exact: true }).getByRole('button', { name: 'Create backup', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Create backup' });
+    await dialog.getByLabel('Backup description').fill('After restore');
+    await dialog.getByRole('button', { name: 'Create backup', exact: true }).click();
     return dialog;
   };
 
@@ -131,9 +131,9 @@ test('the restore pause holds requests until the server answers, and each restor
   // The pause ends when the server answers its health probe.
   healthy = true;
   await page.clock.runFor(5000);
-  await dialog.getByRole('button', { name: 'Create Backup' }).click();
+  await dialog.getByRole('button', { name: 'Create backup', exact: true }).click();
   await expect.poll(() => created.length).toBe(1);
-  await page.getByRole('dialog', { name: 'Backup Created' }).getByRole('button', { name: 'Close' }).click();
+  await page.getByRole('dialog', { name: 'Backup created' }).getByRole('button', { name: 'Close' }).click();
 
   // A later restore opens the dialog again, and without an answer the pause ends after 60 s.
   healthy = false;
@@ -147,13 +147,12 @@ test('the restore pause holds requests until the server answers, and each restor
 
 test('a dropped connection during restore reports an unknown outcome and never retries', async ({ page }) => {
   const sent = await openRestore(page, { success: true });
-  await page.getByRole('main').getByRole('combobox').click();
-  await page.getByRole('option', { name: bak.filename, exact: false }).click();
+  await chooseBackup(page, bak.filename);
   await page.route('**/api/admin/backup/restore', route => { sent.push(route.request().postDataJSON()); return route.abort('connectionreset'); });
   await confirmRestore(page);
   const status = page.getByRole('dialog', { name: 'Restore outcome unknown' });
   await expect(status).toContainText('may still be running or may have finished');
-  await expect(page.getByText('Restore Failed')).toHaveCount(0);
+  await expect(page.getByText('Restore failed')).toHaveCount(0);
   await expect(page.getByText('Database Maintenance In Progress')).toHaveCount(0);
   await page.screenshot({ path: `${evidence}/outcome-unknown.png`, animations: 'disabled' });
   await page.waitForTimeout(1000);
@@ -178,11 +177,10 @@ test('backup selection survives stale listings and preserves the next path draft
       path: `${path}\\current.bck`, is_directory: false,
     }] } } });
   });
-  await page.getByRole('tab', { name: 'Browse Files (.bck)' }).click();
-  await page.getByRole('button', { name: 'Browse', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'Browse for .bck Backup Files' });
-  const input = dialog.getByLabel('Current Directory');
-  const select = dialog.getByRole('button', { name: 'Select File' });
+  await page.getByRole('button', { name: 'Browse files (.bck)…', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Browse for .bck backup files' });
+  const input = dialog.getByLabel('Current folder');
+  const select = dialog.getByRole('button', { name: 'Select file' });
   await dialog.getByRole('button', { name: 'current.bck', exact: false }).click();
   await expect(select).toBeEnabled();
   await input.fill('C:\\slow');
@@ -206,6 +204,6 @@ test('backup selection survives stale listings and preserves the next path draft
   await expect.poll(() => paths.at(-1)).toBe('D:\\next');
   await dialog.getByRole('button', { name: 'current.bck', exact: false }).click();
   await select.click();
-  await expect(page.getByLabel('Selected .bck File')).toHaveValue('D:\\next\\current.bck');
+  await expect(page.getByRole('region', { name: 'Backup', exact: true }).getByText('D:\\next\\current.bck', { exact: true })).toBeVisible();
   await page.screenshot({ path: `${evidence}/selected-backup-after-pending-listings.png`, animations: 'disabled' });
 });

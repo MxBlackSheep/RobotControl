@@ -121,6 +121,7 @@ class ScheduledExperiment:
     protocol_id: Optional[str] = None
     parameters: Dict[str, Any] = None
     protocol_revision: Optional[str] = None
+    inactive_reason: Optional[str] = None
     
     def __post_init__(self):
         """Initialize default values after creation"""
@@ -168,6 +169,7 @@ class ScheduledExperiment:
             "prerequisites": self.prerequisites,
             "preparation": self.preparation,
             "notification_contacts": self.notification_contacts,
+            "inactive_reason": self.inactive_reason,
             "recovery_required": self.recovery_required,
             "recovery_note": self.recovery_note,
             "recovery_marked_at": self.recovery_marked_at.isoformat() if self.recovery_marked_at else None,
@@ -231,6 +233,7 @@ class ScheduledExperiment:
             prerequisites=data.get("prerequisites", []),
             preparation=data.get("preparation"),
             notification_contacts=data.get("notification_contacts", []),
+            inactive_reason=data.get("inactive_reason"),
             recovery_required=data.get("recovery_required", False),
             recovery_note=data.get("recovery_note"),
             recovery_marked_at=recovery_marked_at,
@@ -503,6 +506,9 @@ class JobExecution:
     hamilton_command: Optional[str] = None
     created_at: Optional[datetime] = None
     pyhsl: Optional[Dict[str, Any]] = None
+    due_time: Optional[datetime] = None
+    cancelled_by: Optional[str] = None
+    schedule_snapshot: Optional[Dict[str, Any]] = None
     
     def __post_init__(self):
         """Initialize default values after creation"""
@@ -523,6 +529,9 @@ class JobExecution:
             "error_message": self.error_message,
             "hamilton_command": self.hamilton_command,
             "pyhsl": self.pyhsl,
+            "due_time": self.due_time.isoformat() if self.due_time else None,
+            "cancelled_by": self.cancelled_by,
+            "schedule_snapshot": self.schedule_snapshot,
             "created_at": self.created_at.isoformat() if self.created_at else None
         }
     
@@ -540,61 +549,9 @@ class JobExecution:
             error_message=data.get("error_message"),
             hamilton_command=data.get("hamilton_command"),
             pyhsl=json.loads(data['pyhsl']) if isinstance(data.get('pyhsl'), str) else data.get('pyhsl'),
+            due_time=parse_iso_datetime_to_local(data.get('due_time')),
+            cancelled_by=data.get('cancelled_by'),
+            schedule_snapshot=(json.loads(data['schedule_snapshot']) if isinstance(data.get('schedule_snapshot'), str)
+                               else data.get('schedule_snapshot')),
             created_at=parse_iso_datetime_to_local(data.get("created_at"))
-        )
-
-
-@dataclass
-class CalendarEvent:
-    """Frontend calendar event model for UI display"""
-    id: str
-    title: str
-    start: datetime
-    end: datetime
-    status: str  # 'scheduled', 'running', 'completed', 'conflict'
-    experiment_type: str
-    duration_estimate: int  # Minutes
-    can_edit: bool = True
-    
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "id": self.id,
-            "title": self.title,
-            "start": self.start.isoformat(),
-            "end": self.end.isoformat(),
-            "status": self.status,
-            "experiment_type": self.experiment_type,
-            "duration_estimate": self.duration_estimate,
-            "can_edit": self.can_edit
-        }
-    
-    @classmethod
-    def from_scheduled_experiment(cls, scheduled_exp: ScheduledExperiment, 
-                                  execution: Optional[JobExecution] = None) -> 'CalendarEvent':
-        """Create CalendarEvent from ScheduledExperiment"""
-        start_time = scheduled_exp.start_time or datetime.now()
-        end_time = start_time
-        if scheduled_exp.estimated_duration:
-            from datetime import timedelta
-            end_time = start_time + timedelta(minutes=scheduled_exp.estimated_duration)
-        
-        # Determine status from execution if available
-        status = "scheduled"
-        if execution:
-            if execution.status == "running":
-                status = "running"
-            elif execution.status == "completed":
-                status = "completed"
-            elif execution.status == "failed":
-                status = "conflict"  # Show failed as conflict for user attention
-        
-        return cls(
-            id=scheduled_exp.schedule_id,
-            title=scheduled_exp.experiment_name,
-            start=start_time,
-            end=end_time,
-            status=status,
-            experiment_type=scheduled_exp.experiment_name,
-            duration_estimate=scheduled_exp.estimated_duration,
-            can_edit=scheduled_exp.is_active
         )

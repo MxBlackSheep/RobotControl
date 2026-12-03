@@ -33,6 +33,7 @@ import SearchIcon from "@mui/icons-material/Search";
 import { databaseAPI } from "../services/api";
 import { InspectionName, pinnedBarSx, usePhoneWorkspace } from "./InspectionWorkspace";
 import { collectMatchingRows, formatExport } from "./databaseExport";
+import { PanelHeader } from "./PageLayout";
 import { fontMono, layout } from "../theme";
 type Filter = { column: string; operator: string; value: string };
 type Query = {
@@ -413,28 +414,16 @@ function TableView({
       </Box>
     </>
   );
+  // Wider screens: the table's name and Expand sit in the panel band, the search row under it.
+  const desktopBand = (
+    <PanelHeader
+      title={<Typography component="h2" noWrap title={tableName} sx={{ minWidth: 0, fontFamily: fontMono, fontSize: 14, fontWeight: 500 }}>{tableName}</Typography>}
+      actions={<Button size="small" ref={expanded ? undefined : expandButton} onClick={() => setExpanded((value) => !value)}>
+        {expanded ? "Close expanded table" : "Expand table"}
+      </Button>}
+    />
+  );
   const desktopHeader = (
-    <>
-        <Stack
-          direction="row"
-          gap={1}
-          alignItems="center"
-          justifyContent="space-between"
-        >
-          <Typography
-            component="h2"
-            sx={{ overflowWrap: "anywhere", minWidth: 0, fontFamily: fontMono, fontSize: 16, fontWeight: 500 }}
-          >
-            {tableName}
-          </Typography>
-          <Button
-            ref={expanded ? undefined : expandButton}
-            onClick={() => setExpanded((value) => !value)}
-            sx={{ flexShrink: 0 }}
-          >
-            {expanded ? "Close expanded table" : "Expand table"}
-          </Button>
-        </Stack>
         <Box
           component="form"
           onSubmit={(event) => {
@@ -467,7 +456,6 @@ function TableView({
           </Button>
           {moreButton}
         </Box>
-    </>
   );
   const scrollingTable = (
       <TableContainer
@@ -561,7 +549,7 @@ function TableView({
         minWidth: 0,
         minHeight: 0,
         overflow: flow ? "clip" : "auto",
-        borderRadius: 2,
+        borderRadius: `${layout.radius}px`,
         "& .MuiButton-root, & .MuiIconButton-root": {
           minHeight: 44,
           minWidth: 44,
@@ -569,6 +557,7 @@ function TableView({
         "& .MuiInputBase-root": { minHeight: 44 },
       }}
     >
+      {!phone && desktopBand}
       <Stack spacing={phone ? 1 : 0.5} sx={{ p: 1.5, flexShrink: 0 }}>
         {phone ? phoneHeader : desktopHeader}
         {error && (
