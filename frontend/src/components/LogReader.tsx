@@ -568,11 +568,13 @@ export default function LogReader({
   return (
     <>
       {/* The reader takes the workspace's bounded height and its text pane scrolls; Panel has no
-          non-deprecated option for that, so the body row is set here. */}
+          non-deprecated option for that, so the body row is set here. When that height is shorter
+          than the controls and the pane's minimum (a short phone with Find open), the body scrolls
+          so the section buttons stay reachable instead of being clipped. */}
       {!expanded && (
         <Panel title={name} label="Log reader" menuActions={menuActions} actions={bandActions} inset={false}
           sx={{ flex: 1, gridTemplateRows: `${layout.header}px auto minmax(0, 1fr)` }}
-          bodySx={{ display: "flex", flexDirection: "column" }}>
+          bodySx={{ display: "flex", flexDirection: "column", overflowY: "auto" }}>
           {body}
         </Panel>
       )}
