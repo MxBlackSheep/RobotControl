@@ -12,6 +12,7 @@ beforeEach(() => { vi.clearAllMocks(); vi.mocked(api.post).mockResolvedValue({ d
 it('requires a note and robot confirmation for a missing schedule, and never resumes on acknowledgement', async () => {
   const changed = vi.fn().mockResolvedValue(undefined);
   render(<RecoverySafetyPanel state={state} isLocal onChanged={changed} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open Original method' }));
   const acknowledge = screen.getByRole('button', { name: 'Acknowledge recovery' });
   expect((acknowledge as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole('checkbox'));
@@ -34,6 +35,7 @@ it('requires a separate confirmed Resume action', async () => {
 
 it('blocks controls on storage failure and hides them for remote sessions', () => {
   const { rerender } = render(<RecoverySafetyPanel state={{ ...state, storage_healthy: false }} isLocal onChanged={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open Original method' }));
   expect((screen.getByRole('button', { name: 'Acknowledge recovery' }) as HTMLButtonElement).disabled).toBe(true);
   expect((screen.getByRole('button', { name: 'Resume queued jobs' }) as HTMLButtonElement).disabled).toBe(true);
   rerender(<RecoverySafetyPanel state={state} isLocal={false} onChanged={vi.fn()} />);
@@ -45,6 +47,7 @@ it('refreshes after stale acknowledgement while preserving the error', async () 
   vi.mocked(api.post).mockRejectedValue({ response: { status: 409, data: { detail: 'Scheduler safety state changed' } } });
   const changed = vi.fn();
   render(<RecoverySafetyPanel state={state} isLocal onChanged={changed} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open Original method' }));
   fireEvent.click(screen.getByRole('checkbox'));
   fireEvent.change(screen.getByLabelText('Recovery note'), { target: { value: 'Checked' } });
   fireEvent.click(screen.getByRole('button', { name: 'Acknowledge recovery' }));

@@ -1,15 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import {
-  Accordion, AccordionDetails, AccordionSummary, Alert, Autocomplete, Button,
-  Card, CardContent, CardHeader, Chip, CircularProgress, Dialog, DialogActions,
-  DialogContent, DialogTitle, Divider, FormControlLabel, MenuItem, Stack, Switch,
+  Accordion, AccordionDetails, AccordionSummary, Alert, Autocomplete, Box, Button,
+  Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, MenuItem, Stack, Switch,
   TextField, Typography,
 } from '@mui/material';
 import { ExpandMore } from '@mui/icons-material';
 import { NotificationContact, NotificationSettings, NotificationSettingsUpdatePayload } from '../../types/scheduling';
 import { smtpDraft, smtpPayload, SmtpDraft, uniqueEmails, validEmail } from './smtpForm';
+import { FieldGrid, Panel, type Span } from '../PageLayout';
 
 interface Props {
+  span?: Span;
   settings: NotificationSettings | null;
   loading: boolean;
   onRefresh: () => Promise<{ settings?: NotificationSettings | null; error?: string }>;
@@ -21,7 +22,7 @@ interface Props {
 type Feedback = { severity: 'success' | 'error' | 'info' | 'warning'; message: string } | null;
 const messageOf = (error: unknown) => error instanceof Error ? error.message : 'The request failed. Please try again.';
 
-export default function NotificationEmailSettingsPanel({ settings, loading, onRefresh, onSave, onSendTest, contacts }: Props) {
+export default function NotificationEmailSettingsPanel({ span = 12, settings, loading, onRefresh, onSave, onSendTest, contacts }: Props) {
   const [saved, setSaved] = useState(settings);
   const [draft, setDraft] = useState(() => smtpDraft(settings));
   const [advanced, setAdvanced] = useState(() => smtpDraft(settings).customLogin || smtpDraft(settings).customSender);
@@ -31,6 +32,7 @@ export default function NotificationEmailSettingsPanel({ settings, loading, onRe
   const [testRecipient, setTestRecipient] = useState(settings?.sender || '');
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const initialized = useRef(Boolean(settings));
+  const formId = useId();
   const payload = smtpPayload(draft, saved);
   const dirty = JSON.stringify(payload) !== JSON.stringify(smtpPayload(smtpDraft(saved), saved));
   const disabled = loading || busy !== null;
@@ -114,23 +116,24 @@ export default function NotificationEmailSettingsPanel({ settings, loading, onRe
       ? 'A password is stored securely. Leave this blank to keep it.'
       : 'Use the SMTP or app password supplied by your email provider.';
 
+  // Fields sit in a field grid; Save and Discard in the footer, tied to the form by its id.
   return (
-    <Card sx={{ borderRadius: 2, width: '100%', maxWidth: 1000, mx: 'auto' }}>
-      <CardHeader title="Email delivery settings"
-        action={<Button disabled={disabled} onClick={() => dirty ? setConfirmDiscard(true) : void refresh()}>Refresh</Button>} />
-      <Divider />
-      <CardContent>
-        <Stack component="form" spacing={3} onSubmit={save} autoComplete="off">
-          {saved?.review_reason && <Alert severity="warning">Needs review: {saved.review_reason}</Alert>}
-          <Stack direction="row" alignItems="center" spacing={1}>
-            <Typography variant="h6">Sending account</Typography>
-            {dirty && <Chip size="small" color="warning" label="Unsaved changes" />}
-          </Stack>
-          <TextField label="Email account address" name="smtp-account-address" type="email" required fullWidth
+    <Panel span={span} title="Email delivery settings" description="How RobotControl sends those emails"
+      headerExtra={dirty && <Chip size="small" color="warning" label="Unsaved changes" />}
+      moreActions={[{ label: 'Refresh', disabled, onClick: () => dirty ? setConfirmDiscard(true) : void refresh() }]}
+      footer={<>
+        {saved?.updated_at && <Typography variant="caption" color="text.secondary" noWrap sx={{ minWidth: 0 }}>Last saved {new Date(saved.updated_at).toLocaleString()}{saved.updated_by && ` by ${saved.updated_by}`}</Typography>}
+        <Button size="small" disabled={disabled || !dirty} onClick={() => setConfirmDiscard(true)} sx={{ ml: 'auto' }}>Discard changes</Button>
+        <Button size="small" variant="contained" type="submit" form={formId} disabled={disabled || !dirty} startIcon={busy === 'save' ? <CircularProgress size={18} /> : undefined}>Save settings</Button>
+      </>}>
+      <Stack component="form" id={formId} spacing={2} onSubmit={save} autoComplete="off">
+        {saved?.review_reason && <Alert severity="warning">Needs review: {saved.review_reason}</Alert>}
+        <FieldGrid>
+          <TextField size="small" label="Email account address" name="smtp-account-address" type="email" required fullWidth
             value={draft.account} onChange={event => change('account', event.target.value)} disabled={disabled}
             placeholder="robot-alerts@example.com" helperText="Also the login and From address" />
-          <Stack spacing={1}>
-            <TextField label="App password / SMTP password" name="smtp-account-password" type="password" autoComplete="new-password" fullWidth
+          <Box sx={{ minWidth: 0 }}>
+            <TextField size="small" label="App password / SMTP password" name="smtp-account-password" type="password" autoComplete="new-password" fullWidth
               value={draft.password} disabled={disabled} helperText={passwordHelp}
               onChange={event => { change('password', event.target.value); change('passwordAction', event.target.value ? 'update' : 'keep'); }} />
             <Stack direction="row" spacing={1}>
@@ -139,67 +142,57 @@ export default function NotificationEmailSettingsPanel({ settings, loading, onRe
               {draft.passwordAction !== 'keep' && <Button size="small" disabled={disabled}
                 onClick={() => { change('password', ''); change('passwordAction', 'keep'); }}>Undo password change</Button>}
             </Stack>
-          </Stack>
-          <Divider />
-          <Typography variant="h6">Mail server</Typography>
-          <Stack direction={{ xs: 'column', md: 'row' }} spacing={2}>
-            <TextField label="Outgoing mail server (SMTP)" name="smtp-outgoing-server" required fullWidth disabled={disabled}
-              value={draft.host} onChange={event => change('host', event.target.value)} placeholder="smtp.example.com" />
-            <TextField label="Port" required type="number" disabled={disabled} sx={{ minWidth: 140 }}
+          </Box>
+          <TextField size="small" label="Outgoing mail server (SMTP)" name="smtp-outgoing-server" required fullWidth disabled={disabled}
+            value={draft.host} onChange={event => change('host', event.target.value)} placeholder="smtp.example.com" />
+          <Stack direction="row" spacing={2}>
+            <TextField size="small" label="Port" required type="number" disabled={disabled} sx={{ width: 120, flexShrink: 0 }}
               value={draft.port} onChange={event => change('port', event.target.value)} inputProps={{ min: 1, max: 65535, step: 1 }} />
+            <TextField size="small" select label="Connection security" disabled={disabled} value={draft.security} fullWidth
+              onChange={event => change('security', event.target.value as SmtpDraft['security'])}
+              helperText="SSL/TLS: 465 · STARTTLS: 587">
+              <MenuItem value="ssl">SSL/TLS</MenuItem><MenuItem value="starttls">STARTTLS</MenuItem><MenuItem value="none">None</MenuItem>
+            </TextField>
           </Stack>
-          <TextField select label="Connection security" fullWidth disabled={disabled} value={draft.security}
-            onChange={event => change('security', event.target.value as SmtpDraft['security'])}
-            helperText="SSL/TLS: 465 · STARTTLS: 587">
-            <MenuItem value="ssl">SSL/TLS</MenuItem><MenuItem value="starttls">STARTTLS</MenuItem><MenuItem value="none">None</MenuItem>
-          </TextField>
-          <Accordion expanded={advanced} onChange={(_, expanded) => setAdvanced(expanded)} disableGutters variant="outlined">
-            <AccordionSummary expandIcon={<ExpandMore />}><Typography>Advanced settings</Typography></AccordionSummary>
-            <AccordionDetails><Stack spacing={2}>
-              <FormControlLabel label="Different login username" control={<Switch disabled={disabled} checked={draft.customLogin}
-                onChange={(_, checked) => { if (checked && !draft.login) change('login', draft.account); change('customLogin', checked); }} />} />
-              {draft.customLogin && <TextField label="Mail-server login username" name="smtp-login-override" value={draft.login} disabled={disabled}
-                onChange={event => change('login', event.target.value)} helperText="Blank uses the From address" />}
-              <FormControlLabel label="Different From address" control={<Switch disabled={disabled} checked={draft.customSender}
-                onChange={(_, checked) => { if (checked && !draft.sender) change('sender', draft.account); change('customSender', checked); }} />} />
-              {draft.customSender && <TextField label="From email address" type="email" required disabled={disabled} value={draft.sender}
-                onChange={event => change('sender', event.target.value)} helperText="Your provider must allow it" />}
-              <Divider />
-              <Typography variant="subtitle1">Manual-recovery notifications</Typography>
-              <Autocomplete multiple freeSolo options={recoveryOptions} value={draft.recipients} disabled={disabled}
-                onChange={(_, values) => change('recipients', uniqueEmails(values))}
-                renderOption={(optionProps, email) => <li {...optionProps}>{contacts.find(contact => contact.email_address === email)?.display_name || 'Custom recipient'} — {email}</li>}
-                renderInput={params => <TextField {...params} label="Manual-recovery recipients"
-                  helperText="Blank uses the schedule's contacts" />} />
-            </Stack></AccordionDetails>
-          </Accordion>
-          {feedback && <Alert severity={feedback.severity} sx={{ whiteSpace: 'pre-line' }}>{feedback.message}</Alert>}
-          <Stack direction="row" spacing={1} justifyContent="flex-end" flexWrap="wrap">
-            <Button disabled={disabled || !dirty} onClick={() => setConfirmDiscard(true)}>Discard changes</Button>
-            <Button variant="contained" type="submit" disabled={disabled || !dirty} startIcon={busy === 'save' ? <CircularProgress size={18} /> : undefined}>Save settings</Button>
-          </Stack>
-          {saved?.updated_at && <Typography variant="caption" color="text.secondary">Last saved {new Date(saved.updated_at).toLocaleString()}{saved.updated_by && ` by ${saved.updated_by}`}</Typography>}
+        </FieldGrid>
+        <Accordion expanded={advanced} onChange={(_, expanded) => setAdvanced(expanded)} disableGutters variant="outlined">
+          <AccordionSummary expandIcon={<ExpandMore />}><Typography>Advanced settings</Typography></AccordionSummary>
+          <AccordionDetails><Stack spacing={2}>
+            <FormControlLabel label="Different login username" control={<Switch disabled={disabled} checked={draft.customLogin}
+              onChange={(_, checked) => { if (checked && !draft.login) change('login', draft.account); change('customLogin', checked); }} />} />
+            {draft.customLogin && <TextField size="small" label="Mail-server login username" name="smtp-login-override" value={draft.login} disabled={disabled}
+              onChange={event => change('login', event.target.value)} helperText="Blank uses the From address" />}
+            <FormControlLabel label="Different From address" control={<Switch disabled={disabled} checked={draft.customSender}
+              onChange={(_, checked) => { if (checked && !draft.sender) change('sender', draft.account); change('customSender', checked); }} />} />
+            {draft.customSender && <TextField size="small" label="From email address" type="email" required disabled={disabled} value={draft.sender}
+              onChange={event => change('sender', event.target.value)} helperText="Your provider must allow it" />}
+            <Divider />
+            <Typography variant="subtitle1">Manual-recovery notifications</Typography>
+            <Autocomplete multiple freeSolo options={recoveryOptions} value={draft.recipients} disabled={disabled}
+              onChange={(_, values) => change('recipients', uniqueEmails(values))}
+              renderOption={(optionProps, email) => <li {...optionProps}>{contacts.find(contact => contact.email_address === email)?.display_name || 'Custom recipient'} — {email}</li>}
+              renderInput={params => <TextField {...params} size="small" label="Manual-recovery recipients"
+                helperText="Blank uses the schedule's contacts" />} />
+          </Stack></AccordionDetails>
+        </Accordion>
+        {feedback && <Alert severity={feedback.severity} sx={{ whiteSpace: 'pre-line' }}>{feedback.message}</Alert>}
+        {/* A test email goes through the saved settings only. */}
+        {dirty && <Alert severity="info">Save your changes before sending a test email.</Alert>}
+        <Stack direction="row" spacing={1} alignItems="flex-start">
+          <TextField size="small" label="Send test to" type="email" fullWidth value={testRecipient} disabled={disabled}
+            onChange={event => setTestRecipient(event.target.value)} />
+          <Button variant="outlined" sx={{ flexShrink: 0, minHeight: 40 }} disabled={disabled || dirty || !saved?.host || !validEmail(testRecipient)}
+            onClick={sendTest} startIcon={busy === 'test' ? <CircularProgress size={18} /> : undefined}>
+            {busy === 'test' ? 'Sending…' : 'Send test email'}
+          </Button>
         </Stack>
-        <Divider sx={{ my: 3 }} />
-        <Stack spacing={2}>
-          <Typography variant="h6">Test email</Typography>
-          {dirty && <Alert severity="info">Save your changes before sending a test email.</Alert>}
-          <Stack direction={{ xs: 'column', md: 'row' }} spacing={2}>
-            <TextField label="Send test to" type="email" fullWidth value={testRecipient} disabled={disabled}
-              onChange={event => setTestRecipient(event.target.value)} />
-            <Button variant="outlined" sx={{ minWidth: 180 }} disabled={disabled || dirty || !saved?.host || !validEmail(testRecipient)}
-              onClick={sendTest} startIcon={busy === 'test' ? <CircularProgress size={18} /> : undefined}>
-              {busy === 'test' ? 'Sending…' : 'Send test email'}
-            </Button>
-          </Stack>
-          {testFeedback && <Alert severity={testFeedback.severity} sx={{ whiteSpace: 'pre-line' }}>{testFeedback.message}</Alert>}
-        </Stack>
-      </CardContent>
+        {testFeedback && <Alert severity={testFeedback.severity} sx={{ whiteSpace: 'pre-line' }}>{testFeedback.message}</Alert>}
+      </Stack>
       <Dialog open={confirmDiscard} onClose={() => setConfirmDiscard(false)} aria-labelledby="discard-email-title">
         <DialogTitle id="discard-email-title">Discard unsaved email settings?</DialogTitle>
         <DialogContent>Your entries will be replaced with the saved settings. If loading fails, your entries will be kept.</DialogContent>
         <DialogActions><Button autoFocus onClick={() => setConfirmDiscard(false)}>Keep editing</Button><Button onClick={refresh}>Discard and reload</Button></DialogActions>
       </Dialog>
-    </Card>
+    </Panel>
   );
 }

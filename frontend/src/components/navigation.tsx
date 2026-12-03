@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import { useSearchParams } from 'react-router-dom';
-import { Dashboard, Storage, Schedule, Videocam, Science, Build, Description, MonitorHeart, AdminPanelSettings } from '@mui/icons-material';
+import { Dashboard, PlayCircleOutline, Storage, Schedule, Videocam, Science, Build, Description, MonitorHeart, AdminPanelSettings } from '@mui/icons-material';
 export type NavigationUser = { role?: string; session_is_local?: boolean } | null;
 /** Roles that may open a page; any other page is open to every signed-in role. The server still refuses what a role may not do. */
 const pageRoles: Record<string, string[]> = { '/scheduling': ['admin', 'user'], '/pyhsl': ['admin', 'user'], '/labware': ['admin', 'user'], '/admin': ['admin'] };
@@ -9,21 +9,20 @@ export const canOpen = (path: string, user: NavigationUser) => !pageRoles[path] 
 /** The server's answer for this session (lab PC or tunnel); with no answer the session only watches. */
 export const isLocalUser = (user: NavigationUser) => user?.session_is_local === true;
 export const schedulingSections = [
-  { id: 'schedules', label: 'Schedules', index: 0 }, { id: 'methods', label: 'Methods', index: 6, local: true },
+  { id: 'schedules', label: 'Schedules', index: 0 }, { id: 'runs', label: 'Runs', index: 2 },
+  { id: 'methods', label: 'Methods', index: 6, local: true },
   { id: 'experiments', label: 'Experiments', index: 7, local: true, admin: true },
-  { id: 'calendar', label: 'Calendar', index: 2 }, { id: 'history', label: 'History', index: 3 },
-  { id: 'archived', label: 'Archived', index: 4 }, { id: 'recovery', label: 'Recovery', index: 1 },
-  { id: 'notifications', label: 'Notifications', index: 5, admin: true },
+  { id: 'recovery', label: 'Recovery', index: 1 },
 ];
 /** `source` names the log source a Logs section shows. */
 export type Section = {id: string; label: string; index: number; local?: boolean; admin?: boolean; adminOrLocal?: boolean; source?: string};
 export const sectionRegistry: Record<string, Section[]> = {
   '/scheduling': schedulingSections,
-  '/database': [{id: 'tables', label: 'Tables', index: 0}, {id: 'procedures', label: 'Stored procedures', index: 1}, {id: 'restore', label: 'Restore', index: 2, adminOrLocal: true}, {id: 'operations', label: 'Operations', index: 3, local: true, admin: true}, {id: 'retrieval', label: 'Data retrieval', index: 4}, {id: 'packages', label: 'Manage packages', index: 5, local: true, admin: true}, {id: 'settings', label: 'Database settings', index: 6, local: true, admin: true}],
-  '/camera': [{id: 'live', label: 'Live view', index: 0}, {id: 'archive', label: 'Video archive', index: 1}],
+  '/database': [{id: 'tables', label: 'Tables', index: 0}, {id: 'procedures', label: 'Stored procedures', index: 1}, {id: 'tools', label: 'Tools', index: 3}, {id: 'restore', label: 'Backups', index: 2, adminOrLocal: true}, {id: 'packages', label: 'Packages', index: 5, local: true, admin: true}],
+  '/camera': [{id: 'live', label: 'Live view', index: 0}, {id: 'archive', label: 'Video archive', index: 1}, {id: 'setup', label: 'Camera setup', index: 2, admin: true}],
   '/labware': [{id: 'tips', label: 'Tip tracking', index: 0}, {id: 'cytomat', label: 'Cytomat', index: 1}],
   '/logfile': [{id: 'python', label: 'Python logs', index: 0, source: 'python_log'}, {id: 'hamilton', label: 'Hamilton traces', index: 1, source: 'hamilton_logfiles'}, {id: 'robotcontrol', label: 'RobotControl logs', index: 2, adminOrLocal: true, source: 'robotcontrol_logs'}],
-  '/admin': [{id: 'users', label: 'User accounts', index: 0}, {id: 'password-resets', label: 'Password reset requests', index: 1}, {id: 'storage', label: 'Storage health', index: 2, local: true}],
+  '/admin': [{id: 'users', label: 'Users', index: 0}, {id: 'settings', label: 'Settings', index: 1}, {id: 'storage', label: 'Storage health', index: 2, local: true}],
 };
 const roleAllows = (section: Section, user: NavigationUser) => !section.admin || user?.role === 'admin';
 /** Whether this user has the section only on the RobotControl computer. */
@@ -40,7 +39,8 @@ export const localOnlySections = (path: string, user: NavigationUser) => {
 export const allowedSchedulingSections = (user: NavigationUser) => allowedSections('/scheduling', user);
 export const moduleSectionUrl = (path: string, index: number) => index === 0 ? path : `${path}?section=${sectionRegistry[path]?.find(section => section.index === index)?.id || ''}`;
 export const navigationItems = [
-  { label: 'Overview', path: '/', icon: Dashboard }, { label: 'Database', path: '/database', icon: Storage },
+  { label: 'Overview', path: '/', icon: Dashboard }, { label: 'PyHSL run', path: '/pyhsl', icon: PlayCircleOutline },
+  { label: 'Database', path: '/database', icon: Storage },
   { label: 'Scheduling', path: '/scheduling', icon: Schedule },
   { label: 'Camera', path: '/camera', icon: Videocam }, { label: 'Labware', path: '/labware', icon: Science },
   { label: 'Maintenance', path: '/maintenance', icon: Build }, { label: 'Logs', path: '/logfile', icon: Description },
@@ -72,7 +72,7 @@ export const phoneBack = (path: string) => {
 export const moreItems: PhoneLink[] = [
   { label: 'Tip racks', to: '/labware' }, { label: 'Cytomat', to: '/labware?section=cytomat' },
   { label: 'Run logs', to: '/logfile?section=hamilton' }, { label: 'Database tables', to: '/database' },
-  { label: 'Reports', to: '/database?section=retrieval' }, { label: 'System status', to: '/system-status' }, { label: 'Account', to: '/account' },
+  { label: 'Reports', to: '/database?section=tools' }, { label: 'System status', to: '/system-status' }, { label: 'Account', to: '/account' },
 ];
 export const visibleMoreItems = (user: NavigationUser) => moreItems.filter(permitted(user));
 /** The More entry for a page and section, so the page is titled with the name that was tapped. */

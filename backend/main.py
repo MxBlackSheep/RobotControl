@@ -22,7 +22,6 @@ import sys
 import argparse
 from pathlib import Path
 from contextlib import asynccontextmanager
-from typing import Optional
 import threading
 import hashlib
 import mimetypes
@@ -33,6 +32,7 @@ project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, project_root)
 
 # Import our simplified API routers
+from backend.lab_settings import get_setting
 from backend.version import __version__
 from backend.api.database import router as database_router
 from backend.api.database_tools import router as database_tools_router
@@ -47,6 +47,7 @@ from backend.api.camera import router as camera_router
 from backend.api.scheduling import router as scheduling_router
 from backend.api.sqlite_health import router as sqlite_health_router
 from backend.api.system import router as system_router
+from backend.api.settings import router as settings_router
 from backend.api.labware import router as labware_router
 from backend.api.maintenance import router as maintenance_router
 from backend.api.logfiles import router as logfiles_router
@@ -61,25 +62,7 @@ from backend.api.response_formatter import ResponseFormatter
 EMBEDDED_MODE = is_compiled_mode()
 
 from backend.utils.logging_setup import setup_logging
-from backend.legacy_settings import lab_setting
 
-
-def _env_scheduler_autostart_delay(name: str, default: int) -> Optional[int]:
-    """Parse scheduler auto-start delay from environment."""
-    raw = lab_setting(name)
-    if raw is None:
-        return default
-    raw = raw.strip()
-    if not raw:
-        return default
-    lowered = raw.lower()
-    if lowered in {"disable", "disabled", "off", "none", "never"}:
-        return None
-    try:
-        value = int(raw)
-        return max(0, value)
-    except ValueError:
-        return default
 
 data_paths = get_path_manager()
 logs_dir = data_paths.logs_path
@@ -120,10 +103,8 @@ for logger_name in backend_loggers:
     target_logger.setLevel(verbosity_overrides.get(logger_name, logging.INFO))
     target_logger.propagate = True
 
-_SCHEDULER_AUTOSTART_DELAY_SECONDS: Optional[int] = _env_scheduler_autostart_delay(
-    "ROBOTCONTROL_SCHEDULER_AUTOSTART_DELAY_SECONDS",
-    60,
-)
+_scheduler_delay = get_setting("scheduler_start_delay")
+_SCHEDULER_AUTOSTART_DELAY_SECONDS = None if _scheduler_delay == "Off" else int(_scheduler_delay.split()[0])
 
 
 def configure_uvicorn_logging(handlers=logging_handlers) -> None:
@@ -192,6 +173,7 @@ async def lifespan(app: FastAPI):
     from backend.services.auth_upgrade import upgrade_auth_settings
 
     scheduler_task = None
+    access_task = None
     diagnostics = None
     app.state.shutdown_complete.clear()
     try:
@@ -229,8 +211,16 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             logger.warning("Failed to start HxRun maintenance enforcer: %s", exc)
         get_pyhsl_monitor().start()
+        from backend.services.access_accounts import get_access_accounts
+        access_task = asyncio.create_task(get_access_accounts().run())
         yield
     finally:
+        if access_task:
+            access_task.cancel()
+            try:
+                await access_task
+            except asyncio.CancelledError:
+                pass
         if scheduler_task:
             scheduler_task.cancel()
             try:
@@ -312,8 +302,14 @@ async def require_request_header(request: Request, call_next):
 
 app.middleware("http")(require_request_header)
 
+from backend.services.access_accounts import AccessEntrance, LocalEntrance
+from backend.api.access_accounts import router as access_accounts_router
+app.add_middleware(LocalEntrance)
+tunnel_app = AccessEntrance(app)
+
 # Include API routers
 app.include_router(auth_router)
+app.include_router(access_accounts_router)
 app.include_router(pyhsl_router)
 app.include_router(database_router)
 app.include_router(database_tools_router)
@@ -323,6 +319,7 @@ app.include_router(admin_router, prefix="/api/admin", tags=["admin"])
 app.include_router(backup_router, prefix="/api/admin/backup", tags=["backup", "admin"])
 app.include_router(monitoring_router, prefix="/api/monitoring", tags=["monitoring"])
 app.include_router(system_router, tags=["system"])
+app.include_router(settings_router)
 app.include_router(logfiles_router, tags=["logfiles"])
 app.include_router(scheduling_router, tags=["scheduling"])
 app.include_router(sqlite_health_router)
@@ -405,6 +402,8 @@ Examples:
                        help='Port to run the server on (default: 8005)')
     parser.add_argument('--host', type=str, default="0.0.0.0",
                        help='Host to bind the server to (default: 0.0.0.0)')
+    parser.add_argument('--tunnel-port', type=int, default=8006,
+                        help='Loopback-only Cloudflare tunnel entrance (default: 8006)')
     parser.add_argument('--version', action='version', version=f"RobotControl {__version__}")
     
     parser.add_argument("--resource-diagnostics", action="store_true", help="Record resource diagnostics")
@@ -424,7 +423,24 @@ Examples:
             server.should_exit = True
         tray.start(stop_server)
     try:
-        server.run()
+        tunnel = uvicorn.Server(uvicorn.Config(
+            app=tunnel_app, host='127.0.0.1', port=args.tunnel_port, lifespan='off',
+            access_log=False, proxy_headers=False, log_config=None, timeout_graceful_shutdown=5,
+        ))
+        async def serve():
+            # The primary owns service startup/shutdown. Wait for it before accepting tunnel requests.
+            primary = asyncio.create_task(server.serve())
+            remote = None
+            try:
+                while not server.started and not primary.done():
+                    await asyncio.sleep(.05)
+                if server.started:
+                    remote = asyncio.create_task(tunnel.serve())
+                    await asyncio.wait((primary, remote), return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                tunnel.should_exit = server.should_exit = True
+                await asyncio.gather(primary, *([remote] if remote else []))
+        asyncio.run(serve())
     finally:
         if tray:
             tray.stop()

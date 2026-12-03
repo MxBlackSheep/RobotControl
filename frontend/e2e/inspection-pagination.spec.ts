@@ -5,7 +5,7 @@ import { signIn } from './sign-in';
  * - First, Last and page jump never produce an invalid page, including for empty tables
  *   or a shrinking row count. On a phone they stay reachable (bar, then More > Page and rows). A failed page or filter request keeps the previous rows
  *   with their own page labels; Retry uses the requested query and current filters.
- * - SQL Top/Bottom/Go to line/Find reach the last line without repeated scrolling, keep
+ * - SQL Go to line (in More) and Find reach the last and first lines without repeated scrolling, keep
  *   reader state, and stay reachable on a phone.
  */
 test.beforeEach(async ({page}) => {
@@ -60,19 +60,22 @@ test('phone paging bar and Page and rows reach every page', async ({page}, info)
   await info.attach('phone-paging',{body:await page.screenshot(),contentType:'image/png'});
 });
 
-test('SQL Bottom, Top, line jump and Find work at phone size', async ({page},info) => {
+test('SQL last line, first line, line jump and Find work at phone size', async ({page},info) => {
   await page.setViewportSize({width:390,height:844});
   await page.goto('/database?section=procedures');
   await page.getByRole('button',{name:/LongDefinition/}).click();
   const reader=page.getByRole('region',{name:'SQL definition',exact:true});
-  await page.getByRole('button',{name:'Go to bottom',exact:true}).click();
+  const goToLine=async(line:number)=>{
+    await page.getByRole('button',{name:'More SQL options'}).click();
+    await page.getByRole('menuitem',{name:'Go to line'}).click();
+    await page.getByRole('spinbutton',{name:'Line number'}).fill(String(line));
+    await page.getByRole('button',{name:'Go to line',exact:true}).click();
+  };
+  await goToLine(300);
   await expect.poll(()=>reader.evaluate(element=>element.scrollTop+element.clientHeight>=element.scrollHeight-2)).toBe(true);
-  await page.getByRole('button',{name:'Go to top',exact:true}).click();
+  await goToLine(1);
   await expect.poll(()=>reader.evaluate(element=>element.scrollTop)).toBe(0);
-  await page.getByRole('button',{name:'More SQL options'}).click();
-  await page.getByRole('menuitem',{name:'Go to line'}).click();
-  await page.getByRole('spinbutton',{name:'Line number'}).fill('250');
-  await page.getByRole('button',{name:'Go to line',exact:true}).click();
+  await goToLine(250);
   await expect.poll(()=>reader.evaluate(element=>element.scrollTop)).toBeGreaterThan(0);
   await page.getByRole('button',{name:'Find in SQL',exact:true}).click();
   await page.getByRole('textbox',{name:'Find in SQL',exact:true}).fill('Line 299');

@@ -37,6 +37,8 @@ async def get_connection_context(request: Request) -> ConnectionContext:
     real address after it), so any non-loopback entry or proxy header means remote.
     The app disables Uvicorn peer rewriting.
     """
+    if request.scope.get('state', {}).get('access_user'):
+        return ConnectionContext(request.headers.get('cf-connecting-ip'), False, 'remote')
     peer_ip = normalize_ip(request.client.host) if request.client else None
     forwarded_for = [
         address

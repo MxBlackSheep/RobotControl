@@ -31,7 +31,15 @@ and [machine-token permissions](https://github.com/MxBlackSheep/pyhsl/blob/main/
 `state` describes the service. A `running` reading means the service answered.
 It can answer with the Run Control operator window closed. `run` is the
 newest row without a terminal status, shown with its raw status, so an unfamiliar
-status never reads as finished. The monitor reports `not_running` if the connection
+status never reads as finished. `last_run` has the same fields and selects the newest
+row by `created_at` across all statuses. When the last run ends, `run` becomes null
+and `last_run` still identifies it. Run Control rebuilds its default History list
+from retained journals after a restart. A recorded run counts even if it ended
+before its first operation. Validation alone and Start requests refused before a
+run record exists add no row. An empty list, an unavailable or invalid reading,
+or a reading older than 60 seconds gives `last_run: null`.
+
+The monitor reports `not_running` if the connection
 or discovery file is unavailable, the client cannot open or read the machine-token
 file, or the health response fails to match the instance ID in the discovery file.
 Timeouts, rejected credentials and other invalid responses produce `unknown`.
@@ -70,13 +78,19 @@ matches; any other method is `runner: 'venus'`. The path layout is not a PyHSL
 contract; if it changes, Overview falls back to showing the method file name.
 
 Remote admin and user sessions can read `/api/pyhsl/deck`,
-`/api/pyhsl/monitor.js`, `/api/pyhsl/runs/{run_id}` and its `/report`. Run IDs must
+`/api/pyhsl/monitor.js`, `/api/pyhsl/runs/{run_id}/monitor` and
+`/api/pyhsl/runs/{run_id}/report`. Run IDs must
 be 32 lowercase hex characters. Unavailable, refused and timed-out reads return 503, 404
 and 504; other upstream errors return 502.
 
 Deck and run responses relay the complete upstream JSON bodies unchanged, subject
 to the client's machine-token redaction, for PyHSL's Monitoring API view on the Run
-page; no field is filtered or derived. Run polling does not request the review list.
+page. The run monitor accepts an integer `after` of zero or greater (default zero,
+HTTP 422 for invalid values). When discovery health reports `monitor_reading: 1`,
+the relay reads `/api/v1/runs/{run_id}/monitor?after=n` with that cursor.
+Otherwise it reads `/api/v1/runs/{run_id}` for the whole run. Only the monitor
+reading has `operation_count`. Each poll relays one fresh response without merging,
+caching, filtering or requesting the review list.
 RobotControl passes `current.requested_at`, `wait.remaining_seconds` and `server_time`
 through to PyHSL's monitor bundle without using them itself.
 

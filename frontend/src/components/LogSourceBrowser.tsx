@@ -30,7 +30,7 @@ import {
   BrowseOptions,
 } from "../services/logFileApi";
 import InspectionWorkspace, { LoadMoreBar, usePhoneWorkspace } from "./InspectionWorkspace";
-import { EmptyPanel, Panel } from "./PageLayout";
+import { Panel } from "./PageLayout";
 import LogReader, { LogSelection } from "./LogReader";
 import { fontMono } from "../theme";
 import { requestErrorMessage } from "../services/requestError";
@@ -77,8 +77,15 @@ export default function LogSourceBrowser({
     [filtersOpen, setFiltersOpen] = useState(false),
     [listMenu, setListMenu] = useState<HTMLElement | null>(null);
   const phone = usePhoneWorkspace();
-  const [selected, setSelected] = useState<LogSelection | null>(null),
+  // The reader opens the log last read from this source on this browser, else the first file listed.
+  const lastReadKey = `log-last-read:${source.id}`;
+  const [selected, setSelected] = useState<LogSelection | null>(() => {
+    try { return JSON.parse(localStorage.getItem(lastReadKey) || "null"); } catch { return null; }
+  }),
     [reading, setReading] = useState(false);
+  useEffect(() => {
+    try { if (selected) localStorage.setItem(lastReadKey, JSON.stringify(selected)); } catch { /* Remembering is a convenience. */ }
+  }, [lastReadKey, selected]);
   const [detailVisible, setDetailVisible] = useState(false);
   const listIdentity = useRef(root);
   const current = listing?.location || intent.location;
@@ -114,6 +121,9 @@ export default function LogSourceBrowser({
           setReading(false);
           listIdentity.current = location;
         }
+        const first = result.items.find((item) => !item.is_directory && item.extension?.toLowerCase() !== ".zip");
+        if (first && !location.folder && !location.archive)
+          setSelected((open) => open ?? { name: first.name, relative: first.name, archive: "", entry: "" });
         setListing((previous) => {
           // Files can shift between pages while new logs arrive; list each one once.
           const kept = append && previous && same(previous.location, location) ? previous.items : [];
@@ -230,75 +240,60 @@ export default function LogSourceBrowser({
     .split("/")
     .filter(Boolean);
   const hasShortcuts = !!source.shortcuts?.length;
+  // The folder path: in the band beside "Files", or on its own line under the shortcuts.
+  const path = (
+    <Breadcrumbs
+      aria-label="Log folder"
+      maxItems={3}
+      sx={{
+        flex: hasShortcuts ? undefined : "1 1 0",
+        minWidth: 0,
+        "& .MuiBreadcrumbs-ol": { flexWrap: "nowrap" },
+        "& .MuiBreadcrumbs-li": { minWidth: 0 },
+        "& button": {
+          maxWidth: "100%",
+          display: "block",
+          whiteSpace: "nowrap",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+        },
+      }}
+    >
+      <Button onClick={() => browse(root)}>{source.label}</Button>
+      {current.archive && (
+        <Button onClick={() => browse({ ...current, entry: "" })}>
+          {current.archive.split("/").pop()}
+        </Button>
+      )}
+      {parts.map((part, index) => (
+        <Button
+          key={index}
+          onClick={() =>
+            browse(
+              current.archive
+                ? { ...current, entry: parts.slice(0, index + 1).join("/") }
+                : { ...root, folder: parts.slice(0, index + 1).join("/") },
+            )
+          }
+        >
+          {part}
+        </Button>
+      ))}
+    </Breadcrumbs>
+  );
   const selector = (
     <Panel
       title="Files"
-      fill
+      bounded
       inset={false}
       sx={{ flex: 1 }}
       bodySx={{ display: "flex", flexDirection: "column" }}
-    >
-      <Stack
-        direction="row"
-        gap={0.5}
-        flexWrap="wrap"
-        alignItems="center"
-        sx={{ px: 1.5, py: 0.5, minHeight: 40, borderBottom: 1, borderColor: "surface.rowLine" }}
-      >
-        {hasShortcuts && <ButtonGroup size="small" variant="outlined" aria-label="Log folders">
-          {source.shortcuts.map((shortcut) => (
-            <Button
-              key={shortcut.label}
-              onClick={() => browse({ ...root, folder: shortcut.relative_path })}
-            >
-              {shortcut.label}
-            </Button>
-          ))}
-        </ButtonGroup>}
-        {/* With shortcuts the path gets its own line; without them it shares the row with Up and Refresh. */}
-        {hasShortcuts && <Box sx={{ flex: 1 }} />}
-        <Breadcrumbs
-          aria-label="Log folder"
-          maxItems={3}
-          sx={{
-            order: hasShortcuts ? 1 : 0,
-            flex: hasShortcuts ? "0 0 100%" : "1 1 0",
-            minWidth: 0,
-            "& .MuiBreadcrumbs-ol": { flexWrap: "nowrap" },
-            "& .MuiBreadcrumbs-li": { minWidth: 0 },
-            "& button": {
-              maxWidth: "100%",
-              display: "block",
-              whiteSpace: "nowrap",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-            },
-          }}
-        >
-          <Button onClick={() => browse(root)}>{source.label}</Button>
-          {current.archive && (
-            <Button onClick={() => browse({ ...current, entry: "" })}>
-              {current.archive.split("/").pop()}
-            </Button>
-          )}
-          {parts.map((part, index) => (
-            <Button
-              key={index}
-              onClick={() =>
-                browse(
-                  current.archive
-                    ? { ...current, entry: parts.slice(0, index + 1).join("/") }
-                    : { ...root, folder: parts.slice(0, index + 1).join("/") },
-                )
-              }
-            >
-              {part}
-            </Button>
-          ))}
-        </Breadcrumbs>
+      headerExtra={!hasShortcuts && path}
+      actions={<>
         <Tooltip title="Up one folder">
           <span>
             <IconButton
+              size="small"
               aria-label="Up"
               disabled={(!current.folder && !current.archive) || listLoading}
               onClick={up}
@@ -308,7 +303,7 @@ export default function LogSourceBrowser({
           </span>
         </Tooltip>
         {phone ? <>
-          <IconButton aria-label="More file options" aria-haspopup="menu" aria-expanded={!!listMenu} onClick={(event) => setListMenu(event.currentTarget)}>
+          <IconButton size="small" aria-label="More file options" aria-haspopup="menu" aria-expanded={!!listMenu} onClick={(event) => setListMenu(event.currentTarget)}>
             <MoreVert fontSize="small" />
           </IconButton>
           <Menu anchorEl={listMenu} open={!!listMenu} onClose={() => setListMenu(null)}>
@@ -318,6 +313,7 @@ export default function LogSourceBrowser({
         </> : <Tooltip title="Refresh files">
           <span>
             <IconButton
+              size="small"
               aria-label="Refresh files"
               disabled={listLoading}
               onClick={refresh}
@@ -326,7 +322,24 @@ export default function LogSourceBrowser({
             </IconButton>
           </span>
         </Tooltip>}
-      </Stack>
+      </>}
+    >
+      {hasShortcuts && <Stack
+        gap={0.5}
+        sx={{ px: 1.5, py: 0.5, borderBottom: 1, borderColor: "surface.rowLine" }}
+      >
+        <ButtonGroup size="small" variant="outlined" aria-label="Log folders" sx={{ alignSelf: "flex-start" }}>
+          {source.shortcuts.map((shortcut) => (
+            <Button
+              key={shortcut.label}
+              onClick={() => browse({ ...root, folder: shortcut.relative_path })}
+            >
+              {shortcut.label}
+            </Button>
+          ))}
+        </ButtonGroup>
+        {path}
+      </Stack>}
       {listError && (
         <Alert severity="error">
           {listError}
@@ -478,7 +491,7 @@ export default function LogSourceBrowser({
         onBack={() => setReading(false)}
         onDetailVisibilityChange={setDetailVisible}
       >
-        {selected ? (
+        {selected && (
           <LogReader
             key={selectedKey}
             sourceId={source.id}
@@ -486,8 +499,6 @@ export default function LogSourceBrowser({
             active={active}
             visibleInWorkspace={detailVisible}
           />
-        ) : (
-          <EmptyPanel>Choose a file to read it.</EmptyPanel>
         )}
       </InspectionWorkspace>
     </>

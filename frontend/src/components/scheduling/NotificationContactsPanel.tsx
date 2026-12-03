@@ -2,10 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   Box,
   Button,
-  Card,
-  CardContent,
-  CardHeader,
-  Chip,
   CircularProgress,
   Dialog,
   DialogActions,
@@ -15,15 +11,8 @@ import {
   IconButton,
   Stack,
   Switch,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
   TextField,
   Tooltip,
-  Typography,
 } from '@mui/material';
 import {
   Delete as DeleteIcon,
@@ -33,8 +22,14 @@ import { NotificationContact, NotificationContactPayload } from '../../types/sch
 import StatusDialog, { StatusMessage } from '../StatusDialog';
 import StatusChip from '../StatusChip';
 import ReviewReason from '../ReviewReason';
+import { EmptyRow, ListRow, Panel, type Span } from '../PageLayout';
+import { layout } from '../../theme';
+
+// Name, email, status, then Edit and Delete.
+const contactColumns = 'minmax(0, 1fr) minmax(0, 1.4fr) auto 72px';
 
 interface NotificationContactsPanelProps {
+  span?: Span;
   contacts: NotificationContact[];
   onRefresh: (includeInactive: boolean) => Promise<{ contacts?: NotificationContact[]; error?: string }>;
   onCreate: (payload: NotificationContactPayload) => Promise<{ contact?: NotificationContact; error?: string }>;
@@ -54,6 +49,7 @@ const defaultForm: NotificationContactPayload = {
 const emailRegex = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 const NotificationContactsPanel: React.FC<NotificationContactsPanelProps> = ({
+  span = 12,
   contacts,
   onRefresh,
   onCreate,
@@ -242,99 +238,40 @@ const NotificationContactsPanel: React.FC<NotificationContactsPanelProps> = ({
 
   return (
     <>
-      <Card sx={{ borderRadius: 2 }}>
-        <CardHeader
-          title="Notification Contacts"
-          action={
-            <Stack direction="row" spacing={1} alignItems="center">
-              <FormControlLabel
-                control={
-                  <Switch
-                    size="small"
-                    checked={includeInactive}
-                    onChange={(event) => handleToggleInactive(event.target.checked)}
-                  />
-                }
-                label="Show inactive"
-              />
-              <Button startIcon={refreshing ? <CircularProgress size={16} /> : undefined} onClick={() => handleRefresh(includeInactive)} disabled={refreshing}>Refresh</Button>
-            </Stack>
-          }
-        />
-        <CardContent sx={{ pt: 0 }}>
-          <Stack spacing={2.5}>
-            <Box display="flex" justifyContent="flex-end">
-              <Button variant="contained" onClick={handleOpenCreate}>
-                Add Contact
-              </Button>
-            </Box>
-
-            {sortedContacts.length === 0 ? (
-              <Box
-                sx={{
-                  border: 1,
-                  borderColor: 'divider',
-                  borderRadius: 2,
-                  p: 3,
-                  textAlign: 'center',
-                }}
-              >
-                <Typography variant="body2" color="text.secondary">
-                  No contacts.
-                </Typography>
+      {/* Show inactive, Refresh and Add contact stay together in the band. */}
+      <Panel span={span} title="Notification Contacts" description="Who gets emails about scheduled runs" inset={false}
+        actions={<>
+          <FormControlLabel sx={{ mr: 0, '& .MuiFormControlLabel-label': { fontSize: 13, whiteSpace: 'nowrap' } }}
+            control={<Switch size="small" checked={includeInactive} onChange={(event) => handleToggleInactive(event.target.checked)} />}
+            label="Show inactive" />
+          <Button size="small" startIcon={refreshing ? <CircularProgress size={16} /> : undefined} onClick={() => handleRefresh(includeInactive)} disabled={refreshing}>Refresh</Button>
+          <Button size="small" variant="contained" onClick={handleOpenCreate}>Add contact</Button>
+        </>}>
+        <Box role="list" aria-label="Notification contacts">
+          {sortedContacts.map((contact) => (
+            <ListRow role="listitem" key={contact.contact_id} columns={contactColumns}
+              sx={contact.review_reason ? { height: 'auto', minHeight: layout.row, py: 0.5 } : undefined}>
+              <Box component="span" title={contact.display_name}>
+                {contact.display_name}
+                {contact.review_reason && <ReviewReason reason={contact.review_reason} />}
               </Box>
-            ) : (
-              <TableContainer tabIndex={0} aria-label="Notification contacts"><Table size="small">
-                <TableHead>
-                  <TableRow>
-                    <TableCell>Name</TableCell>
-                    <TableCell>Email</TableCell>
-                    <TableCell>Status</TableCell>
-                    <TableCell align="right">Actions</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {sortedContacts.map((contact) => (
-                    <TableRow key={contact.contact_id} hover>
-                      <TableCell>
-                        <Typography variant="body2">{contact.display_name}</Typography>
-                        {contact.review_reason && <ReviewReason reason={contact.review_reason} />}
-                      </TableCell>
-                      <TableCell>
-                        <Typography variant="body2" color="text.secondary">
-                          {contact.email_address}
-                        </Typography>
-                      </TableCell>
-                      <TableCell>
-                        {contact.review_reason ? <StatusChip tone="attention" label="Needs review" /> : (
-                          <Chip
-                            label={contact.is_active ? 'Active' : 'Inactive'}
-                            color={contact.is_active ? 'success' : 'default'}
-                            size="small"
-                          />
-                        )}
-                      </TableCell>
-                      <TableCell align="right">
-                        <Stack direction="row" spacing={0.75} justifyContent="flex-end">
-                          <Tooltip title="Edit contact">
-                            <IconButton size="small" onClick={() => handleOpenEdit(contact)}>
-                              <EditIcon fontSize="small" />
-                            </IconButton>
-                          </Tooltip>
-                          <Tooltip title="Delete contact">
-                            <IconButton size="small" onClick={() => handleDelete(contact)}>
-                              <DeleteIcon fontSize="small" />
-                            </IconButton>
-                          </Tooltip>
-                        </Stack>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table></TableContainer>
-            )}
-          </Stack>
-        </CardContent>
+              <Box component="span" title={contact.email_address} sx={{ color: 'text.secondary' }}>{contact.email_address}</Box>
+              <Box component="span">
+                {contact.review_reason ? <StatusChip tone="attention" label="Needs review" />
+                  : <StatusChip tone={contact.is_active ? 'completed' : 'neutral'} label={contact.is_active ? 'Active' : 'Inactive'} />}
+              </Box>
+              <Stack direction="row" spacing={0.5} justifyContent="flex-end">
+                <Tooltip title="Edit contact">
+                  <IconButton size="small" aria-label={`Edit ${contact.display_name}`} onClick={() => handleOpenEdit(contact)}><EditIcon fontSize="small" /></IconButton>
+                </Tooltip>
+                <Tooltip title="Delete contact">
+                  <IconButton size="small" aria-label={`Delete ${contact.display_name}`} onClick={() => handleDelete(contact)}><DeleteIcon fontSize="small" /></IconButton>
+                </Tooltip>
+              </Stack>
+            </ListRow>
+          ))}
+          {sortedContacts.length === 0 && <EmptyRow>No contacts.</EmptyRow>}
+        </Box>
 
       <Dialog open={dialogOpen} onClose={saving ? undefined : resetDialog} fullWidth maxWidth="sm" sx={{ '@media (max-width: 599px)': { '& .MuiDialog-paper': { m: 0, width: '100%', maxWidth: '100%', height: '100dvh', maxHeight: '100dvh', borderRadius: 0 } } }}>
         <DialogTitle>{editingContact ? 'Edit Contact' : 'Add Contact'}</DialogTitle>
@@ -375,11 +312,11 @@ const NotificationContactsPanel: React.FC<NotificationContactsPanelProps> = ({
             startIcon={saving ? <CircularProgress size={18} /> : undefined}
             disabled={saving}
           >
-            {editingContact ? 'Save Changes' : 'Create Contact'}
+            {editingContact ? 'Save changes' : 'Create contact'}
           </Button>
         </DialogActions>
       </Dialog>
-      </Card>
+      </Panel>
       <StatusDialog status={status} onClose={() => setStatus(null)} />
     </>
   );

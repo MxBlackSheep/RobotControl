@@ -5,8 +5,10 @@ import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import StatusDialog from '../components/StatusDialog';
 import UserManagement from '../components/UserManagement';
+import SettingsSection from '../components/SettingsSection';
 import SQLiteHealthPanel from '../components/SQLiteHealthPanel';
 
+/** Everything an admin manages, one section each: Users (accounts and reset requests), Settings, Storage health. */
 const AdminPage: React.FC = () => {
   const { user } = useAuth();
   const [section] = useModuleSection('/admin', user);
@@ -18,7 +20,8 @@ const AdminPage: React.FC = () => {
 
       <StatusDialog status={error ? { title: 'Server Error', message: error, severity: 'error' } : null} onClose={() => setError(null)} />
 
-      {section !== 2 && <UserManagement section={section} onError={setError} />}
+      {section === 0 && <UserManagement onError={setError} />}
+      {section === 1 && <SettingsSection />}
       {section === 2 && <SQLiteHealthPanel />}
     </PageContent>
   );

@@ -1,14 +1,14 @@
 import { Button, Stack, Typography } from '@mui/material';
 import { Link } from 'react-router-dom';
 import StatusChip from '../StatusChip';
-import { DetailTitle, Panel } from '../PageLayout';
+import { DetailTitle, Panel, type Span } from '../PageLayout';
 import { fontMono } from '../../theme';
 import type { PyHslStatus } from '../../hooks/usePyHslStatus';
 
 const label = (text: string) => text.charAt(0).toUpperCase() + text.slice(1).replace(/_/g, ' ');
 
 /** Shown only while Run Control has something to report: an active run, a review or an unknown state. */
-export default function PyHslPanel({ status, span, canOpen }: { status: PyHslStatus | null; span?: number; canOpen?: boolean }) {
+export default function PyHslPanel({ status, span, canOpen }: { status: PyHslStatus | null; span?: Span; canOpen?: boolean }) {
   if (!status) return null;
   const { reviews, state } = status;
   // A scheduled run is already in Now running; this panel is for runs a person started.

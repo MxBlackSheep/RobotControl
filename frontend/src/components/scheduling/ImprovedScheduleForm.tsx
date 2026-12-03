@@ -9,6 +9,13 @@ import { isLocalUser } from '../navigation';
 import PreparationStepField from './PreparationStepField';
 import PyHslProtocolField, { type CheckedProtocol } from './PyHslProtocolField';
 import type { LibraryMethod, NotificationContact, PreparationStep, ScheduledExperiment, ScheduleFormValues, ScheduleRunner, ScheduleType, TimeoutAction } from '../../types/scheduling';
+
+/** PyHSL's whole-minute estimate in PyHSL's own words: "Under 1 min", "About 42 min", "About 2 h 10 min", "About 2 h". */
+const aboutMinutes = (minutes: number) => {
+  if (minutes < 1) return 'Under 1 min';
+  const hours = Math.floor(minutes / 60), rest = Math.round(minutes % 60);
+  return hours ? `About ${hours} h${rest ? ` ${rest} min` : ''}` : `About ${rest} min`;
+};
 import { StatusMessage } from '../StatusDialog';
 import {
   Dialog,
@@ -118,10 +125,14 @@ interface ImprovedScheduleFormProps {
   /** A library method a new schedule starts from. */
   method?: LibraryMethod;
   preparation?: PreparationStep;
+  /** A PyHSL protocol and inputs a new schedule starts from. */
+  protocol?: { protocol_id: string; parameters: Record<string, unknown> };
   onClose: () => void;
   onSubmit: (values: ScheduleFormValues) => Promise<void>;
   contacts: NotificationContact[];
   catalogueVersion?: number;
+  /** Which run a save changes, kept current while the editor is open. */
+  runLine?: string | null;
 }
 
 /**
@@ -132,16 +143,18 @@ const ImprovedScheduleForm: React.FC<ImprovedScheduleFormProps> = ({
   schedule,
   method,
   preparation,
+  protocol,
   onClose,
   onSubmit,
   contacts,
   catalogueVersion = 0,
+  runLine,
 }) => {
   const { user } = useAuth();
   const mode = schedule ? 'edit' : 'create';
   const [protocolChecked, setProtocolChecked] = useState(false);
   const canEditPreparation = user?.role === 'admin' && isLocalUser(user);
-  const [initialDraft] = useState(() => ({...startingDraft(schedule, method), ...(!schedule && preparation ? {preparation} : {})}));
+  const [initialDraft] = useState(() => ({...startingDraft(schedule, method), ...(!schedule && preparation ? {preparation} : {}), ...(!schedule && protocol ? { runner: 'pyhsl' as const, mode: 'simulation' as const, ...protocol } : {})}));
   const [formData, setFormData] = useState<Draft>(initialDraft);
   // The interval is stored once (interval_hours); only whether Custom is chosen is kept apart.
   const [customInterval, setCustomInterval] = useState(() => !intervalPresets.some(preset => preset.hours === initialDraft.interval_hours));
@@ -215,11 +228,20 @@ const ImprovedScheduleForm: React.FC<ImprovedScheduleFormProps> = ({
   useEffect(() => { void loadExperiments(); }, [catalogueVersion, loadExperiments]);
 
   const pyhsl = formData.runner === 'pyhsl';
+  // Thirds with an interval field, halves without.
+  const intervalColumns = formData.schedule_type === 'interval' ? 4 : 6;
   const chooseRunner = (runner: ScheduleRunner) => setFormData(prev => runner === 'pyhsl'
     ? { ...prev, runner, mode: 'simulation', experiment_path: '', experiment_name: '', timeout_action: 'continue', timeout_cleanup_experiment_name: null, timeout_cleanup_experiment_path: null }
     : { ...prev, runner, mode: 'real', experiment_name: '', protocol_id: undefined, parameters: undefined });
+  // The duration is typed, or PyHSL's estimate for the checked protocol and inputs when the protocol gives estimates.
+  const [durationSource, setDurationSource] = useState<'typed' | 'protocol'>('typed');
+  const [estimate, setEstimate] = useState<Pick<CheckedProtocol, 'estimate' | 'estimated_minutes' | 'estimate_reason'> | null>(null);
+  const protocolEstimate = estimate?.estimated_minutes ?? null;
+  const offersEstimate = pyhsl && estimate?.estimate === true;
+  const fromProtocol = offersEstimate && durationSource === 'protocol' && protocolEstimate !== null;
   const handleProtocolChange = (protocol_id: string, parameters: Record<string, unknown>, checked: CheckedProtocol | null) => {
     setProtocolChecked(!!checked);
+    setEstimate(checked);
     setFormData(prev => ({ ...prev, protocol_id, parameters, experiment_name: checked?.name ?? prev.experiment_name }));
   };
 
@@ -259,7 +281,7 @@ const ImprovedScheduleForm: React.FC<ImprovedScheduleFormProps> = ({
     if (!Number.isInteger(formData.log_inactivity_threshold_minutes) || formData.log_inactivity_threshold_minutes <= 0) {
       newErrors.push('Log inactivity threshold must be a positive whole number of minutes');
     }
-    if (formData.estimated_duration <= 0) {
+    if (!fromProtocol && formData.estimated_duration <= 0) {
       newErrors.push('Estimated duration must be greater than 0');
     }
 
@@ -299,7 +321,7 @@ const ImprovedScheduleForm: React.FC<ImprovedScheduleFormProps> = ({
       return null;
     }
 
-    return { ...formData, schedule_type: formData.schedule_type };
+    return { ...formData, schedule_type: formData.schedule_type, ...(fromProtocol && protocolEstimate !== null ? { estimated_duration: protocolEstimate } : {}) };
   };
 
   const handleSubmit = async () => {
@@ -345,6 +367,7 @@ const ImprovedScheduleForm: React.FC<ImprovedScheduleFormProps> = ({
 
       <DialogContent dividers id="schedule-dialog-description">
         <Stack spacing={3}>
+          {runLine && <Alert severity="info">{runLine}</Alert>}
           {notice && <Alert severity={notice.severity} onClose={() => setNotice(null)} sx={{ whiteSpace: 'pre-line' }}>{notice.message}</Alert>}
           {/* Experiment Selection Section */}
           <Box component="section">
@@ -358,8 +381,8 @@ const ImprovedScheduleForm: React.FC<ImprovedScheduleFormProps> = ({
                   <ToggleButton value="venus">VENUS method</ToggleButton>
                   <ToggleButton value="pyhsl">PyHSL protocol</ToggleButton>
                 </ToggleButtonGroup>
-                {pyhsl && <PyHslProtocolField protocolId={formData.protocol_id ?? ''} parameters={formData.parameters ?? {}} mode={formData.mode} disabled={loading} onChange={handleProtocolChange}
-                  onModeChange={mode => setFormData(prev => ({ ...prev, mode }))} />}
+                {pyhsl && <Box><PyHslProtocolField protocolId={formData.protocol_id ?? ''} parameters={formData.parameters ?? {}} mode={formData.mode} disabled={loading} onChange={handleProtocolChange}
+                  onModeChange={mode => setFormData(prev => ({ ...prev, mode }))} /></Box>}
                 {!pyhsl && <><Box display="flex" alignItems="center" gap={1}>
                   <Box ref={experimentControlRef} sx={{ flex: 1 }}><MethodPicker methods={experiments} value={formData.experiment_path} label="Choose method" onChange={handleExperimentSelect} disabled={loading || scanning} /></Box>
                   <Tooltip title="Refresh method library">
@@ -375,9 +398,44 @@ const ImprovedScheduleForm: React.FC<ImprovedScheduleFormProps> = ({
                 {formData.experiment_path && <Box><Typography variant="body2">{formData.experiment_name}</Typography><Details>{formData.experiment_path}</Details></Box>}
                 {!loading && !!formData.experiment_path && !experiments.some(exp => exp.path === formData.experiment_path) &&
                   <Alert severity="warning">This saved path is not in the current available method library. It may be archived or unavailable. Your selection is preserved; review it in Methods before changing it.</Alert>}
+                <Box sx={{ alignSelf: 'flex-start' }}>
+                  <Typography variant="body2" color="text.secondary" sx={{ mb: 0.75 }}>Mode</Typography>
+                  <ToggleButtonGroup exclusive size="small" color="primary" aria-label="Mode" value={formData.mode} disabled={loading}
+                    onChange={(_, value) => { if (value) setFormData(prev => ({ ...prev, mode: value })); }}>
+                    <ToggleButton value="simulation">Simulation</ToggleButton>
+                    <ToggleButton value="real">Real</ToggleButton>
+                  </ToggleButtonGroup>
+                </Box>
                 </>}
 
-                <TextField
+                {/* A protocol that cannot estimate ahead says so (its reason, e.g. "Varies by round") beside typed minutes. */}
+                {pyhsl && protocolChecked && !offersEstimate ? <Box>
+                  <Typography variant="body2" color="text.secondary" sx={{ mb: 0.75 }}>Estimated duration</Typography>
+                  <Stack direction="row" alignItems="center" gap={2} flexWrap="wrap">
+                    <TextField size="small" label="Minutes" type="number" value={formData.estimated_duration} disabled={loading} sx={{ width: 140 }}
+                      onChange={(e) => setFormData({ ...formData, estimated_duration: Number(e.target.value) })} />
+                    <Box>
+                      <Typography sx={{ fontSize: 14, fontWeight: 600 }}>{estimate?.estimate_reason || 'No estimate from the protocol'}</Typography>
+                      <Typography variant="caption" color="text.secondary">Not known before the run. Type the minutes to plan for.</Typography>
+                    </Box>
+                  </Stack>
+                </Box>
+                : offersEstimate ? <Box>
+                  <Typography variant="body2" color="text.secondary" sx={{ mb: 0.75 }}>Estimated duration</Typography>
+                  <Stack direction="row" alignItems="center" gap={2} flexWrap="wrap">
+                    <ToggleButtonGroup exclusive size="small" color="primary" aria-label="Estimated duration" value={fromProtocol ? 'protocol' : 'typed'} disabled={loading}
+                      onChange={(_, value: 'typed' | 'protocol' | null) => { if (value) setDurationSource(value); }}>
+                      <ToggleButton value="typed">Typed</ToggleButton>
+                      <ToggleButton value="protocol" disabled={protocolEstimate === null}>From the protocol</ToggleButton>
+                    </ToggleButtonGroup>
+                    {fromProtocol
+                      ? <Typography sx={{ fontSize: 14, fontWeight: 600 }}>{aboutMinutes(protocolEstimate ?? 0)}</Typography>
+                      : <TextField size="small" label="Minutes" type="number" value={formData.estimated_duration} disabled={loading} sx={{ width: 140 }}
+                        onChange={(e) => setFormData({ ...formData, estimated_duration: Number(e.target.value) })} />}
+                  </Stack>
+                  {protocolEstimate === null && estimate?.estimate_reason && <Typography variant="caption" color="text.secondary">No estimate: {estimate.estimate_reason}</Typography>}
+                </Box>
+                : <TextField
                   label="Estimated duration (minutes)"
                   type="number"
                   value={formData.estimated_duration}
@@ -386,7 +444,7 @@ const ImprovedScheduleForm: React.FC<ImprovedScheduleFormProps> = ({
                   InputProps={{
                     endAdornment: <InputAdornment position="end">min</InputAdornment>
                   }}
-                />
+                />}
               </Stack>
             </Box>
           </Box>
@@ -394,11 +452,12 @@ const ImprovedScheduleForm: React.FC<ImprovedScheduleFormProps> = ({
           {/* Schedule Configuration Section */}
           <Box component="section">
             <Box sx={{ mb: 1.5 }}>
-              <Typography variant="subtitle1">Timing and alerts</Typography>
+              <Typography variant="subtitle1">When it runs</Typography>
             </Box>
             <Box>
+              {/* Type, interval and start share the first row; no field sits alone beside an empty half. */}
               <Grid container spacing={2}>
-                <Grid item xs={12} md={6}>
+                <Grid item xs={12} md={intervalColumns}>
                   <FormControl fullWidth>
                     <InputLabel id="schedule-type-label">Schedule Type</InputLabel>
                     <Select
@@ -416,7 +475,7 @@ const ImprovedScheduleForm: React.FC<ImprovedScheduleFormProps> = ({
                 </Grid>
 
                 {formData.schedule_type === 'interval' && (
-                  <Grid item xs={12} md={6}>
+                  <Grid item xs={12} md={intervalColumns}>
                     <FormControl fullWidth>
                       <InputLabel id="schedule-interval-label">Interval</InputLabel>
                       <Select
@@ -467,7 +526,7 @@ const ImprovedScheduleForm: React.FC<ImprovedScheduleFormProps> = ({
                   </Grid>
                 )}
 
-                <Grid item xs={12}>
+                <Grid item xs={12} md={intervalColumns}>
                   <TextField
                     label="Start Time"
                     type="datetime-local"
@@ -479,6 +538,31 @@ const ImprovedScheduleForm: React.FC<ImprovedScheduleFormProps> = ({
                   />
                 </Grid>
 
+                <Grid item xs={12}>
+                  <FormControlLabel
+                    control={
+                      <Switch
+                        checked={formData.is_active}
+                        onChange={(event) =>
+                          setFormData((prev) => ({ ...prev, is_active: event.target.checked }))
+                        }
+                      />
+                    }
+                    label="Schedule is active"
+                  />
+                  {!formData.is_active && schedule?.inactive_reason
+                    && <Typography variant="body2" color="text.secondary">{schedule.inactive_reason}</Typography>}
+                </Grid>
+              </Grid>
+            </Box>
+          </Box>
+
+          <Box component="section">
+            <Box sx={{ mb: 1.5 }}>
+              <Typography variant="subtitle1">If it runs too long</Typography>
+            </Box>
+            <Box>
+              <Grid container spacing={2}>
                 <Grid item xs={12} md={6}>
                   <TextField
                     label="Timeout (minutes)"
@@ -537,6 +621,16 @@ const ImprovedScheduleForm: React.FC<ImprovedScheduleFormProps> = ({
                   </Grid>
                 )}
 
+              </Grid>
+            </Box>
+          </Box>
+
+          <Box component="section">
+            <Box sx={{ mb: 1.5 }}>
+              <Typography variant="subtitle1">Alerts</Typography>
+            </Box>
+            <Box>
+              <Grid container spacing={2}>
                 {/* The VENUS run log only: a PyHSL run is followed through Run Control. */}
                 {!pyhsl && <Grid item xs={12} md={6}>
                   <TextField fullWidth type="number" label="Log inactivity threshold (minutes)"
@@ -545,7 +639,7 @@ const ImprovedScheduleForm: React.FC<ImprovedScheduleFormProps> = ({
                     inputProps={{ min: 1, step: 1 }}
                   />
                 </Grid>}
-                <Grid item xs={12} md={6}>
+                <Grid item xs={12} md={pyhsl ? 12 : 6}>
                   <Autocomplete
                     multiple
                     disableCloseOnSelect
@@ -591,48 +685,20 @@ const ImprovedScheduleForm: React.FC<ImprovedScheduleFormProps> = ({
                     <Alert severity="warning">Log monitoring will continue, but no alert emails will be sent.</Alert>
                   </Grid>
                 )}
-                <Grid item xs={12}>
-                  <FormControlLabel
-                    control={
-                      <Switch
-                        checked={formData.is_active}
-                        onChange={(event) =>
-                          setFormData((prev) => ({ ...prev, is_active: event.target.checked }))
-                        }
-                      />
-                    }
-                    label="Schedule is active"
-                  />
-                  {!formData.is_active && schedule?.inactive_reason
-                    && <Typography variant="body2" color="text.secondary">{schedule.inactive_reason}</Typography>}
-                </Grid>
-                {!pyhsl && <Grid item xs={12}>
-                  <FormControlLabel
-                    control={
-                      <Switch
-                        checked={formData.mode === 'simulation'}
-                        onChange={(event) =>
-                          setFormData((prev) => ({ ...prev, mode: event.target.checked ? 'simulation' : 'real' }))
-                        }
-                      />
-                    }
-                    label="Run in VENUS Simulation Mode"
-                  />
-                </Grid>}
               </Grid>
             </Box>
           </Box>
 
           {/* Experiment Preparation Section */}
           <Box component="section">
-            <Box sx={{ mb: 1.5 }}>
+            <Stack direction="row" alignItems="center" gap={2} sx={{ mb: 1.5 }}>
               <Typography variant="subtitle1">
                 Before this run
               </Typography>
-            </Box>
+              {canEditPreparation && <Button href="/admin?section=settings" target="_blank" rel="noopener">Database settings</Button>}
+            </Stack>
             <Box>
               <Stack spacing={2}>
-                {canEditPreparation && <Button sx={{ alignSelf: 'flex-start' }} href="/database?section=settings" target="_blank" rel="noopener">Database settings</Button>}
                 <PreparationStepField
                   saved={schedule?.preparation ?? null}
                   state={schedule?.preparation_state}

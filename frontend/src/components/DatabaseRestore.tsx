@@ -1,3 +1,4 @@
+import DetailClose from './DetailClose';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Box,
@@ -10,28 +11,23 @@ import {
   DialogContent,
   DialogActions,
   Stack,
-  FormControl,
-  InputLabel,
-  Select,
-  MenuItem,
   Checkbox,
   FormControlLabel,
   Divider,
   Alert,
   CircularProgress,
+  LinearProgress,
   TextField,
-  Tab,
-  Tabs,
   Paper,
   List,
   ListItem,
   ListItemButton,
   ListItemText,
   ListItemIcon,
-  IconButton,
-  Collapse
 } from '@mui/material';
 import StatusChip from './StatusChip';
+import InspectionWorkspace from './InspectionWorkspace';
+import { DetailTitle, EmptyRow, ListRow, Panel, PanelLabel, StatusDot } from './PageLayout';
 import { fontMono } from '../theme';
 import useTheme from '@mui/material/styles/useTheme';
 import useMediaQuery from '@mui/material/useMediaQuery';
@@ -39,8 +35,6 @@ import {
   Warning as WarningIcon,
   Folder as FolderIcon,
   InsertDriveFile as FileIcon,
-  ExpandMore as ExpandMoreIcon,
-  ExpandLess as ExpandLessIcon
 } from '@mui/icons-material';
 import LoadingSpinner from './LoadingSpinner';
 import { api } from '../services/api';
@@ -116,7 +110,7 @@ const FileExplorer: React.FC<FileExplorerProps> = ({ open, onClose, onSelect }) 
         params: { path: normalizedPath, filter: '.bck' }
       });
       if (request !== requestRef.current) return;
-      // The server's resolved path keeps Parent Directory correct for typed "/" or ".." paths.
+      // The server's resolved path keeps Parent directory correct for typed "/" or ".." paths.
       const resolvedPath = response.data.data.current_path || normalizedPath;
       setCurrentPath(resolvedPath);
       // Keep a newer draft typed while this directory was loading.
@@ -160,11 +154,11 @@ const FileExplorer: React.FC<FileExplorerProps> = ({ open, onClose, onSelect }) 
 
   return (
     <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth fullScreen={fullScreen}>
-      <DialogTitle>Browse for .bck Backup Files</DialogTitle>
+      <DialogTitle>Browse for .bck backup files</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
           <TextField
-            label="Current Directory"
+            label="Current folder"
             value={pathInput}
             onChange={(e) => setPathInput(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && void loadDirectory(pathInput)}
@@ -179,7 +173,7 @@ const FileExplorer: React.FC<FileExplorerProps> = ({ open, onClose, onSelect }) 
               onClick={navigateToParent}
               disabled={/^[a-z]:\\$/i.test(currentPath)}
             >
-              Parent Directory
+              Parent directory
             </Button>
             <Button
               size="small"
@@ -258,7 +252,7 @@ const FileExplorer: React.FC<FileExplorerProps> = ({ open, onClose, onSelect }) 
           disabled={!selectedFile}
           sx={{ flex: { xs: '1 1 100%', sm: '0 0 auto' } }}
         >
-          Select File
+          Select file
         </Button>
       </DialogActions>
     </Dialog>
@@ -267,7 +261,6 @@ const FileExplorer: React.FC<FileExplorerProps> = ({ open, onClose, onSelect }) 
 
 /** Mounted only for an admin or a local session (DatabasePage); the server decides each request. */
 const DatabaseRestore: React.FC<DatabaseRestoreProps> = ({ onError }) => {
-  const [activeTab, setActiveTab] = useState(0); // 0 = .bak files, 1 = .bck browser
   const [backupFiles, setBackupFiles] = useState<BackupFile[]>([]);
   const [selectedBackup, setSelectedBackup] = useState<BackupFile | null>(null);
   const [selectedBckPath, setSelectedBckPath] = useState<string>('');
@@ -275,7 +268,6 @@ const DatabaseRestore: React.FC<DatabaseRestoreProps> = ({ onError }) => {
   const [restoreDialogOpen, setRestoreDialogOpen] = useState(false);
   const [fileExplorerOpen, setFileExplorerOpen] = useState(false);
   const [restoreProgress, setRestoreProgress] = useState(false);
-  const [expandedMetadata, setExpandedMetadata] = useState(false);
   const [confirmationChecks, setConfirmationChecks] = useState({
     dataLoss: false,
     downtime: false
@@ -362,29 +354,19 @@ const DatabaseRestore: React.FC<DatabaseRestoreProps> = ({ onError }) => {
     }
   };
 
-  const handleTabChange = (_: React.SyntheticEvent, newValue: number) => {
-    setActiveTab(newValue);
-    // Reset selections when switching tabs
-    setSelectedBackup(null);
-    setSelectedBckPath('');
-  };
-
-  const handleBackupSelect = (filename: string) => {
-    const backup = backupFiles.find(f => f.filename === filename);
-    setSelectedBackup(backup || null);
-  };
-
+  // One selection: a managed .bak file, or a .bck file picked with Browse. Choosing one clears the other.
   const handleBckFileSelected = (filePath: string) => {
     setSelectedBckPath(filePath);
+    setSelectedBackup(null);
   };
 
   const canProceed = confirmationChecks.dataLoss && confirmationChecks.downtime;
-  const hasSelection = (activeTab === 0 && selectedBackup) || (activeTab === 1 && selectedBckPath);
+  const hasSelection = selectedBackup || selectedBckPath;
 
   const handleRestoreBackup = async () => {
     if (!canProceed || !hasSelection) return;
-    
-    const restoreRequest = activeTab === 0 && selectedBackup 
+
+    const restoreRequest = selectedBackup
       ? { filename: selectedBackup.filename } 
       : { file_path: selectedBckPath };
 
@@ -399,7 +381,7 @@ const DatabaseRestore: React.FC<DatabaseRestoreProps> = ({ onError }) => {
           ...(response.data?.data?.warnings || [])]
           .filter(Boolean)
           .join('\n\n');
-        setStatus({ title: 'Restore Failed', message, severity: 'error' });
+        setStatus({ title: 'Restore failed', message, severity: 'error' });
         return;
       }
 
@@ -407,7 +389,7 @@ const DatabaseRestore: React.FC<DatabaseRestoreProps> = ({ onError }) => {
       startMaintenanceRecoveryWatcher();
       const warnings: string[] = response.data?.data?.warnings || [];
       setStatus({
-        title: warnings.length ? 'Restore Completed with Warnings' : 'Restore Completed',
+        title: warnings.length ? 'Restore completed with warnings' : 'Restore completed',
         message: [response.data.message || 'Database restored successfully.', ...warnings,
           'Services may take a moment to reconnect.'].join('\n\n'),
         severity: warnings.length ? 'warning' : 'success',
@@ -427,14 +409,14 @@ const DatabaseRestore: React.FC<DatabaseRestoreProps> = ({ onError }) => {
           'The connection dropped before the restore answered. The restore may still be running or may have finished. Check the database and the backup list before restoring again.' });
         return;
       }
-      setStatus({ title: 'Restore Failed', message: requestErrorMessage(err, 'Failed to restore backup'), severity: 'error' });
+      setStatus({ title: 'Restore failed', message: requestErrorMessage(err, 'Failed to restore backup'), severity: 'error' });
     } finally {
       setRestoreProgress(false);
     }
   };
 
   const getCurrentSelection = () => {
-    if (activeTab === 0 && selectedBackup) {
+    if (selectedBackup) {
       return {
         filename: selectedBackup.filename,
         size: selectedBackup.file_size_formatted,
@@ -443,7 +425,7 @@ const DatabaseRestore: React.FC<DatabaseRestoreProps> = ({ onError }) => {
       };
     }
     
-    if (activeTab === 1 && selectedBckPath) {
+    if (selectedBckPath) {
       return {
         filename: selectedBckPath.split('\\').pop() || selectedBckPath,
         size: 'Unknown',
@@ -483,14 +465,14 @@ const DatabaseRestore: React.FC<DatabaseRestoreProps> = ({ onError }) => {
       setCreateDialogError(null);
       setCreateDialogOpen(false);
       setCreateDescription('');
-      setStatus({ title: 'Backup Created', message, severity: 'success' });
+      setStatus({ title: 'Backup created', message, severity: 'success' });
 
       const updatedBackups = await loadBackupFiles();
       if (filename) {
         const created = updatedBackups.find((backup) => backup.filename === filename);
         if (created) {
           setSelectedBackup(created);
-          setActiveTab(0);
+          setSelectedBckPath('');
         }
       }
     } catch (err: any) {
@@ -501,166 +483,59 @@ const DatabaseRestore: React.FC<DatabaseRestoreProps> = ({ onError }) => {
     }
   };
 
+  // Newest first, whatever order the server sends.
+  const backups = [...backupFiles].sort((a, b) => Date.parse(b.created_date) - Date.parse(a.created_date));
+  const closeDetail = () => { setSelectedBackup(null); setSelectedBckPath(''); };
+  const backupColumns = 'minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 0.6fr) minmax(0, 0.6fr)';
+  const facts: [string, React.ReactNode][] = selectedBackup ? [
+    ['Created', formatDate(selectedBackup.created_date)], ['Size', selectedBackup.file_size_formatted],
+    ['Description', selectedBackup.description || '—'], ['Database', selectedBackup.database_name || 'Unknown'],
+    ['Server', selectedBackup.sql_server || 'Unknown'], ['Timestamp', selectedBackup.timestamp || 'Unknown'],
+  ] : [['File', <Box component="span" sx={{ fontFamily: fontMono, fontSize: 13 }}>{selectedBckPath}</Box>], ['Size', 'Unknown']];
+
   return (
-    <Card sx={{ maxWidth: 1120 }}>
-      <CardContent>
-        <Stack spacing={3}>
-          {/* Tab Navigation */}
-          <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
-            <Tabs
-              value={activeTab}
-              onChange={handleTabChange}
-              aria-label="restore tabs"
-              variant={isSmallScreen ? 'scrollable' : 'standard'}
-              scrollButtons="auto"
-              allowScrollButtonsMobile
-            >
-              <Tab label={isSmallScreen ? 'Managed (.bak)' : 'Managed Backups (.bak)'} />
-              <Tab label={isSmallScreen ? 'Browse (.bck)' : 'Browse Files (.bck)'} />
-            </Tabs>
+    <>
+      {/* One list of backups; picking one opens its detail with Restore. A .bck file from Browse opens the same detail. */}
+      <InspectionWorkspace label="Backups" variant="table" selectorLabel="Backups" detailOpen={Boolean(currentSelection)} onBack={closeDetail}
+        selector={<Panel title="Backups" inset={false} bounded
+          moreActions={[{ label: 'Refresh list', onClick: () => void loadBackupFiles(), disabled: loading || restoreProgress },
+            { label: 'Browse files (.bck)…', onClick: () => setFileExplorerOpen(true), disabled: restoreProgress }]}
+          actions={<Button variant="outlined" size="small" onClick={handleOpenCreateDialog} disabled={loading || restoreProgress}>
+            Create backup</Button>}>
+          {loading && <LinearProgress />}
+          <Box>
+            <ListRow columns={backupColumns}>
+              <PanelLabel component="span">File</PanelLabel><PanelLabel component="span">Created</PanelLabel>
+              <PanelLabel component="span">Size</PanelLabel><PanelLabel component="span">State</PanelLabel>
+            </ListRow>
+            {backups.map(backup => <ListItemButton key={backup.filename} aria-label={backup.filename} selected={selectedBackup?.filename === backup.filename}
+              aria-current={selectedBackup?.filename === backup.filename ? 'true' : undefined} disabled={restoreProgress}
+              onClick={() => { setSelectedBackup(backup); setSelectedBckPath(''); }} sx={{ display: 'block', p: 0 }}>
+              <ListRow columns={backupColumns}>
+                <Box component="span" title={backup.filename} sx={{ fontFamily: fontMono }}>{backup.filename}</Box>
+                <span>{formatDate(backup.created_date)}</span>
+                <span>{backup.file_size_formatted}</span>
+                <span><StatusDot tone={backup.is_valid ? 'completed' : 'fault'} label={backup.is_valid ? 'Valid' : 'Invalid'} /></span>
+              </ListRow>
+            </ListItemButton>)}
+            {!backups.length && !loading && <EmptyRow>No backup files.</EmptyRow>}
           </Box>
-
-          {/* Tab 0: Managed .bak files */}
-          {activeTab === 0 && (
-            <Stack spacing={2}>
-              <Stack direction={{ xs: 'column', sm: 'row' }} alignItems={{ xs: 'stretch', sm: 'center' }} gap={1}>
-                <FormControl fullWidth size="small">
-                  <InputLabel id="restore-backup-label">Select Backup File</InputLabel>
-                  <Select
-                    labelId="restore-backup-label"
-                    renderValue={value => <Box sx={{ overflow: 'hidden', textOverflow: 'ellipsis', fontFamily: fontMono, fontSize: 13 }}>{value}</Box>}
-                    value={selectedBackup?.filename || ''}
-                    onChange={(e) => handleBackupSelect(e.target.value)}
-                    label="Select Backup File"
-                    disabled={loading}
-                  >
-                    <MenuItem value="">
-                      <em>Choose a backup file...</em>
-                    </MenuItem>
-                    {backupFiles.map((backup) => (
-                      <MenuItem key={backup.filename} value={backup.filename}>
-                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, width: '100%' }}>
-                          <Box sx={{ flex: 1 }}>
-                            <Typography variant="body2">
-                              {backup.filename}
-                            </Typography>
-                            <Typography variant="caption" color="textSecondary">
-                              {backup.file_size_formatted} •{formatDate(backup.created_date)}
-                            </Typography>
-                            {backup.description && (
-                              <Typography variant="caption" display="block" sx={{ fontStyle: 'italic' }}>
-                                {backup.description}
-                              </Typography>
-                            )}
-                          </Box>
-                          {!backup.is_valid && (
-                            <StatusChip tone="fault" label="Invalid" />
-                          )}
-                        </Box>
-                      </MenuItem>
-                    ))}
-                  </Select>
-                </FormControl>
-                <Button
-                  startIcon={loading ? <CircularProgress size={20} /> : undefined}
-                  onClick={loadBackupFiles}
-                  disabled={loading || restoreProgress}
-                  sx={{ flexShrink: 0, alignSelf: { xs: 'flex-start', sm: 'auto' } }}
-                >
-                  Refresh List
-                </Button>
-              </Stack>
-
-              {/* Metadata Details for Selected BAK */}
-              {selectedBackup && (
-                <Box component="section" aria-label="Backup metadata" sx={{ pt: 2, borderTop: 1, borderColor: 'divider' }}>
-                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1, mb: 1 }}>
-                    <Typography variant="subtitle2">
-                      Backup metadata
-                    </Typography>
-                    <Box sx={{ ml: 'auto' }}><StatusChip tone={selectedBackup.is_valid ? 'completed' : 'fault'} label={selectedBackup.is_valid ? 'Valid' : 'Invalid'} /></Box>
-                    <IconButton
-                      size="small"
-                      aria-label={expandedMetadata ? 'Hide backup metadata' : 'Show backup metadata'}
-                      aria-expanded={expandedMetadata}
-                      onClick={() => setExpandedMetadata(!expandedMetadata)}
-                    >
-                      {expandedMetadata ? <ExpandLessIcon /> : <ExpandMoreIcon />}
-                    </IconButton>
-                  </Box>
-
-                  <Collapse in={expandedMetadata}>
-                    <Divider sx={{ my: 1 }} />
-                    <Stack spacing={1}>
-                      <Box sx={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 0.75 }}>
-                        <Typography variant="body2" color="textSecondary">Database:</Typography>
-                        <Typography variant="body2">{selectedBackup.database_name || 'Unknown'}</Typography>
-                      </Box>
-                      <Box sx={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 0.75 }}>
-                        <Typography variant="body2" color="textSecondary">Server:</Typography>
-                        <Typography variant="body2">{selectedBackup.sql_server || 'Unknown'}</Typography>
-                      </Box>
-                      <Box sx={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 0.75 }}>
-                        <Typography variant="body2" color="textSecondary">Timestamp:</Typography>
-                        <Typography variant="body2">{selectedBackup.timestamp || 'Unknown'}</Typography>
-                      </Box>
-                    </Stack>
-                  </Collapse>
-                </Box>
-              )}
-
-              {backupFiles.length === 0 && !loading && (
-                <Alert severity="info">
-                  No backup files.
-                </Alert>
-              )}
-            </Stack>
-          )}
-
-          {/* Tab 1: File browser for .bck files */}
-          {activeTab === 1 && (
-            <Stack spacing={2}>
-              <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: { xs: 'wrap', sm: 'nowrap' } }}>
-                <TextField
-                  label="Selected .bck File"
-                  value={selectedBckPath}
-                  placeholder="No file selected"
-                  fullWidth
-                  size="small"
-                  InputProps={{
-                    readOnly: true,
-                  }}
-                />
-                <Button
-                  variant="contained"
-                  onClick={() => setFileExplorerOpen(true)}
-                >
-                  Browse
-                </Button>
-              </Box>
-            </Stack>
-          )}
-
-          {/* Restore & pre-backup actions */}
-          <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', pt: 3, borderTop: 1, borderColor: 'divider' }}>
-            <Button
-              variant="outlined"
-              onClick={handleOpenCreateDialog}
-              disabled={loading || restoreProgress}
-            >
-              Create Managed Backup
-            </Button>
-            <Button
-              variant="contained"
-              color="warning"
-              onClick={() => setRestoreDialogOpen(true)}
-              disabled={!currentSelection || loading || restoreProgress}
-            >
-              Restore Database
-            </Button>
-          </Box>
-        </Stack>
-      </CardContent>
+        </Panel>}>
+        {currentSelection && <Panel title="Backup" bounded
+          actions={<>
+            {!restoreProgress && <DetailClose onClose={closeDetail} />}
+            <Button size="small" variant="contained" color="warning" onClick={() => setRestoreDialogOpen(true)} disabled={loading || restoreProgress}>
+              Restore database</Button>
+          </>}>
+          <Stack spacing={2} alignItems="flex-start">
+            <DetailTitle><Box component="span" sx={{ fontFamily: fontMono, fontSize: 16 }}>{currentSelection.filename}</Box></DetailTitle>
+            {selectedBackup && <StatusChip tone={selectedBackup.is_valid ? 'completed' : 'fault'} label={selectedBackup.is_valid ? 'Valid' : 'Invalid'} />}
+            <Box component="dl" sx={{ m: 0, display: 'grid', gridTemplateColumns: 'max-content minmax(0, 1fr)', columnGap: 2, rowGap: 0.75, alignItems: 'baseline', '& dd': { m: 0, fontSize: 14, overflowWrap: 'anywhere' } }}>
+              {facts.map(([label, value]) => <React.Fragment key={label}><PanelLabel component="dt">{label}</PanelLabel><dd>{value}</dd></React.Fragment>)}
+            </Box>
+          </Stack>
+        </Panel>}
+      </InspectionWorkspace>
 
       {/* Restore Confirmation Dialog */}
       <Dialog
@@ -673,7 +548,7 @@ const DatabaseRestore: React.FC<DatabaseRestoreProps> = ({ onError }) => {
         <DialogTitle>
           <Stack direction="row" alignItems="center" spacing={1}>
             <WarningIcon color="warning" />
-            <Typography variant="h6">Restore Database - Confirmation Required</Typography>
+            <Typography variant="h6">Restore database</Typography>
           </Stack>
         </DialogTitle>
         <DialogContent sx={{ px: { xs: 2, sm: 3 } }}>
@@ -690,7 +565,7 @@ const DatabaseRestore: React.FC<DatabaseRestoreProps> = ({ onError }) => {
               <Card variant="outlined">
                 <CardContent>
                   <Typography variant="h6" gutterBottom>
-                    Backup Information
+                    Backup information
                   </Typography>
                   <Stack spacing={1}>
                     <Box display="flex" justifyContent="space-between">
@@ -807,7 +682,7 @@ const DatabaseRestore: React.FC<DatabaseRestoreProps> = ({ onError }) => {
             startIcon={restoreProgress ? <CircularProgress size={20} /> : undefined}
             sx={{ flex: { xs: '1 1 100%', sm: '0 0 auto' } }}
           >
-            {restoreProgress ? 'Restoring...' : 'Restore Database'}
+            {restoreProgress ? 'Restoring...' : 'Restore database'}
           </Button>
         </DialogActions>
       </Dialog>
@@ -820,14 +695,14 @@ const DatabaseRestore: React.FC<DatabaseRestoreProps> = ({ onError }) => {
         fullWidth
         fullScreen={isSmallScreen}
       >
-        <DialogTitle>Create Managed Backup</DialogTitle>
+        <DialogTitle>Create backup</DialogTitle>
         <DialogContent dividers sx={{ px: { xs: 2, sm: 3 } }}>
           <Stack spacing={2}>
             {createDialogError && (
               <Alert severity="error">{createDialogError}</Alert>
             )}
             <TextField
-              label="Backup Description"
+              label="Backup description"
               value={createDescription}
               onChange={(e) => setCreateDescription(e.target.value)}
               placeholder="Describe why you're capturing this backup"
@@ -861,7 +736,7 @@ const DatabaseRestore: React.FC<DatabaseRestoreProps> = ({ onError }) => {
             disabled={creatingBackup}
             sx={{ flex: { xs: '1 1 100%', sm: '0 0 auto' } }}
           >
-            {creatingBackup ? 'Creating...' : 'Create Backup'}
+            {creatingBackup ? 'Creating...' : 'Create backup'}
           </Button>
         </DialogActions>
       </Dialog>
@@ -874,7 +749,7 @@ const DatabaseRestore: React.FC<DatabaseRestoreProps> = ({ onError }) => {
         onClose={() => setFileExplorerOpen(false)}
         onSelect={handleBckFileSelected}
       />
-    </Card>
+    </>
   );
 };
 

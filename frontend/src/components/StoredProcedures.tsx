@@ -16,10 +16,10 @@ import {
   Typography,
 } from "@mui/material";
 import { databaseAPI } from "../services/api";
-import InspectionWorkspace, { InspectionName } from "./InspectionWorkspace";
+import InspectionWorkspace, { InspectionName, usePhoneWorkspace } from "./InspectionWorkspace";
 import InspectionTextViewer from "./InspectionTextViewer";
-import { EmptyPanel } from "./PageLayout";
-import { fontMono } from "../theme";
+import { EmptyRow, FieldGrid, Panel, PanelHeader } from "./PageLayout";
+import { fontMono, layout } from "../theme";
 
 interface Parameter {
   name: string;
@@ -55,7 +55,7 @@ const normalize = (item: Partial<StoredItem>, type: string): StoredItem => ({
     : [],
 });
 const dateLabel = (value: string | null) =>
-  value ? new Date(value).toLocaleString() : "Not available";
+  value ? new Date(value).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "Not available";
 
 export default function StoredProcedures({
   active = true,
@@ -78,6 +78,8 @@ export default function StoredProcedures({
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [notice, setNotice] = useState("");
+  const phone = usePhoneWorkspace();
+  const [toolbar, setToolbar] = useState<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!active) return;
@@ -135,47 +137,40 @@ export default function StoredProcedures({
       item.name.toLowerCase().includes(search.toLowerCase()),
   );
   const selected = items.find((item) => identity(item) === selectedKey);
+  const dates = selected ? `Created ${dateLabel(selected.created_date)} · Modified ${dateLabel(selected.modified_date)}` : "";
+  // Opening a definition queries the lab database, so nothing opens by itself: until one is
+  // chosen the catalogue takes the row, then it sits beside the reader (3 + 9).
+  const reading = Boolean(selected);
   const selector = (
-    <Paper
-      variant="outlined"
-      sx={{
-        display: "flex",
-        flexDirection: "column",
-        flex: 1,
-        minHeight: 0,
-        overflow: "hidden",
-      }}
+    <Panel
+      title="Definitions"
+      inset={false}
+      bounded
+      actions={<Button size="small" disabled={loading} onClick={() => setRefresh((value) => value + 1)}>Refresh</Button>}
     >
-      <Stack spacing={1} sx={{ p: 1.5 }}>
-        <TextField
-          size="small"
-          label="Find a procedure or function"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-        />
-        <TextField
-          select
-          size="small"
-          label="Definition type"
-          value={type}
-          onChange={(event) => setType(event.target.value)}
-        >
-          <MenuItem value="all">All definitions</MenuItem>
-          <MenuItem value="PROCEDURE">Procedures</MenuItem>
-          <MenuItem value="FUNCTION">Functions</MenuItem>
-        </TextField>
-        <Button
-          disabled={loading}
-          onClick={() => setRefresh((value) => value + 1)}
-        >
-          Refresh
-        </Button>
-      </Stack>
+      <Box sx={{ p: 1.5, borderBottom: 1, borderColor: "surface.rowLine", position: "sticky", top: 0, zIndex: 1, bgcolor: "background.paper" }}>
+        <FieldGrid>
+          <TextField
+            size="small"
+            label="Find a procedure or function"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+          <TextField
+            select
+            size="small"
+            label="Definition type"
+            value={type}
+            onChange={(event) => setType(event.target.value)}
+          >
+            <MenuItem value="all">All definitions</MenuItem>
+            <MenuItem value="PROCEDURE">Procedures</MenuItem>
+            <MenuItem value="FUNCTION">Functions</MenuItem>
+          </TextField>
+        </FieldGrid>
+      </Box>
       {loading && <LinearProgress aria-label="Loading definitions" />}
-      <List
-        aria-label="Procedures and functions"
-        sx={{ flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden" }}
-      >
+      <List aria-label="Procedures and functions" disablePadding>
         {filtered.map((item) => (
           <ListItemButton
             key={identity(item)}
@@ -187,7 +182,7 @@ export default function StoredProcedures({
               setTab(0);
               setNotice("");
             }}
-            sx={{ minHeight: 52 }}
+            sx={{ minHeight: 52, px: 2, borderBottom: 1, borderColor: "surface.rowLine" }}
           >
             <ListItemText
               primary={item.name}
@@ -197,14 +192,14 @@ export default function StoredProcedures({
           </ListItemButton>
         ))}
         {!loading && !filtered.length && (
-          <Typography sx={{ p: 2 }}>
+          <EmptyRow>
             {items.length
               ? "No definitions match this search."
               : "No procedures or functions are available."}
-          </Typography>
+          </EmptyRow>
         )}
       </List>
-    </Paper>
+    </Panel>
   );
 
   return (
@@ -223,11 +218,12 @@ export default function StoredProcedures({
         label="Stored procedure workspace"
         selector={selector}
         selectorLabel="Definitions"
+        variant={reading ? "list" : "table"}
         boundedDetail
-        detailOpen={detailOpen}
+        detailOpen={detailOpen && reading}
         onBack={() => setDetailOpen(false)}
       >
-        {selected ? (
+        {selected && (
           <Paper
             variant="outlined"
             sx={{
@@ -236,21 +232,27 @@ export default function StoredProcedures({
               display: "flex",
               flexDirection: "column",
               overflow: "hidden",
+              borderRadius: `${layout.radius}px`,
             }}
           >
-            <Box sx={{ px: 1.5, pt: 1, minWidth: 0 }}>
+            {phone ? <Box sx={{ px: 1.5, pt: 1, minWidth: 0 }}>
               <InspectionName name={selected.name} variant="subtitle1" />
-              <Typography variant="caption" color="text.secondary" display="block">
-                Created {dateLabel(selected.created_date)} · Modified {dateLabel(selected.modified_date)}
-              </Typography>
-            </Box>
+              <Typography variant="caption" color="text.secondary" display="block">{dates}</Typography>
+            </Box> : <PanelHeader
+              title={<Typography component="h2" noWrap title={selected.name} sx={{ flex: '0 1 auto', minWidth: 0, fontFamily: fontMono, fontSize: 14, fontWeight: 500 }}>{selected.name}</Typography>}
+            >
+              {/* The dates give way first: they shrink far faster than the name. */}
+              <Typography noWrap title={dates} sx={{ flex: '0 1000 auto', minWidth: 0, ml: 'auto', fontSize: 12, color: 'text.secondary' }}>{dates}</Typography>
+            </PanelHeader>}
+            {/* The tabs on the left; on the SQL tab the viewer's tools and line count on the right. */}
+            <Stack direction="row" alignItems="center" sx={{ flexShrink: 0, minWidth: 0, pr: 1, borderBottom: 1, borderColor: "divider" }}>
             <Tabs
               value={tab}
               onChange={(_, value) => setTab(value)}
               variant="scrollable"
               scrollButtons="auto"
               aria-label="Definition information"
-              sx={{ flexShrink: 0, borderBottom: 1, borderColor: "divider" }}
+              sx={{ flex: '0 1 auto', minWidth: 0 }}
             >
               <Tab
                 label="SQL definition"
@@ -263,6 +265,8 @@ export default function StoredProcedures({
                 aria-controls="definition-parameters-panel"
               />
             </Tabs>
+              <Box ref={setToolbar} sx={{ display: tab === 0 && !phone ? 'flex' : 'none', ml: 'auto', flexShrink: 0 }} />
+            </Stack>
             <Box
               role="tabpanel"
               id="definition-sql-panel"
@@ -279,6 +283,7 @@ export default function StoredProcedures({
                 key={selectedKey}
                 text={selected.definition}
                 label="SQL definition"
+                toolbar={phone ? null : toolbar}
               />
             </Box>
             <Box
@@ -320,8 +325,6 @@ export default function StoredProcedures({
               )}
             </Box>
           </Paper>
-        ) : (
-          <EmptyPanel>Select a procedure.</EmptyPanel>
         )}
       </InspectionWorkspace>
     </>

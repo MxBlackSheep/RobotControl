@@ -295,7 +295,12 @@ async def streaming_websocket(websocket: WebSocket, session_id: str):
     try:
         
         streaming_service = get_live_streaming_service()
-        
+        tunnel_user = websocket.scope.get('state', {}).get('access_user')
+        if tunnel_user:
+            handler = streaming_service.sessions.get(session_id)
+            if not handler or handler.session.user_id != tunnel_user['user_id']:
+                await websocket.close(code=4403)
+                return
         # Handle the complete WebSocket session
         await streaming_service.handle_websocket_session(session_id, websocket)
         

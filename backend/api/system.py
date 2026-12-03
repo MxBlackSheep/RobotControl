@@ -3,11 +3,19 @@ System API endpoints for file browsing and system operations
 """
 
 import logging
+import re
+import sqlite3
 import time
 from datetime import datetime
 from fastapi import APIRouter, Depends, Query
 from pathlib import Path
+from backend.lab_settings import SettingsUnavailable, pyhsl_install_folder
+from backend.services.database_packages import PackageError
+from backend.services.database_tools import get_database_tools
+from backend.services.pyhsl_client import pyhsl_manifest
+from backend.utils.data_paths import get_data_path, is_compiled_mode
 from backend.utils.filesystem import restricted_directory, visible_children
+from backend.version import __version__
 
 from backend.services.auth import get_current_user
 from backend.api.dependencies import ConnectionContext, ensure_backup_permission, get_connection_context
@@ -18,6 +26,32 @@ from backend.api.response_formatter import ResponseFormatter, ResponseMetadata
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/system", tags=["system"])
+
+@router.get("/about")
+def get_about(current_user=Depends(get_current_user)):
+    try:
+        release = pyhsl_manifest(pyhsl_install_folder()).get("release")
+    except (OSError, ValueError, RecursionError, SettingsUnavailable):
+        release = None
+    if not isinstance(release, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", release):
+        release = "Not found"
+
+    try:
+        packages = get_database_tools().catalogue.packages()
+    except (PackageError, OSError, sqlite3.Error, ValueError):
+        logger.exception("Could not read installed database packages")
+        return ResponseFormatter.service_unavailable("Package storage unavailable")
+
+    data = {
+        "robotcontrol_version": __version__,
+        "robotcontrol_build": "packaged" if is_compiled_mode() else "development",
+        "pyhsl_release": release,
+        "packages": [{key: package[key] for key in ("id", "name", "version")} for package in packages],
+    }
+    if current_user.get("role") == "admin":
+        data["data_folder"] = str(get_data_path())
+    return data
+
 
 def format_file_size(size_bytes: int) -> str:
     """Format file size in human readable format"""

@@ -63,8 +63,10 @@ export default function MethodExplorer<T extends MethodItem>({ items, initialPat
   }
   return <Box sx={{ containerType: 'inline-size', minWidth: 0 }}>
     <Stack spacing={1}>
-      <TextField fullWidth size="small" label="Search all methods" value={query} onChange={event => { setQuery(event.target.value); setPage(0); setMobileResults(!!event.target.value || !!folder); onViewChange?.(); }} />
-      <Stack direction="row" gap={1} alignItems="center">
+      {/* Search, then where the list is looking, on one line. */}
+      <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
+        <TextField size="small" label="Search all methods" value={query} onChange={event => { setQuery(event.target.value); setPage(0); setMobileResults(!!event.target.value || !!folder); onViewChange?.(); }}
+          sx={{ flex: '1 1 280px', maxWidth: 480 }} />
         <Button size="small" onClick={() => { setFoldersOpen(value => !value); setMobileResults(false); }}>Folders</Button>
         {folderTrail.length && !query.trim() ? <Breadcrumbs aria-label="Selected method folder" sx={{ minWidth: 0 }}>
           {folderTrail.map((node, index) => index === folderTrail.length - 1

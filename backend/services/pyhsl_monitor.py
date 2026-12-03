@@ -20,13 +20,20 @@ REVIEW_READ_TIMEOUT = 30
 RUN_FIELDS = ('run_id', 'protocol', 'status', 'mode', 'completed_count', 'error', 'error_summary', 'origin', 'created_at')
 
 
+def _newest_run(dated):
+    newest = max(dated, key=lambda item: item[0], default=None)
+    if newest is None:
+        return None
+    return {key: newest[1].get(key) for key in RUN_FIELDS}
+
+
 class PyHslMonitor:
     def __init__(self, client=None, *, email=None):
         self.client = client or PyHslClient()
         self.email = email
         self._reading = self._unavailable('unknown', 'PyHSL has not been checked')
         self._checked = None
-        self._protocols = {}
+        self._sessions = {}
         self._read_results = set()
         self._review_rows = None
         self._review_read = None
@@ -35,19 +42,19 @@ class PyHslMonitor:
 
     @staticmethod
     def _unavailable(state, reason):
-        return dict(state=state, reason=reason, checked_at=None, run=None,
+        return dict(state=state, reason=reason, checked_at=None, run=None, last_run=None,
                     reviews=dict(known=False, blocked=False, run_ids=[]))
 
     def status(self):
         reading, checked = self._reading, self._checked
         result = copy.deepcopy(reading)
         if checked is not None and time.monotonic() - checked > 60:
-            result.update(state='unknown', reason='PyHSL reading is stale', run=None)
+            result.update(state='unknown', reason='PyHSL reading is stale', run=None, last_run=None)
             result['reviews']['known'] = False
         return result
 
-    def protocol_for_session(self, session_id):
-        return self._protocols.get(session_id.lower())
+    def run_for_session(self, session_id):
+        return self._sessions.get(session_id.lower(), {})
 
     def _reviews(self, runs):
         """Run Control parses every journal for this list, so read it when a run changes or every two minutes."""
@@ -64,8 +71,10 @@ class PyHslMonitor:
         try:
             runs = self.client.get('/runs')['runs']
             if isinstance(runs, list):
-                self._protocols = {row['session_id'].lower(): row['protocol'] for row in runs
-                                   if row.get('session_id') and row.get('protocol')}
+                self._sessions = {
+                    row['session_id'].lower(): {key: row.get(key) for key in ('run_id', 'protocol', 'origin')}
+                    for row in runs if row.get('session_id')
+                }
             reviews = self._reviews(runs)
             if not isinstance(runs, list) or not isinstance(reviews['cases'], list):
                 raise ValueError
@@ -73,15 +82,13 @@ class PyHslMonitor:
             dated = [(parse_iso_datetime_to_local(row['created_at']), row) for row in runs]
             if any(date is None for date, _ in dated):
                 raise ValueError
-            active = sorted(((date, row) for date, row in dated if row['status'] not in TERMINAL_STATUSES),
-                            key=lambda item: item[0], reverse=True)
-            run = {key: active[0][1].get(key) for key in RUN_FIELDS} if active else None
+            run = _newest_run((date, row) for date, row in dated if row['status'] not in TERMINAL_STATUSES)
             review_ids = [case['run_id'] for case in reviews['cases'] if case['requires_review']]
             cached = reviews['active']
             if type(cached) is not bool or type(reviews['blocked']) is not bool:
                 raise ValueError
             reason = 'Run review summary is cached while PyHSL is active' if cached else ''
-            reading = dict(state='running', reason=reason, run=run,
+            reading = dict(state='running', reason=reason, run=run, last_run=_newest_run(dated),
                            reviews=dict(known=not cached, blocked=reviews['blocked'] or bool(review_ids), run_ids=review_ids))
         except PyHslError as exc:
             reading = self._unavailable('not_running' if isinstance(exc, PyHslUnavailable) else 'unknown', str(exc))
@@ -162,9 +169,7 @@ def experiment_runner(method_name):
     match = re.search(r'[\\/]sessions[\\/]([0-9a-f]{32})[\\/]host[\\/]ManagedHost\.hsl$',
                       method_name or '', re.IGNORECASE)
     if not match:
-        return {'runner': 'venus'}
-    result = {'runner': 'pyhsl'}
-    protocol = get_pyhsl_monitor().protocol_for_session(match.group(1))
-    if protocol is not None:
-        result['protocol'] = protocol
-    return result
+        return {'runner': 'venus', 'started_by': 'venus'}
+    run = get_pyhsl_monitor().run_for_session(match.group(1))
+    return {'runner': 'pyhsl', 'protocol': run.get('protocol'), 'run_id': run.get('run_id'),
+            'started_by': 'pyhsl' if run.get('origin') == 'person' else None}

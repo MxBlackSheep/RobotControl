@@ -16,7 +16,7 @@ import { signIn } from './sign-in';
  * - A failed status read shows its own inline error, not the Server Error dialog; the next
  *   successful read of that status clears it and a schedule reload does not. The page reads
  *   the one status reply the frame owns (/status/queue), never /status/scheduler.
- * - Archived uses the Schedules list and detail: an archived schedule shows Created by and
+ * - Archived is a filter of the Schedules list and uses its detail: an archived schedule shows Created by and
  *   Created in the list's date format and offers Restore and Delete only, never Edit; Restore
  *   sends the opened version and moves it to Schedules; Delete removes the schedule shown.
  * Camera cases are in camera.spec.ts.
@@ -61,11 +61,13 @@ for (const width of [390, 1920]) {
     await page.setViewportSize({ width, height: 844 });
     const writes = await operations(page);
     await page.goto('/scheduling?section=schedules');
-  await expect(page.getByRole('button', { name: 'Held', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Held\s*\d+$/ })).toBeVisible();
     const queueDetails = page.getByRole('button', { name: 'Queue details', exact: true });
     await expect(queueDetails).toHaveAttribute('aria-expanded', 'false');
     await queueDetails.click();
-    await expect(page.getByText('Running · Running experiment', { exact: true })).toBeVisible();
+    const runningRow = page.getByText('Running experiment', { exact: true }).locator('..');
+    await expect(runningRow).toBeVisible();
+    await expect(runningRow.getByText('Running', { exact: true })).toBeVisible();
     await queueDetails.click();
     await page.getByRole('button', { name: 'Open Experiment 01', exact: true }).click();
     await expect(page.getByTestId('schedule-detail')).toBeVisible();
@@ -137,7 +139,7 @@ test('a failed history read shows one result dialog with Retry and Close', async
     return fail ? route.fulfill({ status: 500, json: { detail: 'History store unavailable' } })
       : route.fulfill({ json: { success: true, data: [] } });
   });
-  await page.goto('/scheduling?section=history');
+  await page.goto('/scheduling?section=runs');
   const dialog = page.getByRole('dialog', { name: 'Server Error' });
   await expect(dialog).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(1);
@@ -172,15 +174,15 @@ test('a failed status read shows its own error until that status reads again', a
   await expect(statusError).toHaveCount(1);
   await expect(page.getByRole('dialog', { name: 'Server Error' })).toHaveCount(0);
 
-  await page.getByRole('region', { name: 'Schedules', exact: true }).getByRole('button', { name: 'Refresh', exact: true }).click();
+  await page.getByLabel('Scheduler service summary').getByRole('button', { name: 'Refresh', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Open Experiment 01', exact: true })).toBeVisible();
   await expect(statusError).toHaveCount(1);
   await page.screenshot({ path: testInfo.outputPath('status-error.png') });
 
   failQueue = false;
-  await page.getByRole('button', { name: 'Refresh queue', exact: true }).click();
+  await page.getByLabel('Scheduler service summary').getByRole('button', { name: 'Refresh', exact: true }).click();
   await expect(statusError).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Held', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Held\s*\d+$/ })).toBeVisible();
 });
 
 test('an archived schedule opens in the shared detail, restores, and another deletes', async ({ page }) => {
@@ -206,7 +208,8 @@ test('an archived schedule opens in the shared detail, restores, and another del
     await route.fulfill({ json: { success: true, data: null } });
   });
 
-  await page.goto('/scheduling?section=archived');
+  await page.goto('/scheduling?section=schedules');
+  await page.getByRole('group', { name: 'Filter by status' }).getByRole('button', { name: /^Archived/ }).click();
   await page.getByRole('button', { name: 'Open Old wash', exact: true }).click();
   const detail = page.getByTestId('schedule-detail');
   await expect(detail.getByRole('definition').filter({ hasText: 'lab.admin' })).toBeVisible();
@@ -220,7 +223,7 @@ test('an archived schedule opens in the shared detail, restores, and another del
 
   await page.getByRole('button', { name: 'Open Old feed', exact: true }).click();
   await detail.getByRole('button', { name: 'Delete schedule', exact: true }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Delete Schedule', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete schedule', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Open Old feed', exact: true })).toHaveCount(0);
   expect(writes[1]).toEqual({ method: 'DELETE', body: null, version: schedules[1].updated_at });
 

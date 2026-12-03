@@ -2,18 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import {
   Alert,
   Button,
-
   LinearProgress,
   List,
   ListItemButton,
   ListItemText,
   Box,
-  Stack,
-
   TextField,
   Typography,
 } from "@mui/material";
-import { EmptyPanel, PageContent, PageHeader, Panel } from "../components/PageLayout";
+import { EmptyRow, FieldGrid, PageContent, PageHeader, Panel } from "../components/PageLayout";
 import { useModuleSection } from "../components/navigation";
 import SectionPanel from "../components/SectionPanel";
 import InspectionWorkspace from "../components/InspectionWorkspace";
@@ -21,7 +18,6 @@ import { useAuth } from "../context/AuthContext";
 import { api, databaseAPI } from "../services/api";
 import DatabaseTable from "../components/DatabaseTable";
 import StoredProcedures from "../components/StoredProcedures";
-import DatabaseSettings from "../components/DatabaseSettings";
 import DatabaseRestore from "../components/DatabaseRestore";
 import DatabaseTools, { DatabasePackages } from "../components/DatabaseTools";
 
@@ -82,30 +78,29 @@ export default function DatabasePage() {
 
       table.name.toLowerCase().includes(search.toLowerCase()),
   );
+  // Opening a table queries the lab database, so nothing opens by itself: until a table is
+  // chosen the catalogue takes the row, then it sits beside the reader (3 + 9).
+  const reading = Boolean(selected);
   const selector = (
     <Panel
       title="Tables"
-      fill
       inset={false}
-      sx={{ flex: 1 }}
-      bodySx={{ display: "flex", flexDirection: "column" }}
+      bounded
       actions={<Button size="small" onClick={load} disabled={loading}>Refresh tables</Button>}
     >
-      <Box sx={{ px: 2, py: 1.5, borderBottom: 1, borderColor: "surface.rowLine" }}>
-        <TextField
-          size="small"
-          fullWidth
-          label="Find a table"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-        />
+      <Box sx={{ px: 2, py: 1.5, borderBottom: 1, borderColor: "surface.rowLine", position: "sticky", top: 0, zIndex: 1, bgcolor: "background.paper" }}>
+        <FieldGrid>
+          <TextField
+            size="small"
+            fullWidth
+            label="Find a table"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </FieldGrid>
       </Box>
       {loading && <LinearProgress />}
-      <List
-        aria-label="Database tables"
-        disablePadding
-        sx={{ flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden" }}
-      >
+      <List aria-label="Database tables" disablePadding>
         {filtered.map((table) => (
           <ListItemButton
             key={table.name}
@@ -124,20 +119,18 @@ export default function DatabasePage() {
             />
           </ListItemButton>
         ))}
-        {!loading && !filtered.length && (
-          <Typography variant="body2" sx={{ p: 2, color: "text.secondary" }}>No tables match this view.</Typography>
-        )}
+        {!loading && !filtered.length && <EmptyRow>No tables match this view.</EmptyRow>}
       </List>
     </Panel>
   );
 
   return (
     <PageContent variant="inspection">
-      <PageHeader title="Database" />
-      {(section === 0 || section === 1) && <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center" sx={{ mb: `${layout.gutter}px` }}>
-        {sources[0] && <Typography variant="body2" color="text.secondary">{sources[0].name} · {sources[0].database}</Typography>}
-        {!sourceId && <Alert severity="info">Ask an administrator to select a database in Database settings.</Alert>}
-      </Stack>}
+      {/* The connection being read is a quiet label at the end of the tab row, not a line of its own. */}
+      <PageHeader title="Database" actions={(section === 0 || section === 1) && sources[0]
+        ? <Typography title={`${sources[0].name} · ${sources[0].database}`} sx={{ fontSize: 12, color: 'text.secondary', whiteSpace: 'nowrap' }}>{sources[0].name} · {sources[0].database}</Typography>
+        : undefined} />
+      {(section === 0 || section === 1) && !sourceId && <Alert severity="info" sx={{ mb: `${layout.gutter}px` }}>Ask an administrator to select a database in Settings.</Alert>}
       {error && (
         <Alert severity="error" sx={{ mb: 1 }}>
           {error}
@@ -148,14 +141,11 @@ export default function DatabasePage() {
           label="Database table workspace"
           selector={selector}
           selectorLabel="Tables"
-          detailOpen={showTable}
+          variant={reading ? "list" : "table"}
+          detailOpen={showTable && reading}
           onBack={() => setShowTable(false)}
         >
-          {selected ? (
-            <DatabaseTable sourceId={sourceId} tableName={selected} active={section === 0} />
-          ) : (
-            <EmptyPanel>Choose a table to inspect its rows.</EmptyPanel>
-          )}
+          {reading && <DatabaseTable sourceId={sourceId} tableName={selected} active={section === 0} />}
         </InspectionWorkspace>
       </SectionPanel>
       <SectionPanel active={section === 1}>
@@ -165,15 +155,11 @@ export default function DatabasePage() {
         <DatabaseRestore onError={setError} />
       </SectionPanel>
       <SectionPanel active={section === 3}>
-        <DatabaseTools kind="operation" active={section === 3} />
-      </SectionPanel>
-      <SectionPanel active={section === 4}>
-        <DatabaseTools kind="report" active={section === 4} />
+        <DatabaseTools active={section === 3} />
       </SectionPanel>
       <SectionPanel active={section === 5}>
         <DatabasePackages active={section === 5} />
       </SectionPanel>
-      <SectionPanel active={section === 6}><DatabaseSettings active={section === 6} /></SectionPanel>
     </PageContent>
   );
 }

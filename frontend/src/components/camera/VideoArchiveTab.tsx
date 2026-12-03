@@ -1,4 +1,4 @@
-import { DetailTitle, EmptyPanel, Panel } from '../PageLayout';
+import { DetailTitle, EmptyRow, Panel } from '../PageLayout';
 import { dayTime } from '../../utils/displayTime';
 import { useEffect, useState } from 'react';
 import { Alert, Box, Button, CircularProgress, LinearProgress, List, ListItemButton, Stack, Typography } from '@mui/material';
@@ -19,30 +19,32 @@ export default function VideoArchiveTab({ experimentFolders, loading, error, onR
   downloadingFilename, downloadBusy = false }: VideoArchiveTabProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
-  const folder = experimentFolders.find(item => item.folder_name === selected);
-  // A folder removed by a refresh closes its detail.
+  // The reader opens the newest folder until one is chosen; a chosen folder that a refresh removed falls back to it.
+  const newest = experimentFolders.reduce<ExperimentFolder | undefined>((latest, item) =>
+    !latest || item.creation_time > latest.creation_time ? item : latest, undefined);
+  const folder = experimentFolders.find(item => item.folder_name === selected) ?? newest;
   useEffect(() => {
-    if (selected && !folder) { setSelected(null); setDetailOpen(false); }
-  }, [selected, folder]);
+    if (selected && !experimentFolders.some(item => item.folder_name === selected)) { setSelected(null); setDetailOpen(false); }
+  }, [selected, experimentFolders]);
   const videos = folder?.videos ?? [];
   return <Stack spacing={1} sx={{ minWidth: 0 }}>
     {error && <Alert severity="error" action={<Button color="inherit" onClick={onRefresh}>Retry</Button>}>{error}</Alert>}
     <InspectionWorkspace label="Recording archive" selectorLabel="Folders" detailOpen={detailOpen} onBack={() => setDetailOpen(false)}
-      selector={<Panel title={`Folders (${experimentFolders.length})`} label="Folders" fill inset={false} sx={{ height: '100%' }} bodySx={{ display: 'flex', flexDirection: 'column' }}
+      selector={<Panel title={`Folders (${experimentFolders.length})`} label="Folders" bounded inset={false} sx={{ flex: 1 }} bodySx={{ display: 'flex', flexDirection: 'column' }}
         actions={<Button size="small" onClick={onRefresh} disabled={loading}>Refresh</Button>}>
         {loading && <LinearProgress aria-label="Loading recordings" />}
         <List disablePadding sx={{ overflow: 'auto', minHeight: 0, flex: 1 }}>
           {experimentFolders.map(item => <ListItemButton
-            key={item.folder_name} aria-label={`Open folder ${item.folder_name}`} aria-current={selected === item.folder_name ? 'true' : undefined}
-            selected={selected === item.folder_name} onClick={() => { setSelected(item.folder_name); setDetailOpen(true); }}
+            key={item.folder_name} aria-label={`Open folder ${item.folder_name}`} aria-current={folder === item ? 'true' : undefined}
+            selected={folder === item} onClick={() => { setSelected(item.folder_name); setDetailOpen(true); }}
             sx={{ gap: 1.5, alignItems: 'center', minHeight: 56, py: 1, px: 2, borderBottom: 1, borderColor: 'surface.rowLine' }}>
             <Box sx={{ minWidth: 0 }}><Typography sx={{ fontFamily: fontMono, fontSize: 12, lineHeight: '20px', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={item.folder_name}>{item.folder_name}</Typography>
               <Typography variant="caption" color="text.secondary">{item.video_count} recordings · {fileSize(item.total_size_bytes)}</Typography></Box>
           </ListItemButton>)}
-          {!loading && !experimentFolders.length && <Typography variant="body2" sx={{ p: 2, color: 'text.secondary' }}>No recordings yet.</Typography>}
+          {!loading && !experimentFolders.length && <EmptyRow>No recordings yet.</EmptyRow>}
         </List>
       </Panel>}>
-      {folder ? <Panel title="Folder" fill inset={false} sx={{ height: '100%' }} bodySx={{ display: 'flex', flexDirection: 'column' }}>
+      {folder && <Panel title="Folder" bounded inset={false} sx={{ flex: 1 }} bodySx={{ display: 'flex', flexDirection: 'column' }}>
         <Box sx={{ p: 2, borderBottom: 1, borderColor: 'surface.rowLine' }}><DetailTitle>{folder.folder_name}</DetailTitle></Box>
         <Box sx={{ overflow: 'auto', minHeight: 0, flex: 1 }}>
           {videos.map(video => <Stack key={video.filename} direction="row" gap={1.5} flexWrap="wrap"
@@ -54,9 +56,9 @@ export default function VideoArchiveTab({ experimentFolders, loading, error, onR
             <Button aria-label={`Download ${video.filename}`} onClick={() => void onDownloadVideo(video.filename)}
               disabled={downloadBusy} startIcon={downloadingFilename === video.filename ? <CircularProgress size={18} /> : undefined}>Download</Button>
           </Stack>)}
-          {!videos.length && <Typography variant="body2" sx={{ p: 2, color: 'text.secondary' }}>No recordings found.</Typography>}
+          {!videos.length && <EmptyRow>No recordings found.</EmptyRow>}
         </Box>
-      </Panel> : <EmptyPanel>Select a recording folder.</EmptyPanel>}
+      </Panel>}
     </InspectionWorkspace>
   </Stack>;
 }

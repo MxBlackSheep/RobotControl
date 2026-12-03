@@ -8,7 +8,8 @@ const trustPreferences = (): Record<string, boolean> => { try { const value = JS
 const rememberTrust = (source: Source) => { try { localStorage.setItem('database-certificate-trust', JSON.stringify({ ...trustPreferences(), [source.server]: source.trust_certificate })); } catch { /* Saving a connection does not require browser storage. */ } };
 const blank = (): Source => ({ id: 'db-' + crypto.randomUUID().slice(0, 12), name: '', server: '', database: '', username: '', password: '', driver: 'ODBC Driver 17 for SQL Server', trust_certificate: false, access: 'read' });
 
-export default function ReportConnections({ open, onClose }: { open: boolean; onClose: () => void }) {
+/** The connections dialog; `edit` opens it with that connection in the form. */
+export default function ReportConnections({ open, onClose, edit }: { open: boolean; onClose: () => void; edit?: string }) {
   const [sources, setSources] = useState<Source[]>([]), [source, setSource] = useState<Source>(blank);
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false);
   const [mode, setMode] = useState('existing'), [review, setReview] = useState<any>();
@@ -17,8 +18,11 @@ export default function ReportConnections({ open, onClose }: { open: boolean; on
   const [refused, setRefused] = useState<Source>(), [why, setWhy] = useState<Source>();
   const [passwordFor, setPasswordFor] = useState<Source>(), [removing, setRemoving] = useState<Source>();
   const [created, setCreated] = useState<{ account: string; password: string }>();
-  const load = () => api.get(`${toolsBase}/sources`).then(r => setSources(r.data));
-  useEffect(() => { if (open) { setError(''); void load().catch(e => setError(requestMessage(e))); } else { setAuthority(noAuthority()); setReview(undefined); setRefused(undefined); setSource(s => ({ ...s, password: undefined })); } }, [open]);
+  const load = () => api.get(`${toolsBase}/sources`).then(r => { setSources(r.data); return r.data as Source[]; });
+  const pick = ({ id, name, server, database, username, driver, trust_certificate, access }: Source) => {
+    setSource({ id, name, server, database, username, driver, trust_certificate, access: access || 'read' }); setMode('existing');
+  };
+  useEffect(() => { if (open) { setError(''); void load().then(list => { const item = list.find(s => s.id === edit); if (item) pick(item); }).catch(e => setError(requestMessage(e))); } else { setAuthority(noAuthority()); setReview(undefined); setRefused(undefined); setSource(s => ({ ...s, password: undefined })); } }, [open]);
   const reset = () => { setSource(blank()); setReview(undefined); setMode('existing'); setAuthority(noAuthority()); };
   const work = async (action: () => Promise<void>) => { setBusy(true); setError(''); setNotice(''); setRefused(undefined); try { await action(); } catch (e) { setError(requestMessage(e)); } finally { setBusy(false); } };
   const save = () => work(async () => {
@@ -41,12 +45,13 @@ export default function ReportConnections({ open, onClose }: { open: boolean; on
         action={refused && <Button color="inherit" variant="outlined" size="small" sx={{ whiteSpace: "nowrap" }} onClick={() => setWhy(refused)}>Find out why</Button>}>{error}</Alert>}{notice && <Alert severity="success" sx={{ mb: 2 }}>{notice}</Alert>}
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(220px, 1fr) minmax(0, 2fr)' }, gap: 3, pt: 1 }}>
         <Stack spacing={1}><Typography variant="subtitle1">Saved connections</Typography>
-          {sources.map(item => <Box key={item.id} sx={{ p: 1, border: 1, borderColor: 'divider', borderRadius: 1 }}>
-            <Typography sx={{ overflowWrap: 'anywhere' }}>{item.name}</Typography><Typography variant="caption">{item.database} · {item.access === 'operation' ? 'Operations' : 'Read-only'}</Typography>
-            <Stack direction="row"><Button disabled={busy || !!review} onClick={() => { const { id, name, server, database, username, driver, trust_certificate, access } = item; setSource({ id, name, server, database, username, driver, trust_certificate, access: access || 'read' }); setMode('existing'); }}>Edit</Button>
-              <Button disabled={busy || !!review} color="error" onClick={() => setRemoving(item)}>Remove</Button></Stack>
-          </Box>)}
-          <Button disabled={busy} onClick={reset}>New connection</Button>
+          {/* One line per connection: what it is, then Edit and Remove beside it. */}
+          {sources.map(item => <Stack key={item.id} direction="row" alignItems="center" gap={1} sx={{ pl: 1.5, pr: 0.5, py: 0.5, border: 1, borderColor: 'divider', borderRadius: 1 }}>
+            <Box sx={{ flex: 1, minWidth: 0 }}><Typography sx={{ overflowWrap: 'anywhere' }}>{item.name}</Typography><Typography variant="caption">{item.database} · {item.access === 'operation' ? 'Operations' : 'Read-only'}</Typography></Box>
+            <Button disabled={busy || !!review} onClick={() => pick(item)}>Edit</Button>
+            <Button disabled={busy || !!review} color="error" onClick={() => setRemoving(item)}>Remove</Button>
+          </Stack>)}
+          <Button disabled={busy} sx={{ alignSelf: 'flex-start' }} onClick={reset}>New connection</Button>
         </Stack>
         {review ? <Stack spacing={2}>
           <Typography variant="h6">Create read-only account</Typography>
@@ -72,8 +77,8 @@ export default function ReportConnections({ open, onClose }: { open: boolean; on
             <TextField size="small" label="Connection ID" value={source.id} disabled={busy || editing} onChange={e => setSource(s => ({ ...s, id: e.target.value }))} />
             <TextField size="small" label="ODBC driver" value={source.driver} disabled={busy} onChange={e => setSource(s => ({ ...s, driver: e.target.value }))} />
           </Stack></Box>
-          <FormControlLabel label="Trust server certificate" control={<Checkbox disabled={busy} checked={source.trust_certificate} onChange={(_, v) => setSource(s => ({ ...s, trust_certificate: v }))} />} />
-          <Typography variant="caption" color="text.secondary">Skips certificate verification; remembered for this server.</Typography>
+          <Box><FormControlLabel label="Trust server certificate" control={<Checkbox disabled={busy} checked={source.trust_certificate} onChange={(_, v) => setSource(s => ({ ...s, trust_certificate: v }))} />} />
+            <Typography variant="caption" color="text.secondary" component="p" sx={{ m: 0 }}>Skips certificate verification; remembered for this server.</Typography></Box>
           <Button disabled={busy} variant="contained" sx={{ alignSelf: 'flex-start' }} onClick={save}>{busy ? 'Checking…' : mode === 'create' ? 'Review access' : 'Check and save'}</Button>
         </Stack>}
       </Box>
