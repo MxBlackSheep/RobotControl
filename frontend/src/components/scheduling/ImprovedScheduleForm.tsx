@@ -695,7 +695,7 @@ const ImprovedScheduleForm: React.FC<ImprovedScheduleFormProps> = ({
               <Typography variant="subtitle1">
                 Before this run
               </Typography>
-              {canEditPreparation && <Button href="/database?section=settings" target="_blank" rel="noopener">Database settings</Button>}
+              {canEditPreparation && <Button href="/admin?section=settings" target="_blank" rel="noopener">Database settings</Button>}
             </Stack>
             <Box>
               <Stack spacing={2}>

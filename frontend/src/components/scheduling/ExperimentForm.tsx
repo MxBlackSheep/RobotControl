@@ -238,7 +238,7 @@ function ExperimentDraft({installed, removed, loadError, picker, reload, onOpenS
           <Button onClick={reload} disabled={busy}>Reload types</Button>
         </Alert>}
         {message && <Alert severity={message.severity}>{message.text}</Alert>}
-        {handoffError && <Alert severity="error" action={<Button component={Link} to="/database?section=settings" color="inherit">Database settings</Button>}>{handoffError}</Alert>}
+        {handoffError && <Alert severity="error" action={<Button component={Link} to="/admin?section=settings" color="inherit">Database settings</Button>}>{handoffError}</Alert>}
         <Stack direction="row" gap={1} justifyContent="flex-end" flexWrap="wrap" sx={wide ? {gridColumn:2, gridRow:1} : {}}>
           {draft.attempts.map((attempt,index) => <Button key={attempt.token} disabled={busy || opening} onClick={() => void sendAttempt(attempt, false)}>Recover receipt {index + 1}</Button>)}
           {draft.experimentId != null && <Button disabled={busy || opening} onClick={() => void openScheduling()}>Open scheduling</Button>}

@@ -9,21 +9,19 @@ import { useAuth } from '../context/AuthContext';
 import type { StatusTone } from '../theme';
 import useMonitoring, { type DatabaseConnection } from '../hooks/useMonitoring';
 import { useRobotStatusContext } from '../hooks/useRobotStatus';
-import { usePyHslStatus } from '../hooks/usePyHslStatus';
-import { InstrumentHealth } from '../components/overview/OverviewPanels';
+import { InstrumentHealth, SYSTEM_INSTRUMENTS } from '../components/overview/OverviewPanels';
 
 /** One tile: a large reading with a bar; `usage` colours the bar as the share nears full. */
 type Tile = { name: string; value: string; percent?: number | null; detail: string; usage?: boolean; state?: [string, StatusTone] | null };
 
 /**
- * System status: the instrument strip (scheduler, storage, camera and the rest), then CPU, Memory, Disk and Live view as four tiles
+ * System status: the instrument strip (scheduler, storage and camera), then CPU, Memory, Disk and Live view as four tiles
  * (3 + 3 + 3 + 3), then Databases across the page, one line per connection.
  */
 export default function MonitoringPage() {
   // This page owns one monitoring request cycle. Presentation below never starts polling.
   const { monitoringData, systemHealth, databases, streamingStatus, isLoading, error, refreshData } = useMonitoring();
   const { status } = useRobotStatusContext();
-  const pyhsl = usePyHslStatus();
   const { user } = useAuth();
   // From md each tile has room for its detail in the header band; narrower, it goes under the value.
   const wide = useMediaQuery((theme: Theme) => theme.breakpoints.up('md'), { noSsr: true });
@@ -67,7 +65,7 @@ export default function MonitoringPage() {
     {error && <Alert severity="warning" sx={{ mb: `${layout.gutter}px` }}>{error}{monitoringData ? ' · Last reading retained.' : ''}</Alert>}
     {isLoading && <LinearProgress aria-label="Updating monitoring" sx={{ mb: `${layout.gutter}px` }} />}
     <PageGrid>
-      <InstrumentHealth status={status} pyhsl={pyhsl} />
+      <InstrumentHealth status={status} names={SYSTEM_INSTRUMENTS} />
       {/* Phones: the four tiles two by two (detail under the value), so Databases stays near the
           first screen; from md the wrapper disappears into the 12-column grid. */}
       <Box sx={{ display: { xs: 'grid', md: 'contents' }, gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: `${layout.gutter}px`, minWidth: 0 }}>
