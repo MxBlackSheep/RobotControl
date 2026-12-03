@@ -562,6 +562,9 @@ export default function LogReader({
       </Stack>
     </>
   );
+  // A hidden section keeps its reader state but renders nothing, so only the open section's
+  // log is on the page; the pane restores its scroll position when the section returns.
+  if (!active) return null;
   return (
     <>
       {/* The reader takes the workspace's bounded height and its text pane scrolls; Panel has no

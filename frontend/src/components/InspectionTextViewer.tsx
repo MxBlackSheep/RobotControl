@@ -236,6 +236,8 @@ export default function InspectionTextViewer({
           borderColor: "divider",
           bgcolor: "background.default",
           p: 1,
+          // Line jumps and Find stop inside the padding, so line 1 sits at the very top.
+          scrollPadding: (theme) => theme.spacing(1),
           font: "14px/1.6 Consolas, monospace",
         }}
       >
