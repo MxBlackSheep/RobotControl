@@ -19,8 +19,7 @@ test('Delivery Logs displays pending, sent, error and partial results', async ({
   await page.route('**/api/scheduling/notifications/logs*', route => { requests++; const filter = new URL(route.request().url()).searchParams.get('status'); return route.fulfill({ json: { success: true, data: ['pending', 'sent', 'error', 'partial'].filter(status => !filter || status === filter).map((status, i) => ({
     log_id: `fixture-${i}`, status, event_type: 'smtp_test', recipients: ['fixture@example.com'], attachments: [], triggered_at: '2026-09-27T12:00:00',
   })) } }); });
-  await page.goto('/scheduling?section=notifications');
-  await page.getByRole('tab', { name: 'Delivery Logs' }).click();
+  await page.goto('/admin?section=settings');
   const rows = page.getByRole('table');
   for (const status of ['pending', 'sent', 'error', 'partial']) await expect(rows.getByText(status, { exact: true })).toBeVisible();
   await page.screenshot({ path: path.join(evidence, 'delivery-logs.png') });

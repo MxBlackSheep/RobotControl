@@ -70,9 +70,10 @@ async function openPyHslForm(page: Page, writes: unknown[]) {
   await page.goto('/scheduling?section=schedules');
   await page.getByRole('button', { name: /new schedule|create schedule/i }).first().click();
   const editor = page.getByRole('dialog', { name: 'Create schedule', exact: true });
-  await expect(editor.getByRole('checkbox', { name: 'Run in VENUS Simulation Mode' })).toBeVisible();
+  await expect(editor.getByRole('group', { name: 'Mode' }).getByRole('button')).toHaveText(['Simulation', 'Real']);
   await editor.getByRole('button', { name: 'PyHSL protocol', exact: true }).click();
-  await expect(editor.getByRole('checkbox', { name: 'Run in VENUS Simulation Mode' })).toHaveCount(0);
+  // The VENUS modes go; a PyHSL protocol shows its own modes only once one is chosen.
+  await expect(editor.getByRole('group', { name: 'Mode' })).toHaveCount(0);
   return editor;
 }
 

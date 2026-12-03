@@ -1,8 +1,9 @@
 import { cloneElement, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, Box, Button, FormControlLabel, MenuItem, Stack, Switch, TextField, Typography, useMediaQuery } from '@mui/material';
+import { Alert, Box, Button, FormControlLabel, MenuItem, Stack, Switch, TextField, Typography } from '@mui/material';
+import { useNarrowWorkspace } from '../appShell';
 import { Link } from 'react-router-dom';
 import ManagePackagesLink from '../ManagePackagesLink';
-import { Panel } from '../PageLayout';
+import { Panel, wideWorkspace } from '../PageLayout';
 import { layout as spacing } from '../../theme';
 import { api, currentSignIn } from '../../services/api';
 import { requestMessage, toolsBase } from '../ReportInputs';
@@ -120,7 +121,8 @@ function ExperimentDraft({installed, removed, loadError, picker, reload, onOpenS
   const setParameters = (parameters:Record<string,string>) => update({parameters});
   const setLayout = (layout:PlateLayout) => update({layout});
   const setMessage = (message:Message) => update({message});
-  const wide = useMediaQuery('(min-width:1280px)');
+  const form = useRef<HTMLFormElement>(null);
+  const wide = !useNarrowWorkspace(form);
   const showAllParameters = wide && type.parameters.length <= 12;
   const ruleResults = (type.layout?.rules ?? []).map(rule => evaluateLayoutRule(rule, parameters[rule.parameter] ?? '', layout, type.layout!.assignments));
   const ruleFailure = ruleResults.find(result => !result.valid)?.reason;
@@ -197,10 +199,10 @@ function ExperimentDraft({installed, removed, loadError, picker, reload, onOpenS
       {field.allowed?.map(value => <MenuItem key={value} value={String(value)} disabled={(type.layout?.rules ?? []).some(rule => rule.parameter === field.name && !evaluateLayoutRule(rule, String(value), layout, type.layout!.assignments).valid)}>{value}</MenuItem>)}
     </TextField>)}
   </Box>;
-  return <Box component="form" noValidate onSubmit={e => { e.preventDefault(); void submit(); }} >
+  return <Box ref={form} component="form" noValidate onSubmit={e => { e.preventDefault(); void submit(); }} >
     <Box sx={{display:'grid', gap:`${spacing.gutter}px`, gridTemplateColumns:'minmax(0, 1fr)',
-      '@media (min-width:1280px)':type.layout ? {gridTemplateColumns:'minmax(0, 7fr) minmax(0, 5fr)', gridTemplateRows:'auto 1fr auto', minHeight:'min(750px, calc(100vh - 170px))'} : {}}}>
-      <Panel fill title={picker ? 'Experiment' : type.name} label="Experiment" sx={{'@media (min-width:1280px)':{gridColumn:type.layout ? 2 : 1}}} bodySx={{display:'flex'}}>
+      [wideWorkspace]:type.layout ? {gridTemplateColumns:'minmax(0, 7fr) minmax(0, 5fr)', gridTemplateRows:'auto 1fr auto', minHeight:'min(750px, calc(100vh - 170px))'} : {}}}>
+      <Panel fill title={picker ? 'Experiment' : type.name} label="Experiment" sx={{[wideWorkspace]:{gridColumn:type.layout ? 2 : 1}}} bodySx={{display:'flex'}}>
         <Box sx={{display:'grid', gap:1.5, width:'100%', gridTemplateColumns:wide ? 'repeat(2, minmax(0, 1fr))' : '1fr', alignContent:'start'}}>
             {picker && <Box sx={{gridColumn:'1 / -1'}}>{cloneElement(picker as React.ReactElement<{disabled:boolean}>, {disabled:busy || opening})}</Box>}
             <TextField label="UserDefinedID" size={wide && type.layout ? 'medium' : 'small'} value={userDefinedId} onChange={e => setUserDefinedId(e.target.value)} disabled={busy} inputProps={{maxLength:255}} fullWidth />
@@ -217,10 +219,10 @@ function ExperimentDraft({installed, removed, loadError, picker, reload, onOpenS
             </Box>}
         </Box>
       </Panel>
-          {type.layout && <Panel fill sx={{'@media (min-width:1280px)':{gridColumn:1, gridRow:'1 / 4'}}} bodySx={{display:'flex', flexDirection:'column'}} title="Plate layout" actions={<Typography variant="caption" color="text.secondary">96 wells</Typography>}>
+          {type.layout && <Panel fill sx={{[wideWorkspace]:{gridColumn:1, gridRow:'1 / 4'}}} bodySx={{display:'flex', flexDirection:'column'}} title="Plate layout" actions={<Typography variant="caption" color="text.secondary">96 wells</Typography>}>
         <ExperimentPlateGrid key={`${type.id}:${type.sha256}`} assignments={type.layout.assignments} value={layout} onChange={setLayout} disabled={busy} />
       </Panel>}
-      <Panel fill sx={{'@media (min-width:1280px)':{gridColumn:type.layout ? 2 : 1}}} bodySx={{display:'flex', flexDirection:'column'}} title="Parameters"><Stack spacing={2} sx={{flex:1}}>
+      <Panel fill sx={{[wideWorkspace]:{gridColumn:type.layout ? 2 : 1}}} bodySx={{display:'flex', flexDirection:'column'}} title="Parameters"><Stack spacing={2} sx={{flex:1}}>
         {fields(showAllParameters ? undefined : 'main')}
         {!showAllParameters && type.parameters.some(p => p.group === 'more') && <Box component="details" key={type.id}>
           <Typography component="summary" sx={{cursor:'pointer', color:'text.secondary', py:1}}>More parameters</Typography>
@@ -239,7 +241,7 @@ function ExperimentDraft({installed, removed, loadError, picker, reload, onOpenS
         {handoffError && <Alert severity="error" action={<Button component={Link} to="/database?section=settings" color="inherit">Database settings</Button>}>{handoffError}</Alert>}
         <Stack direction="row" gap={1} justifyContent="flex-end" flexWrap="wrap" sx={wide ? {gridColumn:2, gridRow:1} : {}}>
           {draft.attempts.map((attempt,index) => <Button key={attempt.token} disabled={busy || opening} onClick={() => void sendAttempt(attempt, false)}>Recover receipt {index + 1}</Button>)}
-          {draft.experimentId != null && <Button disabled={busy || opening} onClick={() => void openScheduling()}>Open Scheduling</Button>}
+          {draft.experimentId != null && <Button disabled={busy || opening} onClick={() => void openScheduling()}>Open scheduling</Button>}
           <Button type="submit" variant="contained" disabled={busy || opening || stale || !!loadError || !!ruleFailure}>Register</Button>
         </Stack>
       </Box>

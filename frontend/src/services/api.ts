@@ -148,7 +148,8 @@ export const databaseAPI = {
 };
 
 export const experimentsAPI = {
-  getLatest: () => api.get('/api/experiments/latest'),
+  /** The newest runs on the robot; the server caps `limit` at 50. */
+  getRecent: (limit: number, signal?: AbortSignal) => api.get('/api/experiments/recent', { params: { limit }, signal }),
 };
 
 export const adminAPI = {

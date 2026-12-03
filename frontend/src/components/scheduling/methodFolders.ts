@@ -1,11 +1,13 @@
 export interface MethodItem { id: string; name: string; path: string }
 export interface MethodFolder { key: string; name: string; path: string; children: MethodFolder[]; direct: number }
 export const REVIEW_FOLDER = '!review';
+/** PyHSL protocols have no file, so they are listed as `PyHSL\<id>` under one root folder. */
+export const PYHSL_FOLDER = 'PyHSL';
 export function pathParts(raw: string): string[] | null {
   const path = raw.replace(/\//g, '\\');
   const drive = path.match(/^([a-z]:)\\/i);
   const unc = path.match(/^(\\\\[^\\]+\\[^\\]+)\\/);
-  const root = drive?.[1] || unc?.[1];
+  const root = drive?.[1] || unc?.[1] || (path.startsWith(`${PYHSL_FOLDER}\\`) ? PYHSL_FOLDER : undefined);
   if (!root) return null;
   const parts = path.slice(root.length + 1).split('\\').filter(Boolean);
   if (!parts.length || parts.some(part => part === '.' || part === '..')) return null;
