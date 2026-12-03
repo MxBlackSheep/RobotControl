@@ -215,7 +215,8 @@ def plan(paths):
         print("$env:PYTHONPATH = (Get-Location).Path")
     shoulab_rc_packages_checks = {"database_tools", "database_workspace", "draft_replace", "experiment_registration",
                       "package_upgrade", "stored_data", "tool_authoring", "shoulab_rc_packages_tools"}
-    if full or specs or package_checks or any(Path(p).stem.removesuffix("_check") in shoulab_rc_packages_checks for p in checks):
+    if (full or specs or package_checks or "backend/tests/test_system_about.py" in units
+            or any(Path(p).stem.removesuffix("_check") in shoulab_rc_packages_checks for p in checks)):
         print(f"{UV} build_scripts/shoulab_rc_packages.py")
     if full or "backend/tests/test_h264_encoder.py" in units or "backend/e2e/clip_transcode_check.py" in checks:
         print(f"{UV} build_scripts/fetch_ffmpeg.py")
