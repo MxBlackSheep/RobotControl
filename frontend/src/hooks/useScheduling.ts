@@ -106,8 +106,9 @@ const useScheduling = () => {
   const cancelRun = useCallback(async (schedule: ScheduledExperiment, dueTime: string): Promise<void> => {
     setError(null);
     const result = await schedulingService.cancelRun(schedule.schedule_id, dueTime);
-    if (result.error) setError(result.error);
+    // Reload either way, then show a refusal: loadSchedules clears the error it starts with.
     await loadSchedules(schedule.schedule_id);
+    if (result.error) setError(result.error);
   }, [loadSchedules]);
 
   const loadContacts = useCallback(async (includeInactive = true): Promise<{ contacts?: NotificationContact[]; error?: string }> => {

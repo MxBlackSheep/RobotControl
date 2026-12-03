@@ -235,13 +235,15 @@ for (const [saved, sent] of [['real', 'simulation'], ['simulation', 'real']] as 
     await expect(detail.getByText(waiting, { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Edit schedule', exact: true }).click();
     const editor = page.getByRole('dialog', { name: 'Edit schedule', exact: true });
-    const toggle = editor.getByLabel('Run in VENUS Simulation Mode');
-    await expect(toggle).toBeChecked({ checked: saved === 'simulation' });
-    await toggle.click();
+    const mode = (value: string) => editor.getByRole('group', { name: 'Mode' }).getByRole('button', { name: value === 'real' ? 'Real' : 'Simulation', exact: true });
+    await expect(mode(saved)).toHaveAttribute('aria-pressed', 'true');
+    await expect(mode(sent)).toHaveAttribute('aria-pressed', 'false');
+    await mode(sent).click();
     await editor.getByRole('button', { name: 'Save schedule', exact: true }).click();
     await expect.poll(() => writes.length).toBe(1);
     expect(writes[0].mode).toBe(sent);
-    await expect(toggle).toBeChecked({ checked: sent === 'simulation' });
+    await expect(mode(sent)).toHaveAttribute('aria-pressed', 'true');
+    await expect(mode(saved)).toHaveAttribute('aria-pressed', 'false');
   });
 }
 
