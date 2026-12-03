@@ -273,7 +273,7 @@ const SchedulingPage: React.FC = () => {
   // The table spans 12 columns until a schedule is chosen; choosing the open one again closes it.
   const scheduleWorkspace = <InspectionWorkspace label="Schedules workspace" selectorLabel="Schedules" variant="table" detailOpen={Boolean(openScheduleId)}
     onBack={closeDetail} selector={<ScheduleCollection schedules={state.schedules} archived={state.archivedSchedules}
-      selected={openScheduleId ? selected : null} onSelect={schedule => {
+      selected={selected} onSelect={schedule => {
         if (schedule.schedule_id === openScheduleId) { closeDetail(); return; }
         actions.selectSchedule(schedule); setDetailOpen(true);
       }}
