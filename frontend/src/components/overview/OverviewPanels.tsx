@@ -209,9 +209,10 @@ function useFittingRows(ref: RefObject<HTMLElement | null>, fallback: number) {
 /**
  * Every run in the Hamilton database, newest first, each with who started it. A schedule run
  * carries the scheduler's status, so a held run reads Held where the database says Completed.
- * It asks for as many runs as fit the panel.
+ * It asks for as many runs as fit the panel. HxRun keeps a crashed PyHSL run at Running, so a
+ * PyHSL row reads Running only while PyHSL reports that same run as running; otherwise Unknown.
  */
-export function RobotRuns({ canOpenScheduling, span }: { canOpenScheduling: boolean; span?: Span }) {
+export function RobotRuns({ canOpenScheduling, pyhsl, span }: { canOpenScheduling: boolean; pyhsl: PyHslStatus | null; span?: Span }) {
   const [runs, setRuns] = useState<RobotRun[] | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const rows = useFittingRows(list, LIST_ROWS);
@@ -239,7 +240,9 @@ export function RobotRuns({ canOpenScheduling, span }: { canOpenScheduling: bool
     {runs && !runs.length && <EmptyRow>No runs yet.</EmptyRow>}
     <Box ref={list}>
       {(runs ?? []).slice(0, rows).map(run => {
-        const [label, tone] = executionTone(run.status);
+        const confirmed = pyhsl?.state === 'running' && !!run.pyhslRun && pyhsl.run?.run_id === run.pyhslRun;
+        const [label, tone] = run.runner === 'pyhsl' && !confirmed && executionTone(run.status)[0] === 'Running'
+          ? ['Unknown', 'neutral'] as [string, StatusTone] : executionTone(run.status);
         return <ListRow key={run.id} columns="minmax(0, 1fr) auto" sx={{ [runsStarter]: { gridTemplateColumns: 'minmax(0, 1fr) 168px 136px' },
           [runsStarted]: { gridTemplateColumns: 'minmax(0, 1fr) 168px 128px 136px' }, [runsFull]: { gridTemplateColumns: 'minmax(0, 1fr) 168px 128px 56px 136px' } }}>
           <Box component="span" sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>

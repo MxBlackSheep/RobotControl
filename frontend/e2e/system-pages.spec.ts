@@ -42,6 +42,8 @@ import { signIn } from './sign-in';
 // - Runs on the robot asks for a fixed number of runs instead of as many as fit the panel (the
 //   request's limit must match the rows shown and grow with the window), shows a held run
 //   (recovery_required) as anything but Held, or a run without a starter or start as a value.
+// - Runs on the robot shows a PyHSL run as Running while PyHSL does not report that same run as
+//   running (status read failed, idle): HxRun keeps a crashed ManagedHost run at Running.
 // - The title row hides HxRun or PyHSL, or shows Scheduler, Storage or Camera while they are
 //   fine; a camera not giving a picture must show there and link to System status.
 // - A failed robot status read shows "Nothing running" as if the robot were idle.
@@ -333,6 +335,33 @@ test('Runs on the robot asks for as many runs as fit and shows each run\'s recor
   await expect(runs.getByRole('link', { name: 'pyhsl_test_automation', exact: true })).toHaveAttribute('href', '/pyhsl?run=r1');
   await expect(runs.getByText('Unknown', { exact: true })).toBeVisible();
   await expect(runs.getByText('—', { exact: true }).first()).toBeVisible();
+});
+
+test('Runs on the robot never shows a PyHSL run as running unless PyHSL confirms it', async ({ page }) => {
+  const run = { run_id: 'r1', protocol: 'pyhsl_test_automation', status: 'running', mode: 'simulation', completed_count: 4, error: null, origin: 'person', created_at: '2026-11-09T15:36:00+00:00' };
+  let status: Record<string, unknown> = { fails: true };
+  await page.route('**/api/pyhsl/status', route => status.fails
+    ? route.fulfill({ status: 503, json: { detail: 'Unavailable' } })
+    : route.fulfill({ json: status }));
+  await page.route('**/api/experiments/recent?*', route => route.fulfill({ json: { success: true, data: [
+    { run_guid: 'g1', name: 'pyhsl_test_automation', runner: 'pyhsl', started_by: 'pyhsl', start_time: '2026-11-09T15:36:00+00:00',
+      duration_minutes: null, status: 'running', pyhsl_run_id: 'r1' }] } }));
+  await page.goto('/');
+  const health = page.getByRole('region', { name: 'Instrument health' });
+  const runs = page.getByRole('region', { name: 'Runs on the robot' });
+  await expect(health).toContainText('PyHSLUnknown');
+  await expect(runs).toContainText('pyhsl_test_automation');
+  await expect(runs.getByText('Unknown', { exact: true })).toBeVisible();
+  await expect(runs).not.toContainText('Running');
+  status = { state: 'running', reason: '', checked_at: '2026-11-09T15:37:00+00:00', run, reviews: { known: false, blocked: false, run_ids: [] } };
+  await page.reload();
+  await expect(runs.getByText('Running', { exact: true })).toBeVisible();
+  status = { ...status, run: null, reviews: { known: true, blocked: false, run_ids: [] } };
+  await page.reload();
+  // Wait for the idle reply itself: before it arrives the status is null and any guard shows Unknown.
+  await expect(health).toContainText('PyHSLIdle');
+  await expect(runs.getByText('Unknown', { exact: true })).toBeVisible();
+  await expect(runs).not.toContainText('Running');
 });
 
 test('a remote phone gets what happened instead of a recovery dead end', async ({ page }) => {

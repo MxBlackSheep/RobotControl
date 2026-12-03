@@ -81,7 +81,7 @@ const Dashboard: React.FC = memo(() => {
     {/* The last row reaches the screen bottom: both lists end on one edge and Runs on the robot shows as many rows as fit. */}
     <PageGrid fill sx={{ mt: `${layout.gutter}px` }}>
       <PanelErrorBoundary name="Up next" span={5}><UpNext canOpenScheduling={canOpenScheduling} span={5} /></PanelErrorBoundary>
-      <PanelErrorBoundary name="Runs on the robot" span={7}><RobotRuns canOpenScheduling={canOpenScheduling} span={7} /></PanelErrorBoundary>
+      <PanelErrorBoundary name="Runs on the robot" span={7}><RobotRuns canOpenScheduling={canOpenScheduling} pyhsl={pyhsl} span={7} /></PanelErrorBoundary>
     </PageGrid>
   </PageContent>;
 });
