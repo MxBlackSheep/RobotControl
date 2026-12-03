@@ -60,6 +60,7 @@ function AccountMenu({ compact, onChangePassword }: { compact: boolean; onChange
     </Button>
     </Tooltip>
     <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)}>
+      <MenuItem component={Link} to="/account" onClick={() => setAnchor(null)}>Account</MenuItem>
       <MenuItem onClick={() => { setAnchor(null); onChangePassword(); }}>Change password</MenuItem>
       <MenuItem component={Link} to="/about" onClick={() => setAnchor(null)}>About</MenuItem>
       <MenuItem onClick={() => { setAnchor(null); logout(); }}>Log out</MenuItem>
