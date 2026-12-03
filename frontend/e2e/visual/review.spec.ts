@@ -20,7 +20,7 @@ import { ago, sampleData } from './sampleData';
 const output = path.resolve('../test-output/visual/latest');
 const list = (name: string, fallback: string[]) => (process.env[name] ? process.env[name]!.split(',') : fallback);
 
-const routes = list('VISUAL_ROUTES', ['/', '/scheduling', '/scheduling?section=archived', '/scheduling?section=history', '/scheduling?section=recovery', '/labware', '/camera',
+const routes = list('VISUAL_ROUTES', ['/', '/scheduling', '/scheduling?section=runs', '/scheduling?section=recovery', '/labware', '/camera',
   '/camera?section=archive', '/database', '/database?section=procedures', '/database?section=tools', '/logfile', '/maintenance', '/system-status', '/admin', '/more', '/account', '/held']);
 const widths = list('VISUAL_WIDTHS', ['1440', '1280', '390', '375']).map(Number);
 const modes = list('VISUAL_MODES', ['light', 'dark']);

@@ -278,6 +278,8 @@ export interface RunningJobDetail {
   estimated_duration?: number | null; // minutes, entered by the user
   priority: string;
   queued_time: string; // ISO format
+  /** The schedule's stored start this run is for; Cancel this run sends it back unchanged. */
+  due_time?: string | null;
   retry_count: number;
   waiting_reason?: string | null;
   monitoring?: {

@@ -50,7 +50,7 @@ const DeleteConfirmationDialog: React.FC<DeleteConfirmationDialogProps> = ({
   return (
     <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
       <DialogTitle>
-        <Typography variant="h6">Delete Schedule</Typography>
+        <Typography variant="h6">Delete schedule</Typography>
       </DialogTitle>
       <DialogContent>
         <Stack spacing={2}>
@@ -97,7 +97,7 @@ const DeleteConfirmationDialog: React.FC<DeleteConfirmationDialogProps> = ({
           disabled={loading || Boolean(schedule?.recovery_required)}
           startIcon={loading ? <CircularProgress size={16} /> : undefined}
         >
-          {loading ? 'Deleting...' : 'Delete Schedule'}
+          {loading ? 'Deleting...' : 'Delete schedule'}
         </Button>
       </DialogActions>
     </Dialog>

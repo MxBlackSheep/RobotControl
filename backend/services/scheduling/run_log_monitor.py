@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Dict, Optional
 
-from backend.legacy_settings import lab_setting
+from backend.lab_settings import get_setting
 from backend.utils.logging_setup import run_log_context
 from backend.constants import HAMILTON_STATE_MAPPING
 from backend.models import JobExecution, ScheduledExperiment
@@ -21,6 +21,7 @@ from backend.services.scheduling.run_log_store import RunLogStore
 from backend.utils.datetime import parse_iso_datetime_to_local
 
 logger = logging.getLogger(__name__)
+HAMILTON_LOG_FOLDER = Path(get_setting("hamilton_log_folder"))
 UNAVAILABLE_SECONDS = 180
 RETRY_SECONDS = 60
 TERMINAL_STATES = {"Complete", "Aborted", "Error"}
@@ -28,8 +29,7 @@ NOT_REPORTED_COMPLETE = "HxRun ended but Hamilton did not report the run as comp
 
 
 def hamilton_log_directory() -> Path:
-    return Path(lab_setting("ROBOTCONTROL_HAMILTON_LOG_PATH", "").strip()
-                or r"C:\Program Files\HAMILTON\LogFiles")
+    return HAMILTON_LOG_FOLDER
 
 
 def method_variants(path: str):

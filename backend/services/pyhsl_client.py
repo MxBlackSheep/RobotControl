@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from backend.lab_settings import pyhsl_install_folder
+
 
 class PyHslError(Exception):
     """Invalid discovery, authentication, response or other request failure."""
@@ -21,16 +23,23 @@ class PyHslRefusal(PyHslError):
     """Run Control refused the request (HTTP 409)."""
 
 
-PYHSL_INSTALL = Path(r'C:\PyHSL')
+# Keep the selected Run Control instance stable while this server may own a run.
+PYHSL_INSTALL = pyhsl_install_folder()
 
 
 def pyhsl_install_directory():
     return PYHSL_INSTALL
 
 
-def pyhsl_data_directory():
-    manifest = pyhsl_install_directory() / 'current.json'
-    data = json.loads(manifest.read_text(encoding='utf-8')).get('data')
+def pyhsl_manifest(install):
+    manifest = json.loads((install / 'current.json').read_text(encoding='utf-8-sig'))
+    if not isinstance(manifest, dict):
+        raise ValueError('Invalid PyHSL current.json')
+    return manifest
+
+
+def pyhsl_data_directory(install=None):
+    data = pyhsl_manifest(install or pyhsl_install_directory()).get('data')
     if not isinstance(data, str) or not data.strip():
         raise ValueError('Missing PyHSL data folder')
     return Path(data)

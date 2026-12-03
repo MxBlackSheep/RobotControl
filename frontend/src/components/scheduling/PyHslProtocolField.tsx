@@ -5,8 +5,14 @@ import { fontMono } from '../../theme';
 import { SCHEDULE_MODE_LABELS, type ScheduleMode } from '../../types/scheduling';
 
 type Definition = { label?: string; description?: string; type?: string; default?: unknown; choices?: unknown[]; shown_when?: Record<string, unknown[]> };
-type Listed = { id: string; name: string; revision: string; modes: ScheduleMode[]; description?: string; parameters?: Record<string, Definition> };
-export type CheckedProtocol = { id: string; name: string; modes: ScheduleMode[]; parameters: Record<string, Definition> };
+/** `estimate`: the protocol declares its operation counts, so PyHSL can estimate its run time. */
+type Listed = { id: string; name: string; revision: string; modes: ScheduleMode[]; description?: string; estimate?: boolean; parameters?: Record<string, Definition> };
+/**
+ * `estimate`: the catalog says the protocol gives estimates. `estimated_minutes`: PyHSL's whole minutes for these
+ * inputs, or null with `estimate_reason` when it could not work one out.
+ */
+export type CheckedProtocol = { id: string; name: string; modes: ScheduleMode[]; parameters: Record<string, Definition>;
+  estimate: boolean; estimated_minutes: number | null; estimate_reason?: string };
 
 const MODE_ORDER: ScheduleMode[] = ['simulation', 'test', 'real'];
 
@@ -60,7 +66,9 @@ export default function PyHslProtocolField({ protocolId, parameters, mode, disab
       // Validate can take up to a minute; only the reply for the latest choice may change the form.
       if (mine !== latestCheck.current) return;
       const definitions: Record<string, Definition> = data.protocol?.parameters ?? {};
-      const result = { id: listed.id, name: data.protocol?.name || listed.name, modes: listed.modes, parameters: definitions };
+      const result = { id: listed.id, name: data.protocol?.name || listed.name, modes: listed.modes, parameters: definitions,
+        estimate: listed.estimate === true, estimated_minutes: typeof data.estimated_minutes === 'number' && data.estimated_minutes >= 0 ? data.estimated_minutes : null,
+        estimate_reason: typeof data.estimate_reason === 'string' ? data.estimate_reason : undefined };
       const normalized = data.parameters ?? visibleValues(definitions, values);
       // Applying PyHSL's normalized values must not start another validation request.
       acceptedInput.current = JSON.stringify([listed.id, runMode, normalized]);

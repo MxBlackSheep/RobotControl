@@ -9,11 +9,10 @@ export const canOpen = (path: string, user: NavigationUser) => !pageRoles[path] 
 /** The server's answer for this session (lab PC or tunnel); with no answer the session only watches. */
 export const isLocalUser = (user: NavigationUser) => user?.session_is_local === true;
 export const schedulingSections = [
-  { id: 'schedules', label: 'Schedules', index: 0 }, { id: 'methods', label: 'Methods', index: 6, local: true },
+  { id: 'schedules', label: 'Schedules', index: 0 }, { id: 'runs', label: 'Runs', index: 2 },
+  { id: 'methods', label: 'Methods', index: 6, local: true },
   { id: 'experiments', label: 'Experiments', index: 7, local: true, admin: true },
-  { id: 'calendar', label: 'Calendar', index: 2 }, { id: 'history', label: 'History', index: 3 },
-  { id: 'archived', label: 'Archived', index: 4 }, { id: 'recovery', label: 'Recovery', index: 1 },
-  { id: 'notifications', label: 'Notifications', index: 5, admin: true },
+  { id: 'recovery', label: 'Recovery', index: 1 },
 ];
 /** `source` names the log source a Logs section shows. */
 export type Section = {id: string; label: string; index: number; local?: boolean; admin?: boolean; adminOrLocal?: boolean; source?: string};
@@ -23,7 +22,7 @@ export const sectionRegistry: Record<string, Section[]> = {
   '/camera': [{id: 'live', label: 'Live view', index: 0}, {id: 'archive', label: 'Video archive', index: 1}, {id: 'setup', label: 'Camera setup', index: 2, admin: true}],
   '/labware': [{id: 'tips', label: 'Tip tracking', index: 0}, {id: 'cytomat', label: 'Cytomat', index: 1}],
   '/logfile': [{id: 'python', label: 'Python logs', index: 0, source: 'python_log'}, {id: 'hamilton', label: 'Hamilton traces', index: 1, source: 'hamilton_logfiles'}, {id: 'robotcontrol', label: 'RobotControl logs', index: 2, adminOrLocal: true, source: 'robotcontrol_logs'}],
-  '/admin': [{id: 'users', label: 'User accounts', index: 0}, {id: 'password-resets', label: 'Password reset requests', index: 1}, {id: 'storage', label: 'Storage health', index: 2, local: true}],
+  '/admin': [{id: 'users', label: 'Users', index: 0}, {id: 'settings', label: 'Settings', index: 1}, {id: 'storage', label: 'Storage health', index: 2, local: true}],
 };
 const roleAllows = (section: Section, user: NavigationUser) => !section.admin || user?.role === 'admin';
 /** Whether this user has the section only on the RobotControl computer. */

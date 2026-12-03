@@ -51,9 +51,19 @@ export async function sampleData(page: Page, mode: string, local: boolean) {
     run('e3', 'Daily tip wash', 'completed', 25 * 60 + 45, 58), run('e4', 'Plate reader QC', 'failed', 46 * 60, 4), run('e5', 'Weekly deck cleanup', 'completed', 7 * 24 * 60, 31)] } }));
   await page.route('**/api/monitoring/system-health', route => route.fulfill({ json: { data: { sampled_at: now.toISOString(),
     system: { cpu_percent: 23, robotcontrol_cpu_percent: 9, memory_percent: 61, disk_percent: 48, memory_used_gb: 9.8, memory_total_gb: 16, disk_used_gb: 240, disk_total_gb: 500 } } } }));
-  // Ended present: the widest Latest experiment row (Started, Ended and Duration).
-  await page.route('**/api/experiments/latest', route => route.fulfill({ json: { success: true, data: { run_guid: '7f3c2a91-5d4e-4b8a-9c1f-2e6d8a0b4c71',
-    method_name: 'C:\\Methods\\CellCulture\\CellFeedingStack2_MediaExchange.hsl', start_time: ago(255), end_time: ago(208), run_state: 128 } } }));
+  // Runs on the robot: every starter, a held run, a long name and a run without a start; as many as asked for.
+  const robotRun = (id: string, name: string, runner: string, startedBy: string | null, status: string, started: number | null, minutes: number | null) =>
+    ({ run_guid: id, name, runner, started_by: startedBy, start_time: started === null ? null : ago(started), duration_minutes: minutes, status, pyhsl_run_id: runner === 'pyhsl' ? `run-${id}` : null });
+  const robotRuns = [
+    robotRun('r1', 'Daily tip wash', 'venus', 'schedule', 'running', 42, null),
+    robotRun('r2', 'Cell feeding · stack 2', 'venus', 'schedule', 'recovery_required', 255, 47),
+    robotRun('r3', 'pyhsl_test_automation', 'pyhsl', 'pyhsl', 'completed', 330, 12),
+    robotRun('r4', 'CellFeedingStack2_MediaExchange_WithExtendedIncubationAndReaderCheck', 'venus', 'venus', 'completed', 390, 44),
+    robotRun('r5', 'Plate reader QC', 'venus', null, 'failed', 46 * 60, 4),
+    ...Array.from({ length: 45 }, (_, index) => robotRun(`h${index}`, 'Daily tip wash','venus', 'schedule', 'completed', (index + 2) * 24 * 60, 58)),
+  ];
+  await page.route('**/api/experiments/recent?*', route => route.fulfill({ json: { success: true,
+    data: robotRuns.slice(0, Number(new URL(route.request().url()).searchParams.get('limit'))) } }));
   await page.route('**/api/monitoring/databases', route => route.fulfill({ json: { data: { checked_at: now.toISOString(),
     built_in: { id: 'built-in', name: 'Built-in Hamilton connection', access: 'built-in', server: 'LAB-PC\\HAMILTON', database: 'EvoYeast',
       uses: ['Hamilton run records', 'Labware', 'Backup and restore'], state: 'connected' },
