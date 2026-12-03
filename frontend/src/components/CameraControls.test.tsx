@@ -1,7 +1,7 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import CameraControls from './CameraControls';
+import CameraControls, { useCameraControl } from './CameraControls';
 import { createFrameStore, FrameFreshness } from './LiveFrame';
 
 // CameraControls uses the shared client (token renewal) and the signed-in user.
@@ -17,31 +17,26 @@ const status = {
 const statusResponse = () => Promise.resolve({ data: { data: status } });
 afterEach(() => { api.get.mockReset(); api.request.mockReset(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
-it('keeps device controls admin-only and separates capture from recording', async () => {
-  api.get.mockImplementation(statusResponse);
-  render(<CameraControls admin={false} onSourceChange={() => {}} onSummaryChange={() => {}} />);
-  await screen.findByText('Connected');
-  expect(screen.getByText('On')).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Reconnect camera' })).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Start recording' })).toBeNull();
-});
+/** The setup panels as the page mounts them: one status owner, always polling here. */
+function Setup() {
+  return <CameraControls control={useCameraControl({ active: true, onSourceChange: () => {} })} />;
+}
 
 it('preserves selection after an operation error and explains recording locks', async () => {
   api.get.mockImplementation(statusResponse);
   api.request.mockRejectedValue({ isAxiosError: true, response: { status: 409, data: { detail: 'A camera operation is already in progress' } } });
-  const onSummaryChange = vi.fn();
-  render(<CameraControls admin onSourceChange={() => {}} onSummaryChange={onSummaryChange} />);
+  render(<Setup />);
   await screen.findByText('Connected');
   expect(screen.getByText('Stop recording before changing cameras.')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Reconnect camera' }));
-  await waitFor(() => expect(onSummaryChange).toHaveBeenLastCalledWith(expect.objectContaining({ error: 'A camera operation is already in progress' })));
+  await screen.findByText('A camera operation is already in progress');
   expect(screen.getByRole('combobox').textContent).toContain('Robot camera');
 });
 
 it('refreshes twice without moving keyboard focus', async () => {
   vi.useFakeTimers();
   const fetcher = api.get.mockImplementation(statusResponse);
-  render(<CameraControls admin onSourceChange={() => {}} onSummaryChange={() => {}} />);
+  render(<Setup />);
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   const reconnect = screen.getByRole('button', { name: 'Reconnect camera' });
   reconnect.focus();
@@ -54,7 +49,7 @@ it('cancels an in-flight control request when leaving the page', async () => {
   let signal: AbortSignal | undefined;
   api.get.mockImplementation(statusResponse);
   api.request.mockImplementation(config => { signal = config.signal; return new Promise(() => {}); });
-  const view = render(<CameraControls admin onSourceChange={() => {}} onSummaryChange={() => {}} />);
+  const view = render(<Setup />);
   await screen.findByText('Connected');
   fireEvent.click(screen.getByRole('button', { name: 'Reconnect camera' }));
   expect(signal?.aborted).toBe(false);

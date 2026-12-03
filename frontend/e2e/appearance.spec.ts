@@ -147,7 +147,7 @@ for (const width of [320, 1920]) {
     await page.route('**/api/auth/me', route => route.fulfill({ json: { success: true, data: { user_id: 'viewer-admin', username: 'operator', role: 'admin', session: { is_local: true } } } }));
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
-    for (const route of ['/', '/database', '/database?section=restore', '/database?section=operations', '/scheduling', '/scheduling?section=runs', '/scheduling?section=recovery', '/camera', '/labware', '/labware?section=cytomat', '/maintenance', '/logfile', '/system-status', '/admin', '/admin?section=storage', '/about']) {
+    for (const route of ['/', '/database', '/database?section=restore', '/database?section=tools', '/scheduling', '/scheduling?section=runs', '/scheduling?section=recovery', '/camera', '/labware', '/labware?section=cytomat', '/maintenance', '/logfile', '/system-status', '/admin', '/admin?section=storage', '/about']) {
       await page.goto(route);
       await expect(page.locator('main')).toBeVisible();
       await expect(page.locator('main h1')).toBeVisible();

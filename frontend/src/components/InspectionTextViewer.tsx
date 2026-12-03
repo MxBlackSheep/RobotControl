@@ -6,6 +6,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   Box,
   Button,
@@ -29,6 +30,12 @@ interface InspectionTextViewerProps {
   label: string;
   kind?: string;
   preferenceKey?: string;
+  /**
+   * Where the Find, Copy, Expand and More toolbar and the line count go: an element in the
+   * caller's own row (Stored procedures puts them in its tab row). Without one, or while
+   * expanded, they sit in a row above the text.
+   */
+  toolbar?: HTMLElement | null;
 }
 
 /** A read-only text surface; expanding changes the surface, never the reader state. */
@@ -37,6 +44,7 @@ export default function InspectionTextViewer({
   label,
   kind = "SQL",
   preferenceKey = "sql",
+  toolbar,
 }: InspectionTextViewerProps) {
   const [find, setFind] = useState("");
   const [findOpen, setFindOpen] = useState(false);
@@ -122,6 +130,21 @@ export default function InspectionTextViewer({
       return { text: line, number: index + 1, start };
     });
   }, [text]);
+  const placed = Boolean(toolbar) && !expanded;
+  const tools = (
+    <Stack
+      direction="row"
+      alignItems="center"
+      gap={0.5}
+      sx={placed ? { minWidth: 0 } : { p: 1, flexShrink: 0, flexWrap: "wrap" }}
+    >
+      <Tooltip title="Find"><IconButton aria-label={`Find in ${kind}`} aria-expanded={findOpen} onClick={() => setFindOpen(value => !value)}><Search /></IconButton></Tooltip>
+      <Tooltip title="Copy"><IconButton aria-label={`Copy ${kind}`} onClick={copy}><ContentCopy /></IconButton></Tooltip>
+      <Tooltip title={expanded ? "Close expanded view" : "Expand"}><IconButton ref={expanded ? undefined : expandButton} aria-label={expanded ? `Close expanded ${kind}` : `Expand ${kind}`} onClick={() => setExpanded(value => !value)}>{expanded ? <CloseFullscreen /> : <OpenInFull />}</IconButton></Tooltip>
+      <Tooltip title="More"><IconButton aria-label={`More ${kind} options`} aria-haspopup="menu" onClick={event => setMenu(event.currentTarget)}><MoreVert /></IconButton></Tooltip>
+      <Typography variant="caption" color="text.secondary" sx={{ ml: placed ? 1 : "auto", whiteSpace: "nowrap" }} role="status">{copied || `${lines.length} lines`}</Typography>
+    </Stack>
+  );
   const body = (
     <Box
       sx={{
@@ -138,20 +161,8 @@ export default function InspectionTextViewer({
         "& .MuiInputBase-root": { minHeight: 44 },
       }}
     >
-      <Stack
-        direction="row"
-        flexWrap="wrap"
-        alignItems="center"
-        gap={0.5}
-        sx={{ p: 1, flexShrink: 0 }}
-      >
-        <Tooltip title="Find"><IconButton aria-label={`Find in ${kind}`} aria-expanded={findOpen} onClick={() => setFindOpen(value => !value)}><Search /></IconButton></Tooltip>
-        <Tooltip title="Copy"><IconButton aria-label={`Copy ${kind}`} onClick={copy}><ContentCopy /></IconButton></Tooltip>
-        <Tooltip title={expanded ? "Close expanded view" : "Expand"}><IconButton ref={expanded ? undefined : expandButton} aria-label={expanded ? `Close expanded ${kind}` : `Expand ${kind}`} onClick={() => setExpanded(value => !value)}>{expanded ? <CloseFullscreen /> : <OpenInFull />}</IconButton></Tooltip>
-        <Tooltip title="More"><IconButton aria-label={`More ${kind} options`} aria-haspopup="menu" onClick={event => setMenu(event.currentTarget)}><MoreVert /></IconButton></Tooltip>
-        <Typography variant="caption" color="text.secondary" sx={{ ml: "auto" }} role="status">{copied || `${lines.length} lines`}</Typography>
-      </Stack>
-      {findOpen && <Stack direction="row" alignItems="center" flexWrap="wrap" gap={0.5} sx={{ px: 1, pb: 1, flexShrink: 0 }}>
+      {!placed && tools}
+      {findOpen && <Stack direction="row" alignItems="center" flexWrap="wrap" gap={0.5} sx={{ px: 1, pt: placed ? 1 : 0, pb: 1, flexShrink: 0 }}>
         <TextField
           inputRef={searchInput}
           size="small"
@@ -221,10 +232,12 @@ export default function InspectionTextViewer({
           flex: "1 0 120px",
           minHeight: 120,
           overflow: "auto",
-          borderTop: 1,
+          borderTop: placed && !findOpen ? 0 : 1,
           borderColor: "divider",
           bgcolor: "background.default",
           p: 1,
+          // Line jumps and Find stop inside the padding, so line 1 sits at the very top.
+          scrollPadding: (theme) => theme.spacing(1),
           font: "14px/1.6 Consolas, monospace",
         }}
       >
@@ -286,18 +299,17 @@ export default function InspectionTextViewer({
           );
         })}
       </Box>
-      <Stack direction="row" gap={0.5} alignItems="center" sx={{ px: 1, flexShrink: 0, borderTop: 1, borderColor: "divider" }}>
-        <Button aria-label="Go to top" onClick={() => reader.current?.scrollTo({ top: 0 })}>Top</Button>
-        <Button aria-label="Go to bottom" onClick={() => { if (reader.current) reader.current.scrollTop = reader.current.scrollHeight; }}>Bottom</Button>
-      </Stack>
     </Box>
   );
   return (
     <>
+      {placed && createPortal(tools, toolbar!)}
       {!expanded && (
         <Paper
           variant="outlined"
+          square={placed}
           sx={{
+            ...(placed && { border: 0 }),
             display: "flex",
             flex: 1,
             minWidth: 0,

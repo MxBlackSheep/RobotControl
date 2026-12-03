@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { signIn } from './sign-in';
 import { mkdirSync } from 'node:fs';
 
-/** Failure cases for database settings screens:
+/** Failure cases for the Database pages and the database connections in Admin settings:
  * - One viewer database is shown; switching it clears the previous table and leaves Restore
  *   separate. The retired "Schedule preparation" setup does not return (schedules use a
  *   database step instead).
@@ -13,9 +13,9 @@ import { mkdirSync } from 'node:fs';
  *   name replaces it), Remove deletes the SQL account without being asked, or a new password that
  *   is shown once is lost to Escape or a click outside (server side:
  *   backend/e2e/database_account_help_check.py).
- * - Several operation choices each show their own inputs without submitting changes.
+ * - Several operations in the Tools list each show their own inputs without submitting changes.
  * - Certificate trust is remembered only for the exact server after a successful save.
- * - Assign connections (one dialog, from Database settings and Manage packages): the Reading
+ * - Assign connections (one dialog, from Admin settings and Packages): the Reading
  *   connection offers an operation account or the Writing connection a read-only one; a save
  *   sends anything but the declared aliases and the writing connection; a failed save closes
  *   the dialog or loses the selection.
@@ -104,7 +104,7 @@ test('simplified settings show one viewer and no scheduling adapter setup', asyn
   await expect(page.getByText('Lab results · EvoYeast',{exact:true})).toBeVisible();
   await expect(page.getByRole('combobox',{name:'Database connection'})).toHaveCount(0);
   await page.screenshot({path:`${evidence}/viewer.png`});
-  await page.goto('/database?section=settings');
+  await page.goto('/admin?section=settings');
   await expect(page.getByRole('heading',{name:'Used by',exact:true})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Schedule preparation'})).toHaveCount(0);
   await page.screenshot({path:`${evidence}/settings.png`,fullPage:true});
@@ -119,9 +119,9 @@ test('a remote administrator is told which sections need the RobotControl comput
   await page.route('**/api/database/tools/{packages,sources}**', r => { localOnlyRequests.push(r.request().url()); return r.abort(); });
   await page.goto('/database?section=packages');
   const tabs = page.getByRole('tablist', { name: 'Database sections' });
-  await expect(page.getByText('On the RobotControl computer only: Operations, Manage packages, Database settings.')).toBeVisible();
-  for (const name of ['Operations', 'Manage packages', 'Database settings']) await expect(tabs.getByRole('tab', { name })).toHaveCount(0);
-  await expect(tabs.getByRole('tab', { name: 'Restore' })).toBeVisible();
+  await expect(page.getByText('On the RobotControl computer only: Packages.')).toBeVisible();
+  await expect(tabs.getByRole('tab', { name: 'Packages' })).toHaveCount(0);
+  for (const name of ['Tools', 'Backups']) await expect(tabs.getByRole('tab', { name })).toBeVisible();
   expect(localOnlyRequests).toEqual([]);
   await page.screenshot({path:`${evidence}/remote-admin.png`});
 });
@@ -131,8 +131,10 @@ test('simplified dependent choices clear children and use friendly labels on pho
   await page.route('**/api/database/tools/catalogue?kind=report',r => r.fulfill({json:[{id:'plate-export',name:'Plate export',kind:'report',inputs:[
     {name:'experiment_id',label:'Experiment',type:'choice',required:true,choices:['Yeast','Bacteria']},
     {name:'plate_id',label:'Plate',type:'lookup',required:true,choices:[],lookup:{parameters:['experiment_id'],value_type:'integer'}}]}]}));
+  await page.route('**/api/database/tools/catalogue?kind=operation',r => r.fulfill({json:[]}));
   await page.route('**/api/database/tools/reports/plate-export/choices/plate_id',r => r.fulfill({json:{options:[{value:11,label:'Growth plate'}],has_more:false}}));
-  await page.goto('/database?section=retrieval');
+  await page.goto('/database?section=tools');
+  await page.getByRole('list',{name:'Reports'}).getByRole('button',{name:'Plate export'}).click();
   await expect(page.getByText('Choose Experiment first.',{exact:true})).toBeVisible();
   await page.getByRole('combobox',{name:'Experiment'}).click(); await page.getByRole('option',{name:'Yeast',exact:true}).click();
   await page.getByRole('combobox',{name:'Plate',exact:true}).click(); await page.getByRole('option',{name:'Growth plate · 11'}).click();
@@ -158,7 +160,7 @@ test('a SQL administrator task acts on the named account only, and Remove keeps 
     if (path === 'sources/reader/password') return route.fulfill({ json: { saved: false, password: 'new-fixture-secret', message: 'The password changed. RobotControl did not save it.' } });
     return route.fulfill({ json: { message: 'Connection removed.' } });
   });
-  await page.goto('/database?section=settings');
+  await page.goto('/admin?section=settings');
   await page.getByRole('button', { name: 'Manage connections', exact: true }).click();
   const signInAsAdministrator = async () => {
     await page.getByLabel('SQL administrator', { exact: true }).fill('fixture-admin');
@@ -206,7 +208,7 @@ test('account setup explains a name conflict and retains settings without creden
   await page.route('**/api/database/tools/sources/access/create', route => route.fulfill({ status: 400, json: {
     detail: "SQL login 'Hamilton' already exists. Choose a new name, such as RobotControl_ReadOnly. Existing logins are not changed.",
   } }));
-  await page.goto('/database?section=settings');
+  await page.goto('/admin?section=settings');
   await page.getByRole('button', { name: 'Manage connections', exact: true }).click();
   await page.getByRole('combobox', { name: 'Account setup' }).click();
   await page.getByRole('option', { name: 'Create read-only account', exact: true }).click();
@@ -247,13 +249,14 @@ test('switching viewer database clears the previous table and leaves restore sep
   await page.goto('/database');
   await page.getByRole('button', { name: '[dbo].[Samples]', exact: false }).click();
   await expect(page.getByText('Sample A', { exact: true })).toBeVisible();
-  await page.goto('/database?section=settings');
-  await page.getByRole('button', { name: 'Change', exact: true }).click();
+  await page.goto('/admin?section=settings');
+  const usedBy = page.getByRole('region', { name: 'Used by' });
+  await usedBy.getByRole('button', { name: 'Change', exact: true }).click();
   await page.getByRole('combobox', { name: 'Viewer database' }).click();
   await page.getByRole('option', { name: 'Lab B · ResultsB' }).click();
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Change', exact: true })).toBeVisible();
+  await expect(usedBy.getByRole('button', { name: 'Change', exact: true })).toBeVisible();
   await page.goto('/database');
   await expect(page.getByRole('button', { name: '[other].[Readings]', exact: false })).toBeVisible();
   await expect(page.getByText('Sample A', { exact: true })).toHaveCount(0);
@@ -270,13 +273,15 @@ test('multiple operation choices show their own inputs without submitting change
     { id: 'fixture-a', name: 'Archive experiment', kind: 'operation', package_version: '1.0.0', target: 'Disposable lab', inputs: [{ name: 'id', label: 'Experiment ID', type: 'integer', required: true, choices: [] }] },
     { id: 'fixture-b', name: 'Update plate note', kind: 'operation', package_version: '1.0.0', target: 'Disposable lab', inputs: [{ name: 'plate', label: 'Plate ID', type: 'integer', required: true, choices: [] }, { name: 'note', label: 'Note', type: 'text', required: true, choices: [] }] },
   ] }));
+  await page.route('**/api/database/tools/catalogue?kind=report', route => route.fulfill({ json: [] }));
   let executions = 0;
   page.on('request', r => { if (r.method() === 'POST' && r.url().includes('/operations/')) executions++; });
-  await page.goto('/database?section=operations');
+  await page.goto('/database?section=tools');
+  const operations = page.getByRole('list', { name: 'Operations' });
+  await operations.getByRole('button', { name: 'Archive experiment' }).click();
   await page.getByRole('spinbutton', { name: 'Experiment ID', exact: false }).fill('42');
-  await page.getByRole('combobox', { name: 'Operation', exact: false }).click();
   await page.screenshot({ path: `${evidence}/multiple-operations.png`, animations: 'disabled' });
-  await page.getByRole('option', { name: 'Update plate note', exact: true }).click();
+  await operations.getByRole('button', { name: 'Update plate note' }).click();
   await expect(page.getByRole('spinbutton', { name: 'Plate ID', exact: false })).toHaveValue('');
   await expect(page.getByRole('textbox', { name: 'Note', exact: false })).toBeVisible();
   await expect(page.getByRole('spinbutton', { name: 'Experiment ID', exact: false })).toHaveCount(0);
@@ -288,7 +293,7 @@ test('certificate trust is remembered only for a successfully saved exact server
   await login(page);
   await page.route('**/api/database/tools/sources', route => route.request().method() === 'POST'
     ? route.fulfill({ json: { message: 'Fixture connection saved.' } }) : route.continue());
-  await page.goto('/database?section=settings');
+  await page.goto('/admin?section=settings');
   await page.getByRole('button', { name: 'Manage connections', exact: true }).click();
   for (const [label, value] of [['Name','Fixture'],['Server','LAB-SQL'],['Database','Results'],['Account','reader'],['Password','fixture-only']])
     await page.getByRole('dialog').getByLabel(label, { exact: true }).fill(value);
@@ -321,7 +326,7 @@ test('assigning package connections offers matching accounts and saves only decl
     saved.push(r.request().postDataJSON());
     return saved.length === 1 ? r.fulfill({ status: 409, json: { detail: 'Package is running. Wait until it finishes.' } }) : r.fulfill({ json: { message: 'Connections assigned.' } });
   });
-  await page.goto('/database?section=settings');
+  await page.goto('/admin?section=settings');
   await expect(page.getByText('Reading connection · plates: Not configured · Reading connection · results: Not configured', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Assign', exact: true }).first().click();
   const dialog = page.getByRole('dialog', { name: 'Assign connections — Delete Experiment' });
@@ -423,7 +428,7 @@ test('package More holds secondary actions and removal confirms and refuses an i
   await expect(page.getByRole('menuitem')).toHaveCount(0);
   const more = page.getByRole('button', { name: 'More', exact: true });
   await more.click();
-  await expect(page.getByRole('menuitem')).toHaveText(['Update package', 'Edit report', 'Download package', 'Connections', 'History', 'Remove']);
+  await expect(page.getByRole('menuitem')).toHaveText(['Edit report', 'Connections', 'History', 'Update package', 'Download package', 'Remove']);
   await page.keyboard.press('Escape');
   await expect(more).toBeFocused();
   await more.click();

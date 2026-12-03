@@ -372,6 +372,17 @@ def pyhsl_location():
 def lab_settings(): return []
 
 
+# Same plain object as backend/api/system.py: versions and installed packages for any signed-in user,
+# the data folder only for an admin.
+@app.get('/api/system/about')
+def about(request: Request):
+    data = dict(robotcontrol_version='5.0.0', robotcontrol_build='development', pyhsl_release='2026.11.1',
+                packages=[dict(id='lab-reports', name='Lab reports', version='1.2.0')])
+    if user(request)['role'] == 'admin':
+        data['data_folder'] = 'C:\\RobotControl\\data'
+    return data
+
+
 # Same envelope and record fields as backend/api/experiments.py: one finished VENUS run, capped by limit.
 @app.get('/api/experiments/recent')
 def recent_experiments(limit: int = Query(10, ge=1)):

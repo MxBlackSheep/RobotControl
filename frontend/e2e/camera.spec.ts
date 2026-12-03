@@ -14,6 +14,8 @@ import { signIn } from './sign-in';
  * - Choose and connect: an administrator cannot stop recording, pick another camera, save it
  *   and connect; the Camera chip does not go from Disconnected to Connected; Connect and
  *   Reconnect camera are offered at once (they are one backend action).
+ * - Camera setup (camera choice, Connect/Reconnect, recording) is offered to a non-administrator,
+ *   or its direct link does not send them to Live view.
  * - Download (useRecordingDownload.ts): a response cut mid-file is not resumed from the received
  *   byte with Range, the progress line does not show "x / y" then "Reconnecting...", or the
  *   saved file differs from the server's bytes; the browser cache resumes instead of the page.
@@ -25,7 +27,7 @@ import { signIn } from './sign-in';
  *   size is not followed.
  * - A browser without WebCodecs H.264, or a plain-HTTP page, starts a session, shows a blank
  *   canvas or falls back to JPEG instead of its message (live view is H.264 only).
- * - Collapsing controls (or closing the phone settings sheet) stops health polling or hides recording/errors.
+ * - Live view or Camera setup stops health polling, or the picture hides the recording state or errors.
  * - Capture state no_picture does not say "Camera not giving a picture" with its reason, recording
  *   does not show as failing, Reconnect camera is not offered, or a good status still says it.
  * - Small screens overflow, touch controls shrink, or keyboard focus is lost. On an upright phone
@@ -312,31 +314,45 @@ for (const [name, setup, message] of [
   });
 }
 
-test('phone settings sheet: polling continues while closed, controls open from the button and stay touchable', async ({ page }, testInfo) => {
+test('phone live view keeps polling with recording on the picture, controls below it and setup in its own section', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   let healthRequests = 0;
   page.on('request', req => { if (req.url().includes('/api/camera/control-status')) healthRequests++; });
   await openLiveView(page);
-  await expect(page.getByText('Camera connected · Recording', { exact: true })).toBeVisible();
+  // The picture carries the recording state; a connected camera needs no chip of its own.
+  const liveCamera = page.getByRole('region', { name: 'Live camera', exact: true });
+  await expect(liveCamera.getByTitle('Recording', { exact: true })).toBeVisible();
+  await expect(liveCamera.getByTitle(/^Camera /)).toHaveCount(0);
   const before = healthRequests;
   await expect.poll(() => healthRequests, { timeout: 8000 }).toBeGreaterThan(before);
-  // The sheet's button carries the recording state, and the controls live in the sheet.
-  const opener = page.getByRole('button', { name: /^Camera and recording/ });
-  await expect(opener).toContainText('On');
+  // Choosing a camera is Camera setup's job, not the picture's.
   await expect(page.getByRole('combobox', { name: 'Selected camera' })).not.toBeVisible();
-  await opener.click();
-  const sheet = page.getByRole('dialog', { name: 'Camera and recording' });
-  await expect(sheet.getByRole('combobox', { name: 'Selected camera' })).toBeVisible();
-  await sheet.getByRole('button', { name: 'Done', exact: true }).click();
-  await expect(sheet).toBeHidden();
-  await expect(opener).toBeFocused();
   const targets = await page.getByTestId('camera-toolbar').getByRole('button').evaluateAll(buttons => buttons.map(button => ({ label: button.getAttribute('aria-label') ?? button.textContent, height: button.getBoundingClientRect().height })));
   for (const target of targets) expect(target.height, target.label ?? 'camera control').toBeGreaterThanOrEqual(44);
   expect(await wholeFrame(page)).toEqual({ clipped: 0, width: 390 });
+  // The viewing controls sit under the picture, within thumb reach.
   const stage = (await page.getByTestId('camera-stage').boundingBox())!;
-  expect((await page.getByTestId('camera-toolbar').boundingBox())!.y).toBeGreaterThan(stage.y + stage.height);
+  expect((await page.getByRole('button', { name: 'Stop my live view', exact: true }).boundingBox())!.y).toBeGreaterThan(stage.y + stage.height);
   await testInfo.attach('touch-targets', { body: JSON.stringify(targets, null, 2), contentType: 'application/json' });
   await page.screenshot({ path: testInfo.outputPath('phone-controls.png'), fullPage: true });
+  await page.goto('/camera?section=setup');
+  await expect(page.getByRole('combobox', { name: 'Selected camera' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Recording', exact: true }).getByText('On', { exact: true })).toBeVisible();
+  const setupBefore = healthRequests;
+  await expect.poll(() => healthRequests, { timeout: 8000 }).toBeGreaterThan(setupBefore);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('phone-setup.png'), fullPage: true });
+});
+
+test('a non-administrator is sent from Camera setup to Live view and gets no camera controls', async ({ page }) => {
+  await signIn(page, 'viewer-user');
+  await page.goto('/camera?section=setup');
+  await expect(page).toHaveURL(/\/camera$/);
+  await expect(page.getByRole('button', { name: 'Start my live view', exact: true })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Selected camera' })).toHaveCount(0);
+  for (const name of ['Reconnect camera', 'Connect', 'Refresh cameras', 'Save selection', 'Start recording', 'Stop recording']) {
+    await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0);
+  }
 });
 
 test('an expired sign-in is renewed and live view still starts', async ({ page }, testInfo) => {
@@ -355,7 +371,8 @@ test('an expired sign-in is renewed and live view still starts', async ({ page }
     return route.fallback();
   });
   await page.goto('/camera?section=live');
-  await expect(page.getByRole('region', { name: 'Camera', exact: true }).getByText('Connected', { exact: true })).toBeVisible();
+  // A status poll has answered: the picture shows the recording state.
+  await expect(page.getByRole('region', { name: 'Live camera', exact: true }).getByTitle('Recording', { exact: true })).toBeVisible();
   expired = true;
   await expect.poll(() => rejected.length, { timeout: 15_000 }).toBeGreaterThan(0);
   await expect.poll(async () => (await page.context().cookies()).find(c => c.name === 'rc_access')?.value).toBe('e2e-admin');
@@ -370,7 +387,7 @@ test('an administrator stops recording, chooses another camera and connects it',
   const writes: string[] = [];
   page.on('request', req => { if (req.method() !== 'GET' && req.url().includes('/api/camera/') && !req.url().includes('/streaming/')) writes.push(`${req.method()} ${new URL(req.url()).pathname}`); });
   await page.setViewportSize({ width: 1920, height: 1080 });
-  await page.goto('/camera?section=live');
+  await page.goto('/camera?section=setup');
   const cameraPanel = page.getByRole('region', { name: 'Camera', exact: true });
   const recordingPanel = page.getByRole('region', { name: 'Recording', exact: true });
   const choice = page.getByRole('combobox', { name: 'Selected camera' });
@@ -398,18 +415,22 @@ test('an administrator stops recording, chooses another camera and connects it',
 });
 
 test('a camera not giving a picture says so with its reason, and recording shows as failing', async ({ page, request }, testInfo) => {
-  // Under 1200px the summary line sits under the picture and the Camera panel below it.
   await page.setViewportSize({ width: 900, height: 1000 });
   await request.post('/__e2e/camera', { data: { capture: 'no_picture', no_picture_reason: 'frozen' } });
-  await page.goto('/camera?section=live');
+  // Camera setup: the Camera panel names the state and offers Reconnect.
+  await page.goto('/camera?section=setup');
   const cameraPanel = page.getByRole('region', { name: 'Camera', exact: true });
-  await expect(page.getByText('Camera not giving a picture (frozen) · Recording error', { exact: true })).toBeVisible();
   await expect(cameraPanel.getByText('Not giving a picture', { exact: true })).toBeVisible();
   await expect(cameraPanel.getByRole('button', { name: 'Reconnect camera', exact: true })).toBeEnabled();
+  // Live view: the picture says so with its reason, and recording shows as failing.
+  await page.goto('/camera?section=live');
+  const liveCamera = page.getByRole('region', { name: 'Live camera', exact: true });
+  await expect(liveCamera.getByTitle('Camera not giving a picture (frozen)', { exact: true })).toBeVisible();
+  await expect(liveCamera.getByTitle('Recording error', { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('no-picture.png'), fullPage: true });
   await request.post('/__e2e/camera', { data: { capture: 'connected', no_picture_reason: null } });
   // The next status poll (every 5 s) clears it.
-  await expect(page.getByText('Camera connected · Recording', { exact: true })).toBeVisible({ timeout: 10000 });
+  await expect(liveCamera.getByTitle('Recording', { exact: true })).toBeVisible({ timeout: 10000 });
   await expect(page.getByText(/not giving a picture/i)).toHaveCount(0);
 });
 

@@ -2,23 +2,34 @@ import ManagePackagesLink from './ManagePackagesLink';
 import Details from './Details';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle,
-  FormControlLabel, LinearProgress, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material';
+  FormControlLabel, LinearProgress, List, ListItemButton, ListItemText, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import InspectionWorkspace from './InspectionWorkspace';
+import { DetailTitle, EmptyRow, FieldGrid, Panel, PanelLabel } from './PageLayout';
 export { default as DatabasePackages } from './DatabasePackages';
 import { api } from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import { isLocalUser } from './navigation';
+import { layout } from '../theme';
 import ReportInputs, { toolsBase, changedInputs, ReportField } from './ReportInputs';
 
-type Tool = { id: string; name: string; kind: string; package_version: string; inputs: ReportField[]; setup_needed?: boolean; target?: string };
+type Kind = 'operation' | 'report';
+/** `description`: the package author's one line on what the tool does for the lab (manifest). */
+type Tool = { id: string; name: string; kind: Kind; package_version: string; inputs: ReportField[]; description?: string; setup_needed?: boolean; target?: string };
 type Preview = { token: string; confirmation: string; summary: string; details: Record<string, unknown>; target?: string };
 type Job = { id: string; status: string; filename?: string; error?: string; error_details?: string; package_version?: string };
 const message = (error: any) => {
   const value = error?.response?.data?.detail || error?.message || 'Request failed.';
   return typeof value === 'string' ? value : 'The request could not be completed.';
 };
+const groups = [['report', 'Reports'], ['operation', 'Operations']] as const;
 
-export default function DatabaseTools({ kind, active }: { kind: 'operation' | 'report'; active: boolean }) {
+/** Reports and operations in one place: pick a tool, fill it, run it. Operations only for an admin on the RobotControl computer. */
+export default function DatabaseTools({ active }: { active: boolean }) {
+  const { user } = useAuth();
+  const operations = user?.role === 'admin' && isLocalUser(user);
   const [tools, setTools] = useState<Tool[]>([]);
   const [selected, setSelected] = useState('');
+  const [detailOpen, setDetailOpen] = useState(false);
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -29,14 +40,18 @@ export default function DatabaseTools({ kind, active }: { kind: 'operation' | 'r
   const [uncertain, setUncertain] = useState(false);
   const generation = useRef(0);
   const tool = tools.find(item => item.id === selected);
+  const kind = tool?.kind;
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
-    api.get(`${toolsBase}/catalogue`, { params: { kind }, signal: controller.signal }).then(({ data }) => {
-      setTools(data); setSelected(old => data.some((item: Tool) => item.id === old) ? old : data[0]?.id || '');
+    const kinds: Kind[] = operations ? ['report', 'operation'] : ['report'];
+    Promise.all(kinds.map(kind => api.get(`${toolsBase}/catalogue`, { params: { kind }, signal: controller.signal })
+      .then(({ data }) => (data as Tool[]).map(item => ({ ...item, kind }))))).then(lists => {
+      const data = lists.flat();
+      setTools(data); setSelected(old => data.some(item => item.id === old) ? old : data[0]?.id || '');
     }).catch(error => { if (!controller.signal.aborted) setError(message(error)); });
     return () => controller.abort();
-  }, [active, kind]);
+  }, [active, operations]);
   useEffect(() => () => { generation.current++; }, []);
   useEffect(() => {
     if (!active || !job || !['pending', 'running'].includes(job.status)) return;
@@ -56,14 +71,15 @@ export default function DatabaseTools({ kind, active }: { kind: 'operation' | 'r
     setValues(old => changedInputs(tool?.inputs || [], old, name, value)); setJob(null); setNotice(''); setError('');
   };
   const prepare = async () => {
+    if (!tool) return;
     const id = ++generation.current;
     setBusy(true); setError(''); setNotice('');
     try {
       const inputs = { ...values };
-      tool?.inputs.forEach(field => { if (field.type === 'boolean' && inputs[field.name] === undefined) inputs[field.name] = false; });
-      const { data } = await api.post(kind === 'operation' ? `${toolsBase}/operations/${selected}/preview` : `${toolsBase}/reports/${selected}`, { inputs }, { timeout: 40000 });
+      tool.inputs.forEach(field => { if (field.type === 'boolean' && inputs[field.name] === undefined) inputs[field.name] = false; });
+      const { data } = await api.post(tool.kind === 'operation' ? `${toolsBase}/operations/${tool.id}/preview` : `${toolsBase}/reports/${tool.id}`, { inputs }, { timeout: 40000 });
       if (generation.current !== id) return;
-      if (kind === 'operation') { setPreview(data); setConfirmation(''); setUncertain(false); }
+      if (tool.kind === 'operation') { setPreview(data); setConfirmation(''); setUncertain(false); }
       else setJob(data);
     } catch (error) { if (generation.current === id) setError(message(error)); }
     finally { if (generation.current === id) setBusy(false); }
@@ -95,47 +111,57 @@ export default function DatabaseTools({ kind, active }: { kind: 'operation' | 'r
   };
   const locked = busy || !!preview || !!job && ['pending', 'running'].includes(job.status);
   const chooseTool = (id: string) => {
-    setSelected(id); setValues({}); setNotice(''); setError(''); setJob(null);
+    setSelected(id); setDetailOpen(true); setValues({}); setNotice(''); setError(''); setJob(null);
   };
   const invalid = tool?.inputs.some(field => field.required && field.type !== 'boolean' && (values[field.name] == null || values[field.name] === ''));
+  // The tool list (3) beside the chosen tool's form (9); both reach the workspace's bottom edge and scroll inside.
+  const selector = <Panel title="Tools" inset={false} bounded actions={<ManagePackagesLink />}>
+      {groups.filter(([group]) => group === 'report' || operations).map(([group, label]) => <Box key={group}>
+        <Box sx={{ px: 2, pt: 1.5, pb: 0.5 }}><PanelLabel component="h3">{label}</PanelLabel></Box>
+        <List aria-label={label} disablePadding>
+          {tools.filter(item => item.kind === group).map(item => <ListItemButton key={item.id} selected={selected === item.id} disabled={locked && selected !== item.id}
+            aria-current={selected === item.id ? 'true' : undefined} onClick={() => chooseTool(item.id)}
+            sx={{ minHeight: layout.row, px: 2, borderBottom: 1, borderColor: 'surface.rowLine' }}>
+            <ListItemText primary={item.name} primaryTypographyProps={{ sx: { fontSize: 13, overflowWrap: 'anywhere' } }}
+              secondary={item.description} secondaryTypographyProps={{ sx: { fontSize: 12, lineHeight: 1.4, overflowWrap: 'anywhere' } }} />
+          </ListItemButton>)}
+          {!tools.some(item => item.kind === group) && <EmptyRow>No {label.toLowerCase()} installed.</EmptyRow>}
+        </List>
+      </Box>)}
+  </Panel>;
   return <>
-    <Stack direction="row" alignItems="center" spacing={2} sx={{ mb: 1, minHeight: 48 }}>
-      {<TextField select size="small" label={kind === 'operation' ? 'Operation' : 'Report'} value={selected}
-        disabled={locked} onChange={event => chooseTool(event.target.value)} sx={{ width: 420, maxWidth: '100%' }}>
-        {tools.map(item => <MenuItem key={item.id} value={item.id}>{item.name}</MenuItem>)}
-      </TextField>}
-    </Stack>
-    <InspectionWorkspace label="Database task workspace">
-      <Box sx={{ display: 'grid', height: '100%', minHeight: 0 }}>
-        <Paper variant="outlined" sx={{ p: { xs: 1.5, md: 2.5 }, minWidth: 0, minHeight: 0, overflow: 'auto' }}>
-          <Stack spacing={2}>
-            {error && !preview && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
-            {notice && <Alert severity="success">{notice}</Alert>}
-            {tool?.setup_needed && <Alert severity="info">
-              Connection setup needed. Ask a local administrator to assign a connection.</Alert>}
-            {!tools.length && <Typography color="text.secondary">No {kind === 'operation' ? 'operations' : 'reports'} installed.</Typography>}
-            {(!tools.length || tool?.setup_needed) && <Box><ManagePackagesLink /></Box>}
-            {!tool?.setup_needed && tool?.inputs.map(field => ['lookup', 'date'].includes(field.type)
-              ? <ReportInputs key={`${tool.id}/${field.name}`} fields={[field]} allFields={tool.inputs} values={values} disabled={locked || !!tool.setup_needed}
+    {error && !preview && !tool && <Alert severity="error" onClose={() => setError('')} sx={{ mb: 1 }}>{error}</Alert>}
+    <InspectionWorkspace label="Database tools" selector={selector} selectorLabel="Tools" detailOpen={detailOpen && !!tool} onBack={() => setDetailOpen(false)}>
+      {/* Fields in a field grid, Run in the footer, the result under the fields. */}
+      {tool && <Panel title={kind === 'operation' ? 'Operation' : 'Report'} bounded
+        footer={<Button variant="contained" size="small" sx={{ ml: 'auto' }} disabled={locked || invalid || tool.setup_needed}
+          onClick={prepare}>{kind === 'operation' ? 'Review operation' : 'Generate Excel'}</Button>}>
+        <Stack spacing={2}>
+          <DetailTitle>{tool.name}</DetailTitle>
+          {error && !preview && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
+          {notice && <Alert severity="success">{notice}</Alert>}
+          {tool.setup_needed && <Alert severity="info">
+            Connection setup needed. Ask a local administrator to assign a connection.</Alert>}
+          {!tool.setup_needed && tool.inputs.length > 0 && <FieldGrid>
+            {tool.inputs.map(field => ['lookup', 'date'].includes(field.type)
+              ? <ReportInputs key={`${tool.id}/${field.name}`} fields={[field]} allFields={tool.inputs} values={values} disabled={locked}
                   choiceBase={`${toolsBase}/${kind === 'operation' ? 'operations' : 'reports'}/${tool.id}/choices`} onChange={changeValue} />
-              : field.type === 'boolean' ? <FormControlLabel key={field.name} label={field.label} control={<Checkbox disabled={locked} checked={values[field.name] === true} onChange={(_, value) => changeValue(field.name, value)} />} />
-              : <TextField key={field.name} label={field.label} required={field.required} disabled={locked} select={field.type === 'choice'}
+              : field.type === 'boolean' ? <FormControlLabel key={`${tool.id}/${field.name}`} label={field.label} control={<Checkbox disabled={locked} checked={values[field.name] === true} onChange={(_, value) => changeValue(field.name, value)} />} />
+              : <TextField key={`${tool.id}/${field.name}`} fullWidth size="small" label={field.label} required={field.required} disabled={locked} select={field.type === 'choice'}
                 type={['integer', 'number'].includes(field.type) ? 'number' : 'text'} value={values[field.name] ?? ''}
                 onChange={event => changeValue(field.name, ['integer', 'number'].includes(field.type) && event.target.value !== '' ? Number(event.target.value) : event.target.value)}>
                 {field.choices.map(choice => <MenuItem key={choice} value={choice}>{choice}</MenuItem>)}
               </TextField>)}
-            {busy && <LinearProgress />}
-            <Button variant="contained" sx={{ alignSelf: 'flex-start', minHeight: 44 }} disabled={!tool || locked || invalid || tool.setup_needed}
-              onClick={prepare}>{kind === 'operation' ? 'Review operation' : 'Generate Excel'}</Button>
-            {job && <Paper variant="outlined" sx={{ p: 2 }}><Stack spacing={1}>
-              {['pending', 'running'].includes(job.status) && <><Typography>Preparing report…</Typography><LinearProgress /></>}
-              {job.status === 'error' && <Alert severity="error">{job.error}</Alert>}
-              {job.error_details && <Details><Typography sx={{ overflowWrap: 'anywhere' }}>{job.error_details}</Typography></Details>}
-              {job.status === 'ready' && <><Typography sx={{ overflowWrap: 'anywhere' }}>{job.filename}</Typography><Button variant="outlined" sx={{ alignSelf: 'flex-start' }} onClick={download} disabled={busy}>Download Excel</Button></>}
-            </Stack></Paper>}
-          </Stack>
-        </Paper>
-      </Box>
+          </FieldGrid>}
+          {busy && <LinearProgress />}
+          {job && <Stack spacing={1} sx={{ pt: 2, borderTop: 1, borderColor: 'surface.rowLine' }}>
+            {['pending', 'running'].includes(job.status) && <><Typography>Preparing report…</Typography><LinearProgress /></>}
+            {job.status === 'error' && <Alert severity="error">{job.error}</Alert>}
+            {job.error_details && <Details><Typography sx={{ overflowWrap: 'anywhere' }}>{job.error_details}</Typography></Details>}
+            {job.status === 'ready' && <><Typography sx={{ overflowWrap: 'anywhere' }}>{job.filename}</Typography><Button variant="outlined" sx={{ alignSelf: 'flex-start' }} onClick={download} disabled={busy}>Download Excel</Button></>}
+          </Stack>}
+        </Stack>
+      </Panel>}
     </InspectionWorkspace>
     <Dialog open={!!preview} onClose={() => { if (!busy && !uncertain) setPreview(null); }} fullWidth maxWidth="sm">
       <DialogTitle>Confirm {tool?.name}</DialogTitle><DialogContent>

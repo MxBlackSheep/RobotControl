@@ -28,14 +28,14 @@ const base = `http://127.0.0.1:${process.env.PACKAGED_E2E_PORT}`;
     // A real 1 MiB section can finish rendering just after the default 5s
     // assertion deadline on the Windows VM. Keep a bounded preparation wait.
     await expect(page.getByText(/Section 1 of 2/)).toBeVisible({ timeout: 20000 });
-    await page.getByRole('button', { name: 'Expand', exact: true }).click();
+    await page.getByRole('button', { name: 'Expand log', exact: true }).click();
     await expect(page.getByRole('dialog')).toContainText('Packaged archive verification αβγ');
     await page.screenshot({ path: path.join(output, 'packaged-desktop.png'), fullPage: true, animations: 'disabled' });
     await page.keyboard.press('Escape');
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole('button', { name: 'Latest', exact: true }).click();
     await expect(page.getByText(/Section 2 of 2/)).toBeVisible({ timeout: 20000 });
-    await page.getByRole('button', { name: 'Expand', exact: true }).click();
+    await page.getByRole('button', { name: 'Expand log', exact: true }).click();
     expect((await page.getByRole('dialog').boundingBox()).width).toBe(390);
     await page.keyboard.press('Escape');
     await page.screenshot({ path: path.join(output, 'packaged-phone.png'), fullPage: true, animations: 'disabled' });
@@ -130,12 +130,14 @@ const base = `http://127.0.0.1:${process.env.PACKAGED_E2E_PORT}`;
     } } }));
     await page.route('**/api/camera/streaming/status', route => route.fulfill({ json: { data: { status: { active_session_count: 0, max_sessions: 10 } } } }));
     await page.goto(base + '/system-status');
-    // Connection facts are shown in the Databases and Live view cards (no disclosure); nothing reads as unknown.
+    // Connection facts are shown in the Databases rows and the Live view tile; nothing reads as unknown.
     const databases = page.getByRole('region', { name: 'Databases', exact: true });
-    await expect(databases.getByText('Fixture server / Fixture DB', { exact: true })).toBeVisible();
+    await expect(databases.getByText('Fixture server · Fixture DB', { exact: true })).toBeVisible();
     await expect(databases.getByTitle('Connected', { exact: true }).first()).toBeVisible();
     await expect(databases.getByText(/Unknown|Unavailable|cannot connect/i)).toHaveCount(0);
-    await expect(page.getByText('0 of 10 slots in use', { exact: true })).toBeVisible();
+    const liveView = page.getByRole('region', { name: 'Live view', exact: true });
+    await expect(liveView.getByText('0 of 10', { exact: true })).toBeVisible();
+    await expect(liveView.getByText('slots in use', { exact: true })).toBeVisible();
     await expect(page.getByText('RobotControl 2%', { exact: true })).toBeVisible();
     await expect(page.getByText(/Utilization|Bandwidth/)).toHaveCount(0);
     await page.screenshot({ path: path.join(output, 'packaged-connections-phone.png'), fullPage: true, animations: 'disabled' });
