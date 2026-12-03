@@ -65,7 +65,9 @@ for (const width of [390, 1920]) {
     const queueDetails = page.getByRole('button', { name: 'Queue details', exact: true });
     await expect(queueDetails).toHaveAttribute('aria-expanded', 'false');
     await queueDetails.click();
-    await expect(page.getByText('Running · Running experiment', { exact: true })).toBeVisible();
+    const runningRow = page.getByText('Running experiment', { exact: true }).locator('..');
+    await expect(runningRow).toBeVisible();
+    await expect(runningRow.getByText('Running', { exact: true })).toBeVisible();
     await queueDetails.click();
     await page.getByRole('button', { name: 'Open Experiment 01', exact: true }).click();
     await expect(page.getByTestId('schedule-detail')).toBeVisible();
@@ -178,7 +180,7 @@ test('a failed status read shows its own error until that status reads again', a
   await page.screenshot({ path: testInfo.outputPath('status-error.png') });
 
   failQueue = false;
-  await page.getByRole('button', { name: 'Refresh queue', exact: true }).click();
+  await page.getByLabel('Scheduler service summary').getByRole('button', { name: 'Refresh', exact: true }).click();
   await expect(statusError).toHaveCount(0);
   await expect(page.getByRole('button', { name: /^Held\s*\d+$/ })).toBeVisible();
 });
