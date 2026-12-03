@@ -17,10 +17,11 @@ if (!process.env.PACKAGED_E2E_PORT) throw new Error('Run through backend/e2e/pac
 const base = `http://127.0.0.1:${process.env.PACKAGED_E2E_PORT}`;
 const pages = [
   ['/', []], ['/database', ['tables', 'procedures', 'tools', 'restore', 'packages']],
-  ['/scheduling', ['schedules', 'methods', 'calendar', 'history', 'archived', 'recovery', 'notifications']],
+  ['/scheduling', ['schedules', 'runs', 'methods', 'experiments', 'recovery']],
   ['/camera', ['archive', 'live', 'setup']], ['/labware', ['tips', 'cytomat']], ['/maintenance', []],
   ['/logfile', ['python', 'hamilton', 'robotcontrol']], ['/system-status', []],
-  ['/admin', ['users', 'password-resets', 'storage']], ['/about', []],
+  ['/admin', ['users', 'settings', 'storage']], ['/about', []],
+  ['/pyhsl', []], ['/account', []], ['/held', []],
 ];
 
 (async () => {

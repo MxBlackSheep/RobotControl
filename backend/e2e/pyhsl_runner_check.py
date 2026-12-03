@@ -993,7 +993,8 @@ def saves_and_guards():
 
 
 def catalog_and_experiments():
-    from backend.api import pyhsl as api, experiments
+    from backend.api import pyhsl as api
+    from backend.services.pyhsl_monitor import experiment_runner
     from backend.services.auth import get_current_user
     with fixture() as f:
         entry = dict(id='fixture', name='Fixture', revision='revision-one',
@@ -1025,11 +1026,9 @@ def catalog_and_experiments():
             ('C:/data/sessions/' + 'c' * 32 + '/host/ManagedHost.hsl', dict(runner='pyhsl')),
             ('C:/methods/normal.hsl', dict(runner='venus')),
             ('C:/data/sessions/invalid/host/ManagedHost.hsl', dict(runner='venus'))):
-            db = SimpleNamespace(execute_query=lambda query, params=None: {'rows': [{'MethodName': path}]})
-            with patch.object(f.client, 'get', side_effect=AssertionError('Identity must use cached runs')), \
-                    patch.object(experiments, 'get_database_service', return_value=db):
-                latest = json.loads(experiments.get_latest_experiment({}).body)['data']
-                assert {k: latest[k] for k in ('runner', 'protocol') if k in latest} == expected
+            with patch.object(f.client, 'get', side_effect=AssertionError('Identity must use cached runs')):
+                identity = experiment_runner(path)
+                assert {k: identity[k] for k in ('runner', 'protocol') if identity.get(k) is not None} == expected
 
 
 def interrupted_receipt():

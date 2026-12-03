@@ -45,32 +45,6 @@ def test_recent_is_signed_in_capped_and_returns_empty(history, monkeypatch):
     assert all("ORDER BY StartTime DESC" in sql for sql, _ in calls)
 
 
-def test_latest_preserves_dashboard_response(history, monkeypatch):
-    app, _ = history
-    row = dict(RunGUID="a" * 32, MethodName=r"C:\Methods\fixture.med",
-               StartTime="2026-12-02T10:00:00", EndTime=None, RunState=128)
-    rows = [row]
-
-    def query(sql, params):
-        assert params == (1,)
-        return {"rows": rows}
-
-    monkeypatch.setattr(experiments, "get_database_service", lambda: SimpleNamespace(execute_query=query))
-    with TestClient(app) as client:
-        assert client.get("/api/experiments/latest").status_code == 401
-        app.dependency_overrides[get_current_user] = lambda: {"role": "viewer"}
-        response = client.get("/api/experiments/latest")
-        assert response.status_code == 200
-        assert response.json()["data"] == dict(
-            run_guid=row["RunGUID"], method_name=row["MethodName"], runner="venus", started_by="venus",
-            start_time=row["StartTime"], end_time=None, run_state=128,
-        )
-        rows.clear()
-        empty = client.get("/api/experiments/latest")
-        assert empty.status_code == 200
-        assert empty.json()["data"] is None
-
-
 def test_recent_unavailable(history, monkeypatch):
     app, _ = history
     app.dependency_overrides[get_current_user] = lambda: {"role": "user"}
