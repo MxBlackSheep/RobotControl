@@ -351,7 +351,8 @@ def scheduler_paths(service, reason):
             assert command.call_args.args[3] is schedule and command.call_args.args[4] is True
 
         schedule = storage.get_schedule_by_id('pyhsl')
-        engine = SimpleNamespace(db_manager=manager, _running=True, launch_guard=lambda *args: nullcontext())
+        engine = SimpleNamespace(db_manager=manager, _running=True, launch_guard=lambda *args: nullcontext(),
+                                 record_earlier_start=Mock())
         # Stub the transport at construction: even an incorrectly admitted run stays local.
         client = Mock()
         def post(path, *args, **kwargs):
@@ -360,9 +361,14 @@ def scheduler_paths(service, reason):
             assert path == '/runs', path
             return {'run_id': 'fixture-run'}
         client.post.side_effect = post
-        client.get.side_effect = lambda path, **kwargs: (
-            {'status': 'completed'} if path.startswith('/runs/') else
-            {'active': False, 'blocked': False, 'cases': []})
+
+        def get(path, **kwargs):
+            if path == '/deck-clear':
+                return dict(schema=1, clear=True, run_id=None, at='2026-12-01T12:00:00+00:00')
+            assert path.startswith('/runs/'), path
+            return dict(run_id=path.removeprefix('/runs/'), status='completed')
+
+        client.get.side_effect = get
         with patch('backend.services.pyhsl_client.PyHslClient', return_value=client):
             runner = PyHslRunner(engine)
         # Receipt persistence/finalization are not the eligibility boundary.
@@ -393,14 +399,14 @@ def scheduler_paths(service, reason):
                 execution = JobExecution(uuid.uuid4().hex, schedule.schedule_id, 'running')
                 execution.pyhsl = dict(run_id=None, attempted_at=datetime.now().isoformat(),
                     request=dict(protocol_id=schedule.protocol_id, request_id=execution.execution_id))
-                def get(path, **kwargs):
+                def get_recovery(path, **kwargs):
                     if path == '/runs':
                         return {'runs': [dict(origin='machine', protocol=schedule.protocol_id,
                                              run_id='existing-run')] if matched else []}
                     if path.startswith('/runs/'):
-                        return dict(status='completed', configuration={'request_id': execution.execution_id})
-                    return dict(active=False, blocked=False, cases=[])
-                client.get.side_effect = get
+                        return dict(get(path), configuration={'request_id': execution.execution_id})
+                    return get(path, **kwargs)
+                client.get.side_effect = get_recovery
                 with patch.object(PreExecutionPipeline, 'prepare', side_effect=AssertionError('Recovery repeated preparation')):
                     runner.execute(schedule, execution)
                 client.get.assert_any_call('/runs')
