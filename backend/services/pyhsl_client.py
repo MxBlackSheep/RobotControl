@@ -2,6 +2,7 @@
 import http.client
 import json
 from pathlib import Path
+import re
 from urllib.parse import urlsplit
 
 from backend.lab_settings import pyhsl_install_folder
@@ -45,6 +46,17 @@ def pyhsl_data_directory(install=None):
     return Path(data)
 
 
+def deck_clear_mark(value):
+    """Validate the shared PyHSL mark. A missing or invalid mark has unknown clearance."""
+    if (isinstance(value, dict) and value.keys() == {'schema', 'clear', 'run_id', 'at'}
+            and type(value['schema']) is int and value['schema'] == 1
+            and type(value['clear']) is bool and isinstance(value['at'], str) and value['at']
+            and (value['run_id'] is None or (isinstance(value['run_id'], str)
+                                            and re.fullmatch('[0-9a-f]{32}', value['run_id'])))):
+        return dict(clear=value['clear'], run_id=value['run_id'])
+    return dict(clear=None, run_id=None)
+
+
 class PyHslClient:
     def __init__(self, data_dir=None, *, timeout=2):
         self.data_dir = data_dir
@@ -82,7 +94,7 @@ class PyHslClient:
             raise PyHslTimeout('PyHSL did not answer in time') from None
         except (OSError, http.client.HTTPException):
             raise PyHslUnavailable('PyHSL is unreachable') from None
-        except (ValueError, UnicodeError):
+        except (ValueError, UnicodeError, RecursionError):
             raise PyHslError('PyHSL returned an invalid response') from None
         finally:
             connection.close()

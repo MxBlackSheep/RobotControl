@@ -7,12 +7,13 @@ Failure cases:
 4. Token/bootstrap never appear in logs, exceptions, replies or emails.
 5. Hung Run Control: cached HTTP status responds immediately; reads unknown, not closed; stale at 60 seconds.
 6. Failed run: one email across polls and restart with the same SQLite database.
-7. Review required: one email, blocked; an active review list is cached, not clear.
-8. Completed/stopped without review: no email.
+7. The run that left the deck uncleared sends one alert. Failed clearance reads
+   leave current/last run data and failure alerts available.
+8. Completed/stopped with a clear deck: no email.
 9. Unknown status: raw, non-terminal, no success or email.
 10. Runs older than 24 hours: no email.
 11. HTTP 401: unknown with a reason.
-12. The review list, which makes Run Control parse every journal, is read only when a run row changes.
+12. A deck confirmation is visible on the next poll even when run history is unchanged.
 13. Monitor status exposes the optional error summary. Failure mail uses it when present,
     keeps a different full error for troubleshooting, and falls back to the older error field.
 
@@ -51,7 +52,12 @@ class RunControl(BaseHTTPRequestHandler):
             s.entered.set()
             s.release.wait(4)
             code = s.code
-            body = ({'runs': s.runs} if self.path.endswith('/runs') else s.reviews)
+            if self.path == '/api/v1/runs':
+                body = {'runs': s.runs}
+            elif self.path == '/api/v1/deck-clear':
+                code, body = s.deck_clear_code or code, s.deck_clear
+            else:
+                code, body = 404, {}
             if code != 200:
                 body = {'error': s.refusal if code == 409 else 'Denied'}
         data = json.dumps(body).encode()
@@ -89,7 +95,8 @@ def run():
             server.instance_id, server.code = 'fixture-instance', 200
             server.refusal = 'Run refused'
             server.requests, server.runs = [], []
-            server.reviews = {'cases': [], 'blocked': False, 'active': False}
+            clear_mark = dict(schema=1, clear=True, run_id=None, at='2026-12-01T12:00:00+00:00')
+            server.deck_clear_code, server.deck_clear = None, clear_mark
             server.entered, server.release = threading.Event(), threading.Event()
             server.release.set()
             thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -113,8 +120,7 @@ def run():
                             created_at=(datetime.now() - timedelta(days=days)).isoformat())
             (root / 'current.json').write_text(json.dumps({'data': str(root / 'data')}))
             with (patch('backend.services.pyhsl_client.PYHSL_INSTALL', root),
-                  patch('backend.services.scheduling.get_scheduling_database_manager', return_value=db),
-                  patch('backend.services.pyhsl_monitor.REVIEW_READ_SECONDS', -1)):
+                  patch('backend.services.scheduling.get_scheduling_database_manager', return_value=db)):
                 monitor.poll()
                 assert monitor.status()['state'] == 'not_running'
                 assert monitor.status()['last_run'] is None
@@ -153,24 +159,38 @@ def run():
                     monitor.poll(); monitor.poll()
                     assert 'Legacy failure' in email.messages[-1][1] and 'Full error:' not in email.messages[-1][1]
                 assert len(email.messages) == 3
-                server.runs = [row('failed')]
-                server.reviews = {'cases': [{'run_id': 'run', 'requires_review': True}], 'blocked': True, 'active': False}
-                monitor.poll(); monitor.poll()
-                assert len(email.messages) == 4 and monitor.status()['reviews']['blocked']
-                assert 'record the Run review in Run Control' in email.messages[-1][1]
-                server.reviews['active'] = True
+                blocked_id = 'a' * 32
+                blocked_mark = dict(clear_mark, clear=False, run_id=blocked_id)
+                server.runs = [row('running', blocked_id)]
+                server.deck_clear = blocked_mark
                 monitor.poll()
-                assert not monitor.status()['reviews']['known'] and 'cached' in monitor.status()['reason']
-                server.reviews = {'cases': [], 'blocked': False, 'active': False}
+                assert monitor.status()['run']['run_id'] == blocked_id and len(email.messages) == 3
+                assert monitor.status()['deck_clear']['clear'] is False
+                assert not monitor.status()['reviews']['blocked']
+                server.runs = [row('failed', blocked_id)]
+                monitor.poll(); monitor.poll()
+                assert len(email.messages) == 5
+                assert monitor.status()['deck_clear'] == dict(clear=False, run_id=blocked_id)
+                assert monitor.status()['reviews'] == dict(known=True, blocked=True, run_ids=[blocked_id])
+                assert 'confirm the deck is clear in Run Control' in email.messages[-1][1]
+                server.deck_clear_code = 503
+                server.runs = [row('running', 'b' * 32), row('failed', 'failure-without-mark')]
+                monitor.poll()
+                assert monitor.status()['deck_clear']['clear'] is None
+                assert not monitor.status()['reviews']['known']
+                assert monitor.status()['run']['run_id'] == 'b' * 32
+                assert monitor.status()['last_run']['run_id'] == 'failure-without-mark'
+                assert len(email.messages) == 6
+                server.deck_clear_code, server.deck_clear = None, clear_mark
                 server.runs = [row('completed', 'complete', 1), row('stopped', 'stop'), row('failed', 'old', 2)]
                 monitor.poll()
-                assert len(email.messages) == 4 and monitor.status()['run'] is None
+                assert len(email.messages) == 6 and monitor.status()['run'] is None
                 assert monitor.status()['last_run'] == dict(server.runs[1], error_summary=None)
                 server.runs = [row('future_status', 'future')]
                 monitor.poll()
                 assert monitor.status()['run']['status'] == 'future_status'
                 assert monitor.status()['run']['error_summary'] is None
-                assert monitor.status()['state'] == 'running' and len(email.messages) == 4
+                assert monitor.status()['state'] == 'running' and len(email.messages) == 6
                 server.runs = [dict(row('running'), error='MACHINE-SECRET', error_summary=summary)]
                 monitor.poll()
                 assert monitor.status()['run']['error'] == '[redacted]'
@@ -219,23 +239,24 @@ def run():
                     assert response.json()['last_run'] == response.json()['run'] == dict(server.runs[0], error_summary=None)
                     with patch('backend.services.pyhsl_monitor.time.monotonic', return_value=time.monotonic() + 61):
                         stale = http.get('/api/pyhsl/status').json()
-                    assert stale['state'] != 'running' and not stale['reviews']['known']
+                    assert stale['state'] != 'running' and stale['deck_clear']['clear'] is None
+                    assert not stale['reviews']['known']
                     assert stale['last_run'] is None
                 polling.join(2)
                 assert not polling.is_alive() and monitor.status()['state'] == 'unknown'
                 server.release.set()
                 server.entered.clear()
-                with patch('backend.services.pyhsl_monitor.REVIEW_READ_SECONDS', 120):
-                    reads = lambda: sum(path.endswith('/reviews') for path, _ in server.requests)
-                    server.runs = [row('completed', run_id='settled')]
-                    server.reviews = {'cases': [], 'blocked': False, 'active': False}
-                    monitor.poll()
-                    before = reads()
-                    monitor.poll(); monitor.poll()
-                    assert reads() == before
-                    server.runs = [row('failed', run_id='settled')]
-                    monitor.poll()
-                    assert reads() == before + 1
+                server.runs = [row('completed', run_id=blocked_id),
+                               dict(run_id='c' * 32, status='unreadable', damaged=True, created_at=None)]
+                server.deck_clear = blocked_mark
+                monitor.poll()
+                assert monitor.status()['deck_clear']['clear'] is False
+                reads = sum(path == '/api/v1/deck-clear' for path, _ in server.requests)
+                server.deck_clear = clear_mark
+                monitor.poll()
+                assert sum(path == '/api/v1/deck-clear' for path, _ in server.requests) == reads + 1
+                assert monitor.status()['deck_clear']['clear'] is True
+                assert monitor.status()['run'] is None and monitor.status()['last_run']['run_id'] == blocked_id
                 monitor.start()
                 assert server.entered.wait(2)
                 monitor.stop()

@@ -270,9 +270,9 @@ TRIGGERS: Dict[str, _Trigger] = {
     'pyhsl_unavailable': _Trigger('warning', 'Run waiting: PyHSL', lambda f: (
         'waiting for PyHSL', f'The run for {f.experiment} has not started. Open PyHSL Run Control; '
         'the schedule will start when it is ready.', set()), 'Reason'),
-    'pyhsl_review_required': _Trigger('warning', 'PyHSL Run review required', lambda f: (
-        'Run review required', f'The run for {f.experiment} needs a Run review in PyHSL Run Control. '
-        'Save the review there before acknowledging recovery in RobotControl.', set()), 'Reason'),
+    'pyhsl_review_required': _Trigger('warning', 'PyHSL deck needs checking', lambda f: (
+        'deck needs checking', f'Check the deck after the run for {f.experiment}. Confirm the deck is clear in '
+        'PyHSL Run Control before acknowledging recovery in RobotControl.', set()), 'Reason'),
     "simulation_mode_mismatch": _Trigger("warning", "Run waiting: Simulation Mode check", _simulation_mode_mismatch, "Reason"),
     "log_inactive": _Trigger("warning", "Run log silent", _log_inactive),
     "monitoring_unavailable": _Trigger("warning", "Run not monitored", _monitoring_unavailable, "Reason"),
@@ -378,9 +378,9 @@ def schedule_alert_email(
 # ----------------------------------------------------------------------
 
 def pyhsl_alert_email(*, run: Dict[str, Any], trigger: str) -> AlertEmail:
-    review = trigger == 'pyhsl_review_required'
-    fact = 'Run review required' if review else 'run failed'
-    summary = ('A person must record the Run review in Run Control.' if review else
+    deck_alert = trigger == 'pyhsl_review_required'
+    fact = 'deck needs checking' if deck_alert else 'run failed'
+    summary = ('Check the deck, then confirm the deck is clear in Run Control.' if deck_alert else
                'The PyHSL run ended with the status shown below. Check the run in Run Control.')
     rows = [('Status', _one_line(run['status']))]
     if run.get('mode'):
@@ -392,7 +392,7 @@ def pyhsl_alert_email(*, run: Dict[str, Any], trigger: str) -> AlertEmail:
         rows.append(('Error', _one_line(displayed_error)))
     if error and displayed_error != error:
         troubleshooting.append(('Full error', error))
-    return AlertEmail('warning' if review else 'error', fact.capitalize(),
+    return AlertEmail('warning' if deck_alert else 'error', fact.capitalize(),
                       _one_line(run['protocol']), fact, summary, rows=rows,
                       troubleshooting=troubleshooting,
                       footer='You are receiving this message because you are listed for RobotControl recovery alerts.')
