@@ -5,7 +5,7 @@ Simultaneous launchers must start just one HxRun. A failed launch and a running 
 must both leave the mutex available. No Hamilton executable or live database is used.
 An omitted HxRun must keep ownership until its exact PID is visible, even when
 per-process details are inaccessible. A PyHSL run
-or review appearing during acquisition must leave the same occurrence pending.
+or an uncleared deck mark appearing during acquisition must leave the same occurrence pending.
 A peer must be able to open and wait on the mutex even if the creator's default DACL
 grants no access; the mutex's DACL is exactly PyHSL's one entry.
 """
@@ -190,11 +190,14 @@ def check(root, case, first=None):
                 def delayed_snapshot(flags, pid):
                     return snapshot(flags, pid) if release.is_set() else _winapi.INVALID_HANDLE_VALUE
                 stack.enter_context(patch.object(venus_start_lock._kernel32, 'CreateToolhelp32Snapshot', delayed_snapshot))
-        elif case in ('review', 'unreadable'):
-            review_file = root / 'sessions' / 'app' / 'requires_review.json'
-            review_file.parent.mkdir(parents=True)
-            review_file.write_text('{"open": {}, "cleared": []}')
-            reason = 'PyHSL has a run or review open' if case == 'review' else 'PyHSL review list cannot be read'
+        elif case in ('uncleared', 'unreadable'):
+            mark_file = root / 'sessions' / 'app' / 'deck_clear.json'
+            mark_file.parent.mkdir(parents=True)
+            def mark(clear):
+                return json.dumps(dict(schema=1, clear=clear, run_id=None if clear else 'a' * 32,
+                                       at='2026-12-01T12:00:00+00:00'))
+            mark_file.write_text(mark(True))
+            reason = 'PyHSL deck is not clear' if case == 'uncleared' else 'PyHSL deck-clear mark cannot be read'
             def acquiring(lock):
                 ready.set()
                 return acquire(lock)
@@ -219,15 +222,15 @@ def check(root, case, first=None):
             process.start()
             assert ready.wait(10)
         # Keep the mutex object alive through holder death to exercise WAIT_ABANDONED.
-        handle = _winapi.CreateMutexW(0, case in ('review', 'unreadable'), name)
+        handle = _winapi.CreateMutexW(0, case in ('uncleared', 'unreadable'), name)
         engine._running = True
         worker = threading.Thread(target=engine._job_worker_loop)
         worker.start()
         try:
-            if case in ('review', 'unreadable'):
+            if case in ('uncleared', 'unreadable'):
                 try:
                     assert ready.wait(5), 'worker did not reach mutex acquisition'
-                    review_file.write_text('{"open": {"run": {}}, "cleared": []}' if case == 'review' else '{bad')
+                    mark_file.write_text(mark(False) if case == 'uncleared' else '{bad')
                 finally:
                     _winapi.ReleaseMutex(handle)
                 eventually(lambda: engine._get_queue_waiting_reason(schedule.schedule_id) == reason or started.is_set(),
@@ -236,7 +239,7 @@ def check(root, case, first=None):
                 assert [(r['execution_id'], r['status']) for r in history()] == [(execution_id, 'pending')]
                 assert _winapi.WaitForSingleObject(handle, 0) == 0, 'PyHSL wait still holds mutex'
                 _winapi.ReleaseMutex(handle)
-                review_file.write_text('{"open": {}, "cleared": []}')
+                mark_file.write_text(mark(True))
             if case in ('held', 'abandoned'):
                 eventually(lambda: started.is_set() or engine._get_queue_waiting_reason(schedule.schedule_id),
                            'worker did not check contention')
@@ -292,11 +295,11 @@ def check(root, case, first=None):
 
 if __name__ == '__main__':
     check_restrictive_creator()
-    for case in ('access_denied', 'visibility', 'visibility_timeout', 'review', 'unreadable', 'held', 'abandoned', 'failed'):
+    for case in ('access_denied', 'visibility', 'visibility_timeout', 'uncleared', 'unreadable', 'held', 'abandoned', 'failed'):
         with tempfile.TemporaryDirectory() as folder:
             check(Path(folder), case)
     for first in ['worker', 'peer'] + [None] * 10:
         with tempfile.TemporaryDirectory() as folder:
             check(Path(folder), 'race', first)
-    print('PASS restrictive creator, denied process details, child visibility, saved review list, '
+    print('PASS restrictive creator, denied process details, child visibility, saved deck mark, '
           'held, abandoned, failed launch and 12 two-process races')

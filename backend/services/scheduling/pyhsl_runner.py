@@ -13,14 +13,17 @@ from urllib.parse import quote
 
 from backend.models import JobExecution
 from backend.services.pyhsl_client import (PyHslError, PyHslUnavailable, PyHslTimeout,
-                                           PyHslRefusal, pyhsl_data_directory, pyhsl_install_directory)
-from backend.services.pyhsl_monitor import TERMINAL_STATUSES
+                                           PyHslRefusal, deck_clear_mark, pyhsl_data_directory,
+                                           pyhsl_install_directory)
+from backend.services.pyhsl_monitor import TERMINAL_STATUSES, run_rows
 from backend.services.scheduling.pre_execution import PreExecutionPipeline
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable
 from backend.utils.datetime import parse_iso_datetime_to_local
 
 logger = logging.getLogger(__name__)
 UNAVAILABLE_REASON = 'PyHSL is not running'
+DECK_NOT_CLEAR = 'PyHSL deck is not clear'
+DECK_UNKNOWN = 'PyHSL deck clearance is unknown'
 
 
 def validate_protocol(protocol_id, parameters, mode):
@@ -44,15 +47,16 @@ def dispatch_reason():
         return reading.get('reason') or 'PyHSL state is unknown'
     if reading['run']:
         return 'A PyHSL run is active'
-    if not reading['reviews'].get('known'):
-        return 'PyHSL Run review state is unknown'
-    if reading['reviews']['blocked']:
-        return 'PyHSL runs wait for a Run review'
+    clear = reading['deck_clear']['clear']
+    if clear is None:
+        return DECK_UNKNOWN
+    if clear is False:
+        return DECK_NOT_CLEAR
     return None
 
 
 def venus_dispatch_reason():
-    """Read the saved PyHSL review list while the worker holds the VENUS start mutex."""
+    """Read the saved PyHSL deck mark while the worker holds the VENUS start mutex."""
     try:
         directory = pyhsl_data_directory()
     except FileNotFoundError:
@@ -66,14 +70,13 @@ def venus_dispatch_reason():
     except (OSError, ValueError, AttributeError, RecursionError):
         return 'PyHSL install record cannot be read'
     try:
-        path = directory / 'sessions' / 'app' / 'requires_review.json'
-        document = json.loads(path.read_text(encoding='utf-8'))
+        path = directory / 'sessions' / 'app' / 'deck_clear.json'
+        clear = deck_clear_mark(json.loads(path.read_text(encoding='utf-8')))['clear']
     except (OSError, ValueError, RecursionError):
-        document = None
-    match document:
-        case {'open': dict() as open_reviews, 'cleared': list()}:
-            return 'PyHSL has a run or review open' if open_reviews else None
-    return 'PyHSL review list cannot be read'
+        clear = None
+    if clear is None:
+        return 'PyHSL deck-clear mark cannot be read'
+    return None if clear else DECK_NOT_CLEAR
 
 
 def require_no_active_run():
@@ -81,30 +84,14 @@ def require_no_active_run():
     reading = get_pyhsl_monitor().status()
     if reading['state'] == 'not_running':
         return
-    if reading['state'] == 'running' and reading['reviews']['known'] and not reading['run']:
+    if reading['state'] == 'running' and reading['deck_clear']['clear'] is not None and not reading['run']:
         return
     raise SafetyConflict('A PyHSL run is active' if reading['run'] else 'PyHSL state is unknown')
-
-
-def review_state(reading, run_id):
-    """None means cached/unknown; absence from a complete case list means clear."""
-    if (not isinstance(reading, dict) or reading.get('active') is not False
-            or type(reading.get('blocked')) is not bool or not isinstance(reading.get('cases'), list)):
-        return None
-    required = False
-    for case in reading['cases']:
-        if (not isinstance(case, dict) or not isinstance(case.get('run_id'), str)
-                or type(case.get('requires_review')) is not bool):
-            return None
-        if case['run_id'] == run_id:
-            required = required or case['requires_review']
-    return required
 
 
 class PyHslRunner:
     poll_seconds = 5
     unavailable_seconds = 180
-    review_seconds = 300
 
     def __init__(self, engine):
         from backend.services.pyhsl_client import PyHslClient
@@ -126,20 +113,20 @@ class PyHslRunner:
                 raise StorageUnavailable('Could not persist the PyHSL execution receipt')
             conn.commit()
 
-    def acknowledge(self, schedule_id):
-        history = self.engine.db_manager.sqlite_db.get_execution_history(schedule_id, limit=1)
-        run_id = (history[0].get('pyhsl') or {}).get('run_id') if history else None
+    def acknowledge(self):
         try:
-            reading = self.client.get('/reviews', timeout=30)
+            runs = run_rows(self.client.get('/runs'))
+            clear = deck_clear_mark(self.client.get('/deck-clear'))['clear']
         except PyHslError:
-            raise SafetyConflict('Cannot read PyHSL; acknowledgement is unavailable') from None
-        if isinstance(reading, dict) and reading.get('active') is True:
+            raise SafetyConflict('Cannot read PyHSL for recovery acknowledgement') from None
+        except ValueError:
+            raise SafetyConflict('PyHSL run state is unknown') from None
+        if any(row['status'] not in TERMINAL_STATUSES for row in runs):
             raise SafetyConflict('A PyHSL run is active')
-        review = review_state(reading, run_id)
-        if review is None:
-            raise SafetyConflict('PyHSL Run review state is unknown')
-        if review or (not run_id and reading['blocked']):
-            raise SafetyConflict('Save the Run review in PyHSL Run Control first')
+        if clear is None:
+            raise SafetyConflict(DECK_UNKNOWN)
+        if clear is False:
+            raise SafetyConflict('Confirm the deck is clear in PyHSL Run Control first')
 
     def execute(self, schedule, execution):
         engine = self.engine
@@ -252,43 +239,35 @@ class PyHslRunner:
 
     def _follow(self, schedule, execution):
         run_id = execution.pyhsl['run_id']
-        unavailable = terminal_since = None
-        terminal = None
+        path = '/runs/' + quote(run_id, safe='')
+        unavailable = None
         while self.engine._running:
-            review = None
             try:
-                if terminal is None:
-                    try:
-                        run = self.client.get('/runs/' + quote(run_id, safe=''))
-                    except PyHslRefusal:
-                        return self._finish(schedule, execution, 'failed',
-                            'PyHSL run is unavailable; check Run Control', 'aborted', hold=True)
-                    if run.get('status') in TERMINAL_STATUSES:
-                        terminal = run
-                        terminal_since = time.monotonic()
-                if terminal is not None:
-                    review = review_state(self.client.get('/reviews', timeout=30), run_id)
-                unavailable = None
-            except (PyHslError, KeyError, TypeError, AttributeError):
+                run = self.client.get(path)
+            except PyHslRefusal:
+                return self._finish(schedule, execution, 'failed',
+                    'PyHSL run is unavailable; check Run Control', 'aborted', hold=True)
+            except PyHslError:
                 unavailable = self._unavailable(schedule, execution, unavailable)
-            if terminal is not None:
-                unknown = terminal['status'] in {'outcome_unknown', 'reconciliation_required'}
-                if review is not None or time.monotonic() - terminal_since >= self.review_seconds:
-                    if terminal.get('run_id') == run_id:
-                        self.engine.record_earlier_start(terminal)
-                    if unknown or review is None:
-                        self._finish(schedule, execution, 'failed',
-                            'PyHSL run outcome or Run review is unknown; check Run Control', 'aborted', hold=True)
-                    else:
-                        status = 'completed' if terminal['status'] == 'completed' else 'failed'
-                        note = (f'PyHSL run {run_id} needs a Run review in Run Control' if review else
-                                (terminal.get('error_summary') or terminal.get('error')) if status == 'failed' else None)
-                        trigger = 'pyhsl_review_required' if review else 'execution_failed' if status == 'failed' else None
-                        full_error = terminal.get('error')
-                        if trigger == 'execution_failed' and full_error and full_error != note:
-                            execution.pyhsl['error'] = full_error
-                        self._finish(schedule, execution, status, note, trigger, hold=review)
-                    return
+            else:
+                unavailable = None
+                if (not isinstance(run, dict) or run.get('run_id') != run_id
+                        or not isinstance(run.get('status'), str) or not run['status']):
+                    return self._finish(schedule, execution, 'failed',
+                        'PyHSL returned an invalid run record. Check Run Control.', 'aborted', hold=True)
+                outcome = run['status']
+                if outcome in TERMINAL_STATUSES:
+                    self.engine.record_earlier_start(run)
+                    if outcome in {'outcome_unknown', 'reconciliation_required'}:
+                        return self._finish(schedule, execution, 'failed',
+                            'PyHSL run outcome is unknown. Check Run Control.', 'aborted', hold=True)
+                    if outcome == 'completed':
+                        return self._finish(schedule, execution, 'completed', None, None)
+                    full_error = run.get('error')
+                    note = run.get('error_summary') or full_error
+                    if full_error and full_error != note:
+                        execution.pyhsl['error'] = full_error
+                    return self._finish(schedule, execution, 'failed', note, 'execution_failed')
             if self._wait():
                 return
 

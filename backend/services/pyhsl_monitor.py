@@ -9,15 +9,25 @@ from datetime import datetime, timedelta
 
 from backend.services.alert_email import pyhsl_alert_email
 from backend.services.notification_delivery import send_recorded
-from backend.services.pyhsl_client import PyHslClient, PyHslError, PyHslUnavailable
+from backend.services.pyhsl_client import PyHslClient, PyHslError, PyHslUnavailable, deck_clear_mark
 from backend.utils.datetime import parse_iso_datetime_to_local
 
 logger = logging.getLogger(__name__)
 TERMINAL_STATUSES = {'completed', 'failed', 'stopped', 'outcome_unknown', 'reconciliation_required'}
 FAILED_STATUSES = {'failed', 'outcome_unknown', 'reconciliation_required'}
-REVIEW_READ_SECONDS = 120
-REVIEW_READ_TIMEOUT = 30
 RUN_FIELDS = ('run_id', 'protocol', 'status', 'mode', 'completed_count', 'error', 'error_summary', 'origin', 'created_at')
+
+
+def run_rows(reading):
+    rows = reading.get('runs') if isinstance(reading, dict) else None
+    if not isinstance(rows, list) or any(
+        not isinstance(row, dict) or not isinstance(row.get('run_id'), str) or not row['run_id']
+        or not isinstance(row.get('status'), str) or not row['status'] for row in rows
+    ):
+        raise ValueError('PyHSL returned an invalid run list')
+    # PyHSL can include a placeholder for a damaged retained journal with no run date.
+    return [row for row in rows if not (row['status'] == 'unreadable' and row.get('damaged') is True
+                                        and row.get('created_at') is None)]
 
 
 def _newest_run(dated):
@@ -35,61 +45,52 @@ class PyHslMonitor:
         self._checked = None
         self._sessions = {}
         self._read_results = set()
-        self._review_rows = None
-        self._review_read = None
         self._stop = threading.Event()
         self._thread = None
 
     @staticmethod
     def _unavailable(state, reason):
         return dict(state=state, reason=reason, checked_at=None, run=None, last_run=None,
-                    reviews=dict(known=False, blocked=False, run_ids=[]))
+                    deck_clear=dict(clear=None, run_id=None))
 
     def status(self):
         reading, checked = self._reading, self._checked
         result = copy.deepcopy(reading)
         if checked is not None and time.monotonic() - checked > 60:
             result.update(state='unknown', reason='PyHSL reading is stale', run=None, last_run=None)
-            result['reviews']['known'] = False
+            result['deck_clear'] = dict(clear=None, run_id=None)
+        # These consumers show the review badge before the running badge.
+        mark = result['deck_clear']
+        blocked = mark['clear'] is False and result['run'] is None
+        result['reviews'] = dict(known=mark['clear'] is not None, blocked=blocked,
+                                 run_ids=[mark['run_id']] if blocked and mark['run_id'] else [])
         return result
 
     def run_for_session(self, session_id):
         return self._sessions.get(session_id.lower(), {})
 
-    def _reviews(self, runs):
-        """Run Control parses every journal for this list, so read it when a run changes or every two minutes."""
-        rows = sorted((str(row.get('run_id')), str(row.get('status'))) for row in runs) if isinstance(runs, list) else None
-        now = time.monotonic()
-        if (self._review_rows != rows or self._review_read is None or now - self._review_read[0] > REVIEW_READ_SECONDS
-                or self._review_read[1].get('active')):
-            self._review_rows = None
-            self._review_read = (now, self.client.get('/reviews', timeout=REVIEW_READ_TIMEOUT))
-            self._review_rows = rows
-        return self._review_read[1]
+    def _deck_clear(self):
+        try:
+            return deck_clear_mark(self.client.get('/deck-clear'))
+        except PyHslError:
+            return dict(clear=None, run_id=None)
 
     def poll(self):
         try:
-            runs = self.client.get('/runs')['runs']
-            if isinstance(runs, list):
-                self._sessions = {
-                    row['session_id'].lower(): {key: row.get(key) for key in ('run_id', 'protocol', 'origin')}
-                    for row in runs if row.get('session_id')
-                }
-            reviews = self._reviews(runs)
-            if not isinstance(runs, list) or not isinstance(reviews['cases'], list):
-                raise ValueError
+            runs = run_rows(self.client.get('/runs'))
+            self._sessions = {
+                row['session_id'].lower(): {key: row.get(key) for key in ('run_id', 'protocol', 'origin')}
+                for row in runs if row.get('session_id')
+            }
             # Parse dates once; invalid rows must not produce a healthy reading or alerts.
             dated = [(parse_iso_datetime_to_local(row['created_at']), row) for row in runs]
             if any(date is None for date, _ in dated):
                 raise ValueError
             run = _newest_run((date, row) for date, row in dated if row['status'] not in TERMINAL_STATUSES)
-            review_ids = [case['run_id'] for case in reviews['cases'] if case['requires_review']]
-            cached = reviews['active']
-            if type(cached) is not bool or type(reviews['blocked']) is not bool:
-                raise ValueError
-            reason = 'Run review summary is cached while PyHSL is active' if cached else ''
+            mark = self._deck_clear()
+            reason = 'PyHSL deck clearance is unknown' if mark['clear'] is None else ''
             reading = dict(state='running', reason=reason, run=run, last_run=_newest_run(dated),
-                           reviews=dict(known=not cached, blocked=reviews['blocked'] or bool(review_ids), run_ids=review_ids))
+                           deck_clear=mark)
         except PyHslError as exc:
             reading = self._unavailable('not_running' if isinstance(exc, PyHslUnavailable) else 'unknown', str(exc))
             dated = []
@@ -107,7 +108,8 @@ class PyHslMonitor:
                 self._record_earlier_start(row['run_id'])
             if row['status'] in FAILED_STATUSES:
                 self._alert(row, 'pyhsl_run_failed')
-            if row['run_id'] in reading['reviews']['run_ids']:
+            mark = reading['deck_clear']
+            if mark['clear'] is False and row['run_id'] == mark['run_id'] and row['status'] in TERMINAL_STATUSES:
                 self._alert(row, 'pyhsl_review_required')
 
     def _record_earlier_start(self, run_id):

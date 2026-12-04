@@ -827,7 +827,7 @@ class SchedulerEngine:
         schedule = self.db_manager.get_schedule_by_id(schedule_id)
         history = self.db_manager.sqlite_db.get_execution_history(schedule_id, limit=1)
         if (schedule and schedule.runner == 'pyhsl') or (history and history[0].get('pyhsl') is not None):
-            self.pyhsl_runner.acknowledge(schedule_id)
+            self.pyhsl_runner.acknowledge()
         return self._clear_manual_recovery(schedule_id, note, actor, expected_revision, expected_updated_at)
 
     def get_manual_recovery_state(self) -> ManualRecoveryState:

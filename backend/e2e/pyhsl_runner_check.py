@@ -7,11 +7,13 @@ Failure cases (Run Control reply shapes recorded in Simulation, 9 November 2026)
 1. Completed: once off, interval advances; request_id is execution ID, mode sent.
 2. A real 20-second POST leaves edits and status reads responsive.
 3. Lost reply: adopt the run without another POST or database preparation.
-4. Every status/review/refusal outcome; error wording cannot classify an abort.
+4. Every terminal status and refusal, including a mismatched run ID. Deck clearance
+   cannot delay or change the run outcome, and error wording cannot classify an abort.
    When history and mail show the summary, the saved receipt keeps any distinct full error.
-5. Acknowledge refuses review, an active or unreadable review list, then succeeds.
+5. Acknowledge refuses an uncleared or unknown deck, an active run, invalid run
+   history or an unreachable service, then succeeds once the deck is clear and idle.
 6. Unavailable waits in place and alerts once at 180 seconds; VENUS behind it waits
-   until PyHSL finishes. Active/review/unknown gates and a locked store keep the worker alive.
+   until PyHSL finishes. Active/uncleared/unknown gates and a locked store keep the worker alive.
 7. Changed revision holds before preparation or POST.
 8. Restart with run_id follows once, no legacy observation or duplicate email.
 9. Restart without run_id adopts a match, resends within five minutes, otherwise
@@ -33,9 +35,9 @@ Failure cases (Run Control reply shapes recorded in Simulation, 9 November 2026)
     invalid cursors, viewers and unknown roles make no request. Monitor script is read
     without a token after instance verification, served as text/plain with nosniff,
     and bounded (502 on overflow). Reports remain sandboxed and bounded. Closed,
-    refused and timed-out reads return 503, 404 and 504; no review list is read.
+    refused and timed-out reads return 503, 404 and 504.
 17. A timed-out Start adopts the run without another POST or preparation;
-    review list reads use 30 seconds and a monitor timeout stays unknown.
+    a monitor timeout stays unknown.
 18. Fresh Start expires after five minutes, adopting a match or holding even offline.
 19. Validate losing Run Control waits without preparation or Start, then recovers or holds.
 20. Catalog reads Run Control's `protocols` list and leaves out problem and unattended=false entries; closed gives 503 with its reason.
@@ -51,10 +53,10 @@ Failure cases (Run Control reply shapes recorded in Simulation, 9 November 2026)
     and alert; the occurrence is consumed and maintenance stays on.
 26. A failed receipt save keeps running ownership; resume finishes the same interval
     occurrence with one Start and preparation, without queuing another occurrence.
-27. VENUS waits on the saved open entries before preparing or launching, with Run Control open or closed.
-28. Stop or an edit during the saved-list read prevents stale dispatch;
+27. VENUS waits on the saved deck mark before preparing or launching, with Run Control open or closed.
+28. Stop or an edit during the mark read prevents stale dispatch;
     moving the queued time retains the same pending occurrence without cancellation.
-29. A missing, damaged or inaccessible saved list holds the occurrence.
+29. A missing, damaged or inaccessible deck mark holds the occurrence.
 30. No configured install permits launch. Damaged install metadata waits.
 31. A completed run can bring one matching future booking forward once.
     Invalid fields, wrong parameter types or modes, ambiguous matches, edits and pickups preserve bookings.
@@ -99,6 +101,11 @@ from backend.services.sqlite_safety import SafetyConflict
 TOKEN = 'FIXTURE-MACHINE-TOKEN'
 
 
+def deck_mark(clear=True):
+    return dict(schema=1, clear=clear, run_id=None if clear else 'a' * 32,
+                at='2026-12-01T12:00:00+00:00')
+
+
 class RunControl(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -130,11 +137,13 @@ class RunControl(BaseHTTPRequestHandler):
         if self.path == '/api/v1/catalog':
             return self.reply(200, {'protocols': s.catalog, 'modes': ['simulation', 'test', 'real'], 'venus_simulator_mode': 1})
         if self.path == '/api/v1/runs':
+            if s.run_list is not None:
+                return self.reply(200, s.run_list)
             return self.reply(200, {'runs': [dict(run_id=k, session_id=v.get('session_id'), protocol=v.get('protocol', 'fixture'),
                 created_at=v['created_at'], status=v['status'], origin=v.get('origin', 'machine'), mode=v.get('mode', 'simulation'),
                 error=v['error'], completed_count=0) for k, v in s.runs.items()]})
-        if self.path == '/api/v1/reviews':
-            return self.reply(200, s.reviews)
+        if self.path == '/api/v1/deck-clear':
+            return self.reply(s.deck_clear_code, s.deck_clear)
         if self.path.endswith('/report'):
             return self.reply(200, s.report)
         run_id = self.path.removeprefix('/api/v1/runs/')
@@ -143,7 +152,7 @@ class RunControl(BaseHTTPRequestHandler):
             return self.reply(409, {'error': 'Run unavailable ' + TOKEN})
         if monitor:
             return self.reply(200, s.readings[int(after)])
-        return self.reply(200, s.runs[run_id])
+        return self.reply(200, dict(s.runs[run_id], run_id=s.record_id or run_id))
 
     def do_POST(self):
         s = self.server
@@ -203,7 +212,8 @@ def fixture(*, allow_venus=False):
         server.error_summary = None
         server.runs, server.posts = {}, []
         server.catalog = []
-        server.reviews = dict(cases=[], blocked=False, active=False)
+        server.record_id = server.run_list = None
+        server.deck_clear_code, server.deck_clear = 200, deck_mark()
         server.delay, server.lose_reply, server.unreachable = 0, False, False
         server.timeout_reply = server.run_refused = False
         server.report = b'<html><script>alert(1)</script>FIXTURE-MACHINE-TOKEN</html>'
@@ -215,7 +225,7 @@ def fixture(*, allow_venus=False):
         # These are disposable stand-in discovery files, never the real sessions.
         app_dir = root / 'data' / 'sessions' / 'app'
         app_dir.mkdir(parents=True)
-        (app_dir / 'requires_review.json').write_text('{"open": {}, "cleared": []}')
+        (app_dir / 'deck_clear.json').write_text(json.dumps(deck_mark()))
         def discover():
             (app_dir / 'instance.json').write_text(json.dumps(dict(
                 url=f'http://127.0.0.1:{server.server_port}', instance_id=server.instance_id)))
@@ -277,26 +287,28 @@ def finished(f, execution_id):
 
 
 def outcomes():
-    rows = [('completed', False, 'completed', False, None),
-            ('completed', True, 'completed', True, 'pyhsl_review_required'),
+    rows = [('completed', True, 'completed', False, None),
+            ('completed', False, 'completed', False, None),
+            ('completed', None, 'completed', False, None),
+            ('failed', True, 'failed', False, 'execution_failed'),
+            ('stopped', True, 'failed', False, 'execution_failed'),
             ('failed', False, 'failed', False, 'execution_failed'),
             ('stopped', False, 'failed', False, 'execution_failed'),
-            ('failed', True, 'failed', True, 'pyhsl_review_required'),
-            ('stopped', True, 'failed', True, 'pyhsl_review_required'),
-            ('outcome_unknown', False, 'failed', True, 'aborted'),
-            ('reconciliation_required', False, 'failed', True, 'aborted')]
-    for outcome, review, status, hold, trigger in rows:
+            ('outcome_unknown', True, 'failed', True, 'aborted'),
+            ('reconciliation_required', True, 'failed', True, 'aborted')]
+    for outcome, clear, status, hold, trigger in rows:
         with fixture() as f:
             s = schedule(f)
             f.server.outcome = outcome
             if outcome == 'failed':
                 f.server.error_summary = 'The transfer failed.'
-            if review:
-                f.server.reviews = dict(active=False, blocked=True,
-                    cases=[dict(run_id='fixture-run', requires_review=True)])
-            # Gate reading is from before the scheduled run started.
+            f.server.deck_clear = deck_mark(clear)
+            f.server.deck_clear_code = 503 if clear is None else 200
+            # The monitor has the clear reading from before the run started.
+            reads = f.server.gets.count('/api/v1/deck-clear')
             eid = dispatch(f, s)
             e = finished(f, eid)
+            assert f.server.gets.count('/api/v1/deck-clear') == reads
             saved = f.storage.get_schedule_by_id(s.schedule_id)
             assert e.status == status and saved.recovery_required == hold and not saved.is_active
             assert [x[0] for x in f.sent] == ([trigger] if trigger else [])
@@ -308,12 +320,12 @@ def outcomes():
                 assert e.pyhsl['error'] == full_error
             else:
                 assert 'error' not in e.pyhsl
-            if review:
-                assert e.error_message == 'PyHSL run fixture-run needs a Run review in Run Control'
             assert f.server.posts[0]['request_id'] == eid
             assert f.server.posts[0]['mode'] == 'simulation'
             assert f.prepared == [eid] and not f.launched
             f.monitor.poll()
+            assert f.monitor.status()['deck_clear']['clear'] is clear
+            assert f.monitor.status()['last_run']['status'] == outcome
             assert TOKEN not in json.dumps(e.to_dict()) + repr(f.sent)
     with fixture() as f:
         s = schedule(f, 'interval', interval_hours=6)
@@ -329,14 +341,12 @@ def outcomes():
             assert f.sent[0][0] == 'execution_failed'
             if code == 409:
                 assert e.error_message == f.server.error.replace(TOKEN, '[redacted]')
-    for reviews in ({'active': True, 'blocked': False, 'cases': []}, {'active': False}):
-        with fixture() as f:
-            s = schedule(f)
-            f.server.reviews = reviews
-            f.engine.pyhsl_runner.review_seconds = .05
-            e = finished(f, dispatch(f, s))
-            assert e.status == 'failed' and f.sent[0][0] == 'aborted'
-            assert f.storage.get_schedule_by_id(s.schedule_id).recovery_required
+    with fixture() as f:
+        s = schedule(f)
+        f.server.record_id = 'other-run'
+        e = finished(f, dispatch(f, s))
+        assert e.status == 'failed' and f.sent[0][0] == 'aborted'
+        assert f.storage.get_schedule_by_id(s.schedule_id).recovery_required
 
 
 def slow_and_lost():
@@ -373,13 +383,11 @@ def runner_failures():
         post = f.client.post
         def short_start(path, data, **kwargs):
             return post(path, data, timeout=.05 if path == '/runs' else 60)
-        with patch.object(f.client, 'post', side_effect=short_start), patch.object(f.client, 'get', wraps=f.client.get) as get:
+        with patch.object(f.client, 'post', side_effect=short_start):
             e = finished(f, dispatch(f, s))
             assert e.status == 'completed' and e.pyhsl['run_id'] == 'fixture-run'
             assert len(f.server.posts) == 1
             assert len(f.prepared) == len(f.server.runs) == 1
-            f.engine.pyhsl_runner.acknowledge(s.schedule_id)
-            assert all(c.kwargs.get('timeout') == 30 for c in get.call_args_list if c.args[0] == '/reviews')
         with patch.object(f.client, 'get', side_effect=PyHslTimeout('PyHSL did not answer in time')):
             f.monitor.poll()
             assert f.monitor.status()['state'] == 'unknown'
@@ -614,21 +622,36 @@ def revision_and_acknowledge():
         assert not f.prepared and not f.server.posts
     with fixture() as f:
         s = schedule(f)
-        f.server.reviews = dict(active=False, blocked=True,
-            cases=[dict(run_id='fixture-run', requires_review=True)])
+        f.server.outcome = 'outcome_unknown'
         finished(f, dispatch(f, s))
+
         def acknowledge():
             state = f.engine.get_manual_recovery_state()
             return f.engine.resolve_manual_recovery(s.schedule_id, 'Reviewed', 'fixture', state.safety_revision)
-        for active, unreachable, review in ((False, False, True), (True, False, False), (False, True, False)):
-            f.server.reviews = dict(active=active, blocked=review,
-                cases=[dict(run_id='fixture-run', requires_review=review)])
-            f.server.unreachable = unreachable
+
+        def refused(expected):
             try:
                 acknowledge()
                 raise AssertionError('Unsafe acknowledgement accepted')
-            except SafetyConflict:
-                pass
+            except SafetyConflict as exc:
+                assert expected in str(exc)
+            assert f.storage.get_schedule_by_id(s.schedule_id).recovery_required
+
+        f.server.deck_clear = deck_mark(False)
+        refused('Confirm the deck is clear in PyHSL Run Control')
+        f.server.deck_clear = dict(schema=1, clear=False, run_id=None, at=None, problem='Missing mark')
+        refused('PyHSL deck clearance is unknown')
+        f.server.deck_clear = deck_mark('true')
+        refused('PyHSL deck clearance is unknown')
+        f.server.deck_clear = deck_mark()
+        f.server.runs['fixture-run']['status'] = 'running'
+        refused('A PyHSL run is active')
+        f.server.runs['fixture-run']['status'] = 'outcome_unknown'
+        f.server.run_list = {'runs': [{'run_id': 'missing-status'}]}
+        refused('PyHSL run state is unknown')
+        f.server.run_list = None
+        f.server.unreachable = True
+        refused('Cannot read PyHSL')
         f.server.unreachable = False
         assert not acknowledge().recovery_required
 
@@ -647,13 +670,13 @@ def change_during_queue_read(stop):
         venus = f.schedule(mode='real')
         entered, release, expired = Event(), Event(), Event()
         read_text = Path.read_text
-        def hold_review_read(path, *args, **kwargs):
-            if path == f.app_dir / 'requires_review.json':
+        def hold_mark_read(path, *args, **kwargs):
+            if path == f.app_dir / 'deck_clear.json':
                 entered.set()
                 if not release.wait(10):
                     expired.set()
             return read_text(path, *args, **kwargs)
-        with patch.object(Path, 'read_text', hold_review_read):
+        with patch.object(Path, 'read_text', hold_mark_read):
             eid = dispatch(f, venus)
             try:
                 assert entered.wait(5)
@@ -678,77 +701,79 @@ def change_during_queue_read(stop):
             assert f.storage.get_schedule_by_id(venus.schedule_id).is_active
 
 
-def saved_review_gate():
+def saved_deck_gate():
     with (fixture(allow_venus=True) as f, patch.object(PyHslClient, '_request') as request,
           patch.object(se, 'time', wraps=time) as clock):
         clock.monotonic.return_value = 1000
         f.returncode, f.stderr, f.sql_state = 0, '', 'Complete'
-        review_file = f.app_dir / 'requires_review.json'
-        open_review = json.dumps({'open': {'a' * 32: None}, 'cleared': []})
-        review_file.write_text(open_review)
+        mark_file = f.app_dir / 'deck_clear.json'
+        uncleared = json.dumps(deck_mark(False))
+        mark_file.write_text(uncleared)
         venus = f.schedule(mode='real')
         eid = dispatch(f, venus)
         def waiting(reason):
             until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == reason or f.launched)
-            assert not f.prepared and not f.launched, 'VENUS dispatched with a blocked review list'
+            assert not f.prepared and not f.launched, 'VENUS dispatched with a deck that needs clearing'
             assert f.engine.run_log_monitor.store.execution(eid).status == 'pending'
-        waiting('PyHSL has a run or review open')
+        waiting('PyHSL deck is not clear')
         (f.app_dir / 'instance.json').unlink()
         clock.monotonic.return_value = 1179
-        review_file.write_text('{bad')
-        waiting('PyHSL review list cannot be read')
+        mark_file.write_text('{bad')
+        waiting('PyHSL deck-clear mark cannot be read')
         assert not f.sent, 'short VENUS hold sent an alert'
         clock.monotonic.return_value = 1180
         until(lambda: any(trigger == 'pyhsl_unavailable' for trigger, _, _ in f.sent))
-        assert f.sent[0][1]['note'] == 'PyHSL review list cannot be read'
-        assert 'PyHSL review list cannot be read' in f.sent[0][2].text()
-        review_file.write_text(open_review)
-        waiting('PyHSL has a run or review open')
+        assert f.sent[0][1]['note'] == 'PyHSL deck-clear mark cannot be read'
+        assert 'PyHSL deck-clear mark cannot be read' in f.sent[0][2].text()
+        mark_file.write_text(uncleared)
+        waiting('PyHSL deck is not clear')
         assert [trigger for trigger, _, _ in f.sent] == ['pyhsl_unavailable']
-        review_file.write_text('{"open": {}, "cleared": []}')
+        mark_file.write_text(json.dumps(deck_mark()))
         assert finished(f, eid).status == 'completed'
         assert f.prepared == [eid] and len(f.launched) == 1
         cleanup = TimeoutConfig(timeout_minutes=1, action='run_cleanup_and_terminate',
                                 cleanup_experiment_name='Cleanup', cleanup_experiment_path=str(f.method))
         venus = f.schedule(mode='real', timeout_config=cleanup)
-        review_file.write_text(open_review)
+        mark_file.write_text(uncleared)
         eid = dispatch(f, venus)
-        until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == 'PyHSL has a run or review open')
+        until(lambda: f.engine._get_queue_waiting_reason(venus.schedule_id) == 'PyHSL deck is not clear')
         assert f.engine.run_log_monitor.store.execution(eid).status == 'pending' and len(f.launched) == 1
-        review_file.write_text('{"open": {}, "cleared": []}')
+        mark_file.write_text(json.dumps(deck_mark()))
         assert finished(f, eid).status == 'completed' and len(f.launched) == 2
         assert len(f.prepared) == 1
         request.assert_not_called()
 
 
-def pinned_review_file():
+def pinned_deck_file():
     with fixture() as f:
         alternate = f.root / 'install' / 'data'
         app = alternate / 'sessions' / 'app'
         app.mkdir(parents=True)
-        (app / 'requires_review.json').write_text('{"open": {}, "cleared": []}')
-        (f.app_dir / 'requires_review.json').write_text('{"open": {"run": {}}, "cleared": []}')
+        (app / 'deck_clear.json').write_text(json.dumps(deck_mark()))
+        (f.app_dir / 'deck_clear.json').write_text(json.dumps(deck_mark(False)))
         with patch.object(os.environ, 'get', return_value=str(alternate)):
-            assert venus_dispatch_reason() == 'PyHSL has a run or review open'
+            assert venus_dispatch_reason() == 'PyHSL deck is not clear'
 
 
-def saved_review_files():
-    unreadable = 'PyHSL review list cannot be read'
+def saved_deck_files():
+    unreadable = 'PyHSL deck-clear mark cannot be read'
     with fixture(allow_venus=True) as f:
         venus = f.schedule(mode='real')
 
         install = f.root / 'install'
         manifest = install / 'current.json'
-        review_file = f.app_dir / 'requires_review.json'
+        mark_file = f.app_dir / 'deck_clear.json'
         assert venus_dispatch_reason() is None
-        review_file.unlink()
+        mark_file.unlink()
         assert venus_dispatch_reason() == unreadable
-        for raw in ('{"open":{},"cleared":null}', '', '{bad', '[]', '{}', '{"open":{},"cleared":{}}',
-                    '{"open":[],"cleared":[]}', '{"open":{}}', '{"cleared":[]}'):
-            review_file.write_text(raw)
+        for raw in ('', '{bad', '[]', '{}', json.dumps(deck_mark(1)), json.dumps(deck_mark('true')),
+                    json.dumps({**deck_mark(), 'schema': True}), json.dumps({**deck_mark(), 'schema': 2}),
+                    json.dumps({**deck_mark(), 'run_id': 'invalid'}), json.dumps({**deck_mark(), 'at': ''}),
+                    json.dumps({**deck_mark(), 'extra': None}), json.dumps({'clear': True})):
+            mark_file.write_text(raw)
             assert venus_dispatch_reason() == unreadable, raw
-        review_file.write_text('{"open": {}, "cleared": []}')
-        with deny_read(review_file):
+        mark_file.write_text(json.dumps(deck_mark()))
+        with deny_read(mark_file):
             assert venus_dispatch_reason() == unreadable
         for raw in ('{bad', '[]', '{}', '{"data":""}'):
             manifest.write_text(raw)
@@ -769,10 +794,11 @@ def gates_and_following():
         clock.monotonic.return_value = 1000
         s = schedule(f)
         for reading, expected in (
-            (dict(state='not_running', run=None, reviews={}), 'PyHSL is not running'),
-            (dict(state='running', run={'run_id': 'other'}, reviews={}), 'A PyHSL run is active'),
-            (dict(state='running', run=None, reviews={'known': True, 'blocked': True}), 'PyHSL runs wait for a Run review'),
-            (dict(state='unknown', reason='Unreadable', run=None, reviews={}), 'Unreadable')):
+            (dict(state='not_running', run=None, deck_clear={}), 'PyHSL is not running'),
+            (dict(state='running', run={'run_id': 'other'}, deck_clear={}), 'A PyHSL run is active'),
+            (dict(state='running', run=None, deck_clear={'clear': False}), 'PyHSL deck is not clear'),
+            (dict(state='running', run=None, deck_clear={'clear': None}), 'PyHSL deck clearance is unknown'),
+            (dict(state='unknown', reason='Unreadable', run=None, deck_clear={}), 'Unreadable')):
             with patch.object(f.monitor, 'status', return_value=reading):
                 assert expected in f.engine._resolve_dispatch_block_reason(s)
         f.app_dir.joinpath('instance.json').unlink()
@@ -958,8 +984,8 @@ def saves_and_guards():
                 raise AssertionError('Unavailable/unimported save accepted')
             except HTTPException as exc:
                 assert exc.status_code == 400 and TOKEN not in exc.detail
-        for reading in (dict(state='running', run={'run_id': 'external'}, reviews=dict(known=False)),
-                        dict(state='unknown', run=None, reviews=dict(known=False))):
+        for reading in (dict(state='running', run={'run_id': 'external'}, deck_clear=dict(clear=None)),
+                        dict(state='unknown', run=None, deck_clear=dict(clear=None))):
             with patch.object(f.monitor, 'status', return_value=reading):
                 service = HxRunMaintenanceService.__new__(HxRunMaintenanceService)
                 for action in (lambda: service.set_state(enabled=True, reason='fixture', actor='fixture'),
@@ -1286,7 +1312,7 @@ def run():
     try:
         change_during_queue_read(stop=False)
         change_during_queue_read(stop=True)
-        for check in (earlier_starts, earlier_start_restarts, pinned_review_file, saved_review_gate, saved_review_files, interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
+        for check in (earlier_starts, earlier_start_restarts, pinned_deck_file, saved_deck_gate, saved_deck_files, interrupted_receipt, catalog_and_experiments, outcomes, slow_and_lost, runner_failures, maintenance_before_start, bounded_waits, relay_reads, revision_and_acknowledge, gates_and_following, restarts, saves_and_guards):
             check()
             print(f'PASS {check.__name__}', flush=True)
         assert TOKEN not in logs.getvalue()
