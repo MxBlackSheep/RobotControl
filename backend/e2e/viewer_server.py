@@ -13,6 +13,7 @@ import time
 import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -391,6 +392,14 @@ def recent_experiments(limit: int = Query(10, ge=1)):
     metadata = ResponseMetadata()
     metadata.add_metadata('operation', 'get_recent_experiments')
     return ResponseFormatter.success(data=runs[:limit], metadata=metadata, message='Recent experiments retrieved successfully')
+
+
+# Same plain object as backend/api/sqlite_health.py for administrators: healthy storage, nothing to repair.
+@app.get('/api/admin/sqlite/{database}/preview')
+def sqlite_preview(database: Literal['scheduling', 'authentication'], request: Request):
+    if user(request)['role'] != 'admin':
+        raise HTTPException(403, 'Administrator access required')
+    return dict(healthy=True, structural_error=False, issues=[], token=f'fixture-{database}', message='Checks passed')
 
 
 @app.get('/api/{path:path}')
