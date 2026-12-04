@@ -10,13 +10,13 @@ Supported libraries are the bundled versions of pandas, openpyxl, pyodbc and num
 plus the Python standard library modules included in the application. Verify every
 new import against a packaged candidate; adding dependencies requires an app update.
 
-For advanced authors, either starter package can also be copied directly. A ZIP
+For advanced authors, a package from ShouLab-RC-Packages can also be copied directly. A ZIP
 contains `manifest.json`, Python modules and optional `.md`/`.txt` documentation at
 its root (no enclosing folder, binaries, symlinks or nested directories). Helper
 modules in the same folder are imported relatively (`from .calculations import x`),
 as in the [README](README.md). Upload through **Database → Manage packages**.
 
-Build a starter package with the `build` command in the [README](README.md#existing-projects-and-drafts);
+Build a ShouLab-RC-Packages package with the `build` command in the [README](README.md#existing-projects-and-drafts);
 no manual ZIP assembly is needed.
 
 The manifest declares `contract_version: 2`, a unique lowercase hyphenated package
@@ -215,8 +215,7 @@ Operation SQL statements time out after 30 seconds. Operation
 confirmations expire after 10 minutes. Preview and report ownership use the user ID.
 
 Installed versions and their atomic index live under `data/database-tools/packages`.
-The index is also the removal record: do not delete it to reset one package. Starter
-packages are seeded only on first installation, so user removals survive restarts.
+The index is also the removal record: do not delete it to reset one package. ShouLab-RC-Packages are seeded only on first installation, so user removals survive restarts.
 Operation receipts survive restart under `data/database-tools/operations.sqlite3`;
 an interrupted execution is unknown and must be checked before repeating. There is
 no automatic retry of database changes. Temporary reports are removed on restart.
@@ -273,7 +272,7 @@ connections and robot gates. An undeclared ZIP installs as **Needs review** and
 cannot run; import or republish a copy that declares the field to clear it. A
 newer requirement is **Needs newer RobotControl** and installation is refused
 with 409. An already installed newer package stays visible but blocked.
-There is no approval button, approval record or automatic starter exception.
+There is no approval button, approval record or automatic exception for ShouLab-RC-Packages.
 
 App publication and private authoring trials generate a minimum of the running
 RobotControl version, preserving any higher source declaration or installed-package

@@ -222,7 +222,7 @@ export default function DatabasePackages({ active }: { active: boolean }) {
         {!!history?.changes[history.changes.length-1]?.previous_version && <Typography variant="body2" color="text.secondary">Earlier changes were not recorded.</Typography>}
         {history?.changes.map((change,index)=><Box key={index} sx={{borderBottom:1,borderColor:'divider',pb:2}}>
           <Typography fontWeight={600}>{change.previous_version?`${change.previous_version} → ${change.version}`:`Version ${change.version}`}</Typography>
-          <Typography variant="body2" color="text.secondary">{new Date(change.at).toLocaleString()} · {change.actor?`Published by ${change.actor}`:'Bundled installation'}</Typography>
+          <Typography variant="body2" color="text.secondary">{new Date(change.at).toLocaleString()} · {change.actor?`Published by ${change.actor}`:'From ShouLab-RC-Packages'}</Typography>
           <Typography sx={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{change.note || 'No change note provided.'}</Typography>
           {(['added','changed','removed'] as const).map(kind=>!!change.files[kind].length&&<Typography key={kind} variant="body2" sx={{overflowWrap:'anywhere'}}>{kind[0].toUpperCase()+kind.slice(1)} files: {change.files[kind].join(', ')}</Typography>)}
         </Box>)}

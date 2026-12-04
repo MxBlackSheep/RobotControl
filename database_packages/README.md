@@ -4,12 +4,15 @@
 The author defines inputs, database relationships and behavior. The local
 administrator chooses this lab's connections, tries the tool and enables it.
 
+The package sources live in [ShouLab-RC-Packages](https://github.com/MxBlackSheep/ShouLab-RC-Packages).
+[Development setup](../README.md#development) stages the revision selected by RobotControl.
+
 ## Experiment types from a ZIP
 
-[Champions](champions-experiment/manifest.json) is a manifest-only contract version 3
+[Champions](https://github.com/MxBlackSheep/ShouLab-RC-Packages/blob/V1.0.0b1/champions-experiment/manifest.json) is a manifest-only contract version 3
 experiment type. Build with `python build_scripts/database_package.py build
-database_packages/champions-experiment --output champions-experiment.zip`, or use the
-release's `starter-packages/champions-experiment.zip`. Import under Database > Manage
+build/shoulab-rc-packages/champions-experiment --output champions-experiment.zip`, or use the
+release's `shoulab-rc-packages/champions-experiment.zip`. Import under Database > Manage
 packages; an existing installation requires explicit import. Fresh catalogues seed it.
 All types use the shared Experiments operation connection in Database settings; do not
 create a package named `experiments` or give each type a writer.
@@ -30,20 +33,20 @@ behavior remain unverified; ship only with the compatible Shou_Lab parameter rea
 
 The three existing EvoYeast tools are also ready as single Python files:
 
-- [culture_history.py](culture-history/culture_history.py): the existing Culture history calculations and Excel formatting.
-- [delete_experiment.py](delete-experiment/delete_experiment.py): preview and execution through `dbo.DeleteExperiment`.
-- [evoyeast_experiment.py](evoyeast-experiment/evoyeast_experiment.py): a pre-run step with one
+- [culture_history.py](https://github.com/MxBlackSheep/ShouLab-RC-Packages/blob/V1.0.0b1/culture-history/culture_history.py): the existing Culture history calculations and Excel formatting.
+- [delete_experiment.py](https://github.com/MxBlackSheep/ShouLab-RC-Packages/blob/V1.0.0b1/delete-experiment/delete_experiment.py): preview and execution through `dbo.DeleteExperiment`.
+- [evoyeast_experiment.py](https://github.com/MxBlackSheep/ShouLab-RC-Packages/blob/V1.0.0b1/evoyeast-experiment/evoyeast_experiment.py): a pre-run step with one
   required **Experiment** choice. It clears `ScheduledToRun` on every experiment and sets it on
   the chosen one, as the former built-in EvoYeast schedule preparation did. New installations
-  include it. On an existing installation, import `starter-packages\evoyeast-experiment.zip`
+  include it. On an existing installation, import `shoulab-rc-packages\evoyeast-experiment.zip`
   from the RobotControl folder under **Manage packages** (each release ships a ZIP of every
-  starter package there), assign a reader and an operation connection to the same EvoYeast
+  ShouLab-RC-Packages package there), assign a reader and an operation connection to the same EvoYeast
   database, then open each schedule marked **Needs review** and save it. A schedule pins the
   package version it was saved with, so importing an update is refused while an active schedule
   uses the package: disable those schedules, import, then open each one (now **Needs review**),
   check the step and save it.
 
-[Plate data export](plate-data-export/README.md) is a report made of several files: the
+[Plate data export](https://github.com/MxBlackSheep/ShouLab-RC-Packages/blob/V1.0.0b1/plate-data-export/README.md) is a report made of several files: the
 desktop Plate Data Export tool's calculations as helper modules, with the desktop figure as native
 Excel charts on each plate sheet. Its README says how to update it from upstream.
 
@@ -57,7 +60,7 @@ version; **Import package ZIP** shows that section in **What changed?**, where i
 When releasing a new version of a package outside RobotControl, add its section to the
 CHANGELOG. **Publish update** inside RobotControl does this for you (see below).
 
-**Connections for the Python starter packages.** Each package's **Reading connection** accepts only a
+**Connections for the Python packages from ShouLab-RC-Packages.** Each package's **Reading connection** accepts only a
 read-only connection. RobotControl checks that the account can do nothing but read, so an
 account that can change data is refused there. Delete Experiment and Select EvoYeast experiment
 also need a **Writing connection**, an operation connection that makes their changes.
@@ -74,7 +77,7 @@ for the EvoYeast database:
 Then **Assign** each package: **Reading connection** to the read-only connection, and
 **Writing connection** to the operation connection on the same database. (A package whose
 Python names several connections shows each name after the label, e.g.
-**Reading connection · plates**; the starter packages use one, `primary`.)
+**Reading connection · plates**; the packages from ShouLab-RC-Packages use one, `primary`.)
 
 For an installed report or operation, choose **Edit report/operation → Replace Python**, select
 its `.py` file, check the connections, try, then **Publish update**. For a new

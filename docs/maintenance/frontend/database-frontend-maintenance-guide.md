@@ -237,7 +237,7 @@ Database settings show each connection name first; server, database, access and 
 ## Experiment packages
 
 Manage packages accepts manifest-only contract version 3 experiment ZIPs. Existing
-installations import `starter-packages/champions-experiment.zip`; fresh catalogues seed
+installations import `shoulab-rc-packages/champions-experiment.zip`; fresh catalogues seed
 it automatically. List, review, history and removal show Experiment type alongside
 Report, Operation and Preparation step. Edit is available only for reports/operations.
 Experiment definitions have no Python editor; update the reviewed ZIP to change them.

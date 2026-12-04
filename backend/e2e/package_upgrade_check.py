@@ -11,7 +11,7 @@ needs_newer. Consumer refusals carry that same reason (existing preparation
 wrappers may prefix it). No approval API, records, recognition or index migration.
 
 Plan / failure cases:
-1. Load b1 catalogue/service AND starter files from Git; create real version-2
+1. Load b1 catalogue/service from Git and seed synthetic undeclared copies of ShouLab-RC-Packages; create real version-2
    index, connection bindings, schedule pins, pending confirmation and receipt.
 2. Open twice with a service restart: assert unchanged entries, files, history,
    connections and schedules; all undeclared entries visible as needs_review.
@@ -39,6 +39,7 @@ import zipfile
 import threading
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -58,6 +59,7 @@ from backend.e2e.database_fixture import (
 from backend.e2e.experiment_registration_check import TABLES, archive, incubation_manifest
 from backend.e2e.sql_server_fixture import sql_fixture
 from packaging.version import Version
+from backend.utils.data_paths import SHOULAB_RC_PACKAGES
 from backend import version
 from backend.models import ScheduledExperiment, JobExecution
 from backend.services.auth import get_current_user
@@ -70,7 +72,7 @@ from backend.services.scheduling.sqlite_database import SQLiteSchedulingDatabase
 ROOT = Path(__file__).resolve().parents[2]
 BASE = '/api/database/tools'
 B1 = '886cdf5'
-STARTERS = {'champions-experiment', 'culture-history', 'delete-experiment',
+SHOULAB_RC_PACKAGES_IDS = {'champions-experiment', 'culture-history', 'delete-experiment',
             'evoyeast-experiment', 'plate-data-export'}
 
 
@@ -131,7 +133,7 @@ def seed_b1(root, defaults, fixture, writer):
                 protocol_revision='b1-protocol-revision' if runner == 'pyhsl' else None,
                 parameters={'ExperimentID': 1} if runner == 'pyhsl' else {})
             assert storage.create_schedule(schedule)
-        # A non-starter has the same undeclared state as the bundled packages.
+        # A separately installed package has the same undeclared state as packages from ShouLab-RC-Packages.
         value = incubation_manifest()
         value.pop('min_robotcontrol_version', None)
         service.catalogue.install(archive(value), actor='existing-admin')
@@ -151,7 +153,7 @@ def seed_b1(root, defaults, fixture, writer):
             finally:
                 service.sources = original_sources
         index = json.loads(service.catalogue.index_path.read_text('utf-8'))
-        assert index['version'] == 2 and set(index['packages']) == STARTERS | {'incubation-check'}
+        assert index['version'] == 2 and set(index['packages']) == SHOULAB_RC_PACKAGES_IDS | {'incubation-check'}
         assert all('approval' not in e for e in index['packages'].values())
         return (index, {r: storage.get_schedule_by_id(r).to_dict() for r in ('venus', 'pyhsl')},
                 pending, (token, inputs, receipt))
@@ -221,19 +223,15 @@ def registration_inputs(service, tool_id):
                 layout=(definition.get('layout') or {}).get('default'))
 
 
-def git_defaults(destination):
-    """Never seed b1 from the concurrently edited working-tree manifests."""
-    files = subprocess.check_output(['git', 'ls-tree', '-r', '--name-only', B1,
-                                     '--', 'database_packages'], cwd=ROOT, text=True).splitlines()
-    for name in files:
-        relative = Path(name).relative_to('database_packages')
-        if relative.parts[0] not in STARTERS:
-            continue
-        target = destination / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(subprocess.check_output(['git', 'show', f'{B1}:{name}'], cwd=ROOT))
-    for manifest in destination.glob('*/manifest.json'):
-        assert 'min_robotcontrol_version' not in json.loads(manifest.read_text('utf-8'))
+def undeclared_defaults(destination):
+    """Exercise the b1 service with copies of the pinned ShouLab-RC-Packages without version declarations."""
+    for key in SHOULAB_RC_PACKAGES_IDS:
+        folder = destination / key
+        shutil.copytree(SHOULAB_RC_PACKAGES / key, folder)
+        path = folder / 'manifest.json'
+        manifest = json.loads(path.read_text('utf-8'))
+        del manifest['min_robotcontrol_version']
+        path.write_text(json.dumps(manifest), encoding='utf-8')
 
 
 def files_under(root):
@@ -506,7 +504,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='rc-package-upgrade-') as temporary, sql_fixture() as fixture:
         root = Path(temporary)
         defaults = root / 'database_packages'
-        git_defaults(defaults)
+        undeclared_defaults(defaults)
         admin = fixture['admin']
         admin.execute(f"USE [{fixture['names'][0]}]")
         for statement in TABLES.split(';'):
@@ -570,7 +568,7 @@ def main():
                     sibling_runs(service)
                 assert json.loads(service.catalogue.index_path.read_text('utf-8'))['version'] == 2
                 assert all('approval' not in entry for entry in service.catalogue.index.values())
-                # Non-starter experiment also runs after its declared reimport.
+                # Separately installed experiment also runs after its declared reimport.
                 result = service.register_experiment(uuid.uuid4().hex, registration_inputs(service, 'incubation-check'), 'admin', None)
                 assert result['status'] == 'succeeded', result
                 storage = SQLiteSchedulingDatabase(str(service.root / 'scheduler.db'))

@@ -31,6 +31,7 @@ from backend.e2e.sql_server_fixture import sql_fixture, ROOT, BASE
 from backend.api.database_tools import router
 from backend.api.database import router as viewer_router
 from backend.services.auth import get_current_user
+from backend.utils.data_paths import SHOULAB_RC_PACKAGES
 from backend.services.database_tools import DatabaseTools, get_database_tools
 
 EVIDENCE = Path(os.environ.get('ROBOTCONTROL_E2E_EVIDENCE', str(ROOT / 'test-output/database-workspace-verification')))
@@ -50,7 +51,7 @@ def run():
             admin.execute('CREATE PROCEDURE dbo.sp_helpdiagrams AS SELECT 1 AS value')
             admin.execute('GRANT EXECUTE ON dbo.sp_helpdiagrams TO public')
             admin.execute('USE master')
-            service = DatabaseTools(Path(temp)/'tools', ROOT/'database_packages', guard=nullcontext)
+            service = DatabaseTools(Path(temp)/'tools', SHOULAB_RC_PACKAGES, guard=nullcontext)
             app = FastAPI(); app.include_router(router); app.include_router(viewer_router)
             def user(request: Request):
                 name = request.headers.get('authorization')
