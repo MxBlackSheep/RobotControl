@@ -1,6 +1,5 @@
 """About reads installed versions with the same catalogue and restricts machine paths."""
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -10,6 +9,7 @@ from backend import version
 from backend.api import system
 from backend.services.auth import get_current_user
 from backend.services.database_packages import PackageCatalogue, PackageError
+from backend.utils.data_paths import SHOULAB_RC_PACKAGES
 
 
 def test_about_versions_are_signed_in_and_paths_are_admin_only(tmp_path, monkeypatch):
@@ -36,7 +36,7 @@ def test_about_versions_are_signed_in_and_paths_are_admin_only(tmp_path, monkeyp
         manifest.write_text("[]", encoding="utf-8")
         assert client.get(path).json()["pyhsl_release"] == "Not found"
         manifest.write_text(json.dumps({"release": "1.2.3", "data": str(tmp_path / "private")}), encoding="utf-8")
-        catalogue = PackageCatalogue(tmp_path / "seeded", Path(__file__).resolve().parents[2] / "database_packages")
+        catalogue = PackageCatalogue(tmp_path / "seeded", SHOULAB_RC_PACKAGES)
         read = client.get(path).json()
         assert read["pyhsl_release"] == "1.2.3"
         assert read["packages"] == [

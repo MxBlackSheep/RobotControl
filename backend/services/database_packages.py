@@ -24,7 +24,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serial
 from packaging.version import Version
 
 from backend import version
+from backend.utils import data_paths
 from backend.utils.filesystem import replace_file
+from backend.utils.shoulab_rc_packages import verify_stage
 
 MAX_UPLOAD = 20 * 1024 * 1024
 MAX_EXPANDED = 50 * 1024 * 1024
@@ -550,6 +552,8 @@ class PackageCatalogue:
         self.index_path = root / "installed.json"
         # A missing index is first installation; an empty index means deliberately removed.
         if not self.index_path.exists():
+            if defaults == data_paths.SHOULAB_RC_PACKAGES and not data_paths.is_compiled_mode():
+                verify_stage(defaults)
             self.index = {}
             self._save(self.index)
             try:

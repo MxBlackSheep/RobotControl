@@ -6,7 +6,7 @@ database operations). The screens are described in
 [the frontend database guide](../frontend/database-frontend-maintenance-guide.md).
 How scheduling prepares laboratory data is in
 [the scheduling guide](scheduling-maintenance-guide.md). The package format, contract
-versions, bundled tool details and authoring steps are owned by
+versions, ShouLab-RC-Packages tool details and authoring steps are owned by
 [database_packages/CONTRACT.md](../../../database_packages/CONTRACT.md) and
 [database_packages/README.md](../../../database_packages/README.md).
 
@@ -38,9 +38,10 @@ versions, bundled tool details and authoring steps are owned by
   journal, under `data/database-tools/report-drafts`. `tool_definition.py` reads `TOOL`.
 - `api/database_tools.py`: every `/api/database/tools` route.
 - `build_scripts/database_package.py`: `create` and `build` for authors; neither runs package code.
-- `database_packages/`: bundled starter packages Culture history, Delete Experiment and Select
-  EvoYeast experiment (1.0.1), Champions experiment (1.0.1), and Plate data export (1.1.0; upstream code vendored as helper
-  modules, compared with the desktop tool by `backend/e2e/plate_export_check.py`). Each `CHANGELOG.md` section is the default history message
+- `ShouLab-RC-Packages` holds the five packages and their checks. Its
+  `checks/plate_export_check.py` compares Plate data export with the upstream desktop tool.
+  RobotControl stages the pinned sources in `build/shoulab-rc-packages` with
+  `build_scripts/shoulab_rc_packages.py`. Each `CHANGELOG.md` section is the default history message
   for its version and the import review's suggested note (`changelog_note` in
   `database_packages.py`). Publishing a draft adds its change note as the new version's
   section (`changelog_with_note`, called from `ReportAuthoring.archive(note=…)`) when
@@ -304,8 +305,8 @@ failure cases in its header:
 - `backend.e2e.database_tools_check`: operations, receipts, scheduler guard, workbook parity.
 - `backend.e2e.database_workspace_check`: viewer, account creation and rollback, operation
   connection revisions.
-- `backend.e2e.tool_authoring_check`, `bundled_tools_check`: real SQL permissions, lookup
-  order, authoring, publication and bundled tool updates. They and the other SQL checks take
+- `backend.e2e.tool_authoring_check`, `shoulab_rc_packages_tools_check`: real SQL permissions, lookup
+  order, authoring, publication and ShouLab-RC-Packages tool updates. They and the other SQL checks take
   their disposable databases from `backend/e2e/sql_server_fixture.py`.
 - `backend.e2e.packaged_database_smoke`: the same boundary in a relocated executable.
 - `backend.e2e.draft_replace_check [--stress N]`: draft writes while another program has the
@@ -368,8 +369,8 @@ Database settings > Package connections > Experiments > Assign selects the share
 operation connection. The reserved binding ID `experiments` uses the existing
 `/packages/experiments/sources` routes; no installed package may use that ID. All
 experiment types use this writer, regardless of package. Import the release's
-`starter-packages/champions-experiment.zip` through Manage packages on existing installs;
-only a fresh catalogue seeds starter packages automatically.
+`shoulab-rc-packages/champions-experiment.zip` through Manage packages on existing installs;
+only a fresh catalogue seeds ShouLab-RC-Packages automatically.
 
 `DatabaseTools.register_experiment` owns the scheduler guard, source lock and durable
 owner-bound receipt. `_operation_transaction` owns XACT_ABORT, SERIALIZABLE, rollback

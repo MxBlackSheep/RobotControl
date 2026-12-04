@@ -8,6 +8,8 @@ import logging
 from pathlib import Path
 from typing import Dict, Optional
 
+SHOULAB_RC_PACKAGES = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[2] / 'build')) / 'shoulab-rc-packages'
+
 logger = logging.getLogger(__name__)
 
 class DataPathManager:

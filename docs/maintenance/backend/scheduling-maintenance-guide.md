@@ -337,8 +337,9 @@ an active schedule uses; an unreadable stored step loads as `{"invalid": true}` 
 dispatch. Schedule reads add `preparation_state` (`ready`/`needs_review`/`missing`/`invalid`).
 Steps pinned before server and database were recorded read as `needs_review` until saved again.
 
-**EvoYeast flag.** The starter package `database_packages/evoyeast-experiment` ("Select EvoYeast
-experiment") runs the SQL the former built-in adapter ran. In the host's SERIALIZABLE
+**EvoYeast flag.** The `evoyeast-experiment` package in `ShouLab-RC-Packages` ("Select EvoYeast
+experiment") runs the SQL the former built-in adapter ran. RobotControl stages its pinned copy in
+`build/shoulab-rc-packages/evoyeast-experiment` with `build_scripts/shoulab_rc_packages.py`. In the host's SERIALIZABLE
 transaction it locks the target row (`UPDLOCK, HOLDLOCK`), refuses a missing or duplicated
 `ExperimentID`, clears every `ScheduledToRun` flag and sets the target; it has one required
 input, **Experiment**. Version 1.0.0 also offered a `dbo.ResetHamiltonTables` table reset copied
@@ -348,8 +349,8 @@ such schedules read Needs review (changed hash) until an administrator saves the
 selection stays set after the run; there is no post-run reset. It needs a read connection
 (`primary`, experiment choices) and an operation connection to the same EvoYeast database.
 New installations seed it; on an existing installation an administrator imports
-`starter-packages\evoyeast-experiment.zip` from the release folder (Database → Manage packages;
-`build_scripts/pyinstaller_build.py` writes a ZIP of every starter package there).
+`shoulab-rc-packages\evoyeast-experiment.zip` from the release folder (Database → Manage packages;
+`build_scripts/pyinstaller_build.py` writes a ZIP of every package from ShouLab-RC-Packages there).
 
 Old preparation tokens remain in their stored fields with a `review_reason`; no suggestion is generated.
 Upgrade step 4 removes only EvoYeast selections ending in `|none`, `|noop` or `|skip`, which never wrote data.
@@ -482,10 +483,12 @@ their saved paths.
   backend/tests/test_notification_responsiveness.py backend/tests/test_sqlite_safety.py`.
   They use temporary SQLite files, fake SQL, fake SMTP and a controllable clock; none launches
   Hamilton software.
-- Laboratory preparation: `.venv/Scripts/python.exe -X utf8 -m backend.e2e.scheduling_lab_check`
-  (EvoYeast package and retired-token schedules) and `backend.e2e.preparation_step_check`
-  (any step) use UUID-named disposable SQL Server databases, with a recorder in place of
-  process launch; the browser side is `frontend/e2e/scheduling-lab.spec.ts`. `scheduling_lab_check` writes to `test-output/scheduling-lab-verification`. Failure cases are in each file's header.
+- Stage the packages from ShouLab-RC-Packages with `python build_scripts/shoulab_rc_packages.py`, then run
+  `.venv/Scripts/python.exe -m backend.e2e.stored_data_check` for retired-token refusal and
+  administrator recovery with disposable SQLite. Run `backend.e2e.preparation_step_check` with
+  the same command for generic preparation steps against disposable SQL Server databases.
+  The EvoYeast SQL flag check is `checks/scheduling_lab_check.py` in `ShouLab-RC-Packages`.
+  The browser check is `frontend/e2e/scheduling-lab.spec.ts`.
 - Email records and alert layout: `backend.e2e.notification_delivery_check` (commands in
   [frontend/e2e/README.md](../../../frontend/e2e/README.md)). Add `--render <folder>` to write
   every sample alert as `.eml`, `.html` and `.txt` for review in a browser or mail client.

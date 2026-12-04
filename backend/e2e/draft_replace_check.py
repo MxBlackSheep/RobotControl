@@ -23,6 +23,7 @@ import tempfile
 import time
 import traceback
 
+from backend.utils.data_paths import SHOULAB_RC_PACKAGES
 from backend.services.database_tools import DatabaseTools
 from backend.services.report_authoring import ReportDraft
 
@@ -52,7 +53,7 @@ def run(stress):
                   checks=[], passed=False)
     try:
         with tempfile.TemporaryDirectory(prefix='rc-draft-replace-') as temp:
-            service = DatabaseTools(Path(temp)/'tools', ROOT/'database_packages', guard=nullcontext)
+            service = DatabaseTools(Path(temp)/'tools', SHOULAB_RC_PACKAGES, guard=nullcontext)
             try:
                 authoring = service.authoring
                 def save(record, **patch):

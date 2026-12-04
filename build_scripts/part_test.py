@@ -23,6 +23,7 @@ def area(paths, *, e2e="", units="", browser="", vitest=""):
 
 AREAS = {
     "Packaging": (
+        "shoulab_rc_packages.tag build_scripts/shoulab_rc_packages.py backend/utils/data_paths.py backend/utils/shoulab_rc_packages.py "
         "database_packages/* build_scripts/pyinstaller_build.py build_scripts/database_package.py "
         "build_scripts/embed_resources.py build_scripts/fetch_ffmpeg.py build_scripts/icon/* "
         "build_scripts/notices/* backend/services/embedded_resources.py backend/version.py "
@@ -51,21 +52,18 @@ AREAS = {
         "backend/services/report_*.py backend/services/tool_definition.py frontend/src/components/DatabaseTools.tsx "
         "frontend/src/components/DatabasePackages.tsx frontend/src/components/ToolAuthoring.tsx "
         "frontend/src/components/Report*.tsx frontend/src/pages/DatabasePage.tsx database_packages/examples/*",
-        e2e="database_tools database_settings_upgrade bundled_tools draft_replace tool_authoring package_upgrade "
-            "experiment_registration plate_export preparation_step scheduling_lab database_workspace",
+        e2e="database_tools database_settings_upgrade shoulab_rc_packages_tools draft_replace tool_authoring package_upgrade "
+            "experiment_registration preparation_step database_workspace",
         browser="database-tools database-workspace experiments scheduling-lab"),
+    "ShouLab-RC-Packages": area("backend/e2e/culture_history_upstream.py",
+                         e2e="shoulab_rc_packages_tools database_tools", browser="database-tools"),
     "Experiment registration": area(
-        "database_packages/champions-experiment/* backend/api/experiments.py backend/services/experiments.py",
+        "backend/api/experiments.py backend/services/experiments.py",
         e2e="experiment_registration service_unavailable package_upgrade", browser="experiments system-pages"),
-    "Bundled tools": area("database_packages/culture-history/* database_packages/delete-experiment/* backend/e2e/culture_history_upstream.py",
-                         e2e="bundled_tools database_tools", browser="database-tools"),
-    "Plate data export": area("database_packages/plate-data-export/*", e2e="plate_export"),
-    "Experiment preparation": area("database_packages/evoyeast-experiment/*", e2e="scheduling_lab preparation_step experiment_registration package_upgrade",
-                                   browser="scheduling-lab"),
     "Run execution": area(
         "backend/services/scheduling/experiment_executor.py backend/services/scheduling/pre_execution.py",
         units="hxrun_maintenance_executor scheduler_single_worker run_log_monitor",
-        e2e="failed_occurrence package_upgrade preparation_step pyhsl_runner restore_guard scheduling_lab simulation_mode"),
+        e2e="failed_occurrence package_upgrade preparation_step pyhsl_runner restore_guard simulation_mode stored_data"),
     "Method library": area(
         "backend/services/scheduling/method_library.py backend/services/scheduling/experiment_discovery.py",
         units="method_import method_library method_path_change", browser="operations",
@@ -76,7 +74,7 @@ AREAS = {
         "frontend/src/pages/HeldRunPage.tsx frontend/src/components/scheduling/* frontend/src/services/schedulingApi.ts "
         "frontend/src/hooks/useScheduling.ts frontend/src/types/scheduling.ts frontend/src/components/ScheduleActions.tsx "
         "frontend/src/components/ExecutionHistory.tsx",
-        e2e="failed_occurrence restore_guard run_timing simulation_mode pyhsl_runner scheduling_lab preparation_step "
+        e2e="failed_occurrence restore_guard run_timing simulation_mode pyhsl_runner preparation_step "
             "package_upgrade stored_data notification_delivery auth_observation_upgrade",
         units="scheduler_manual_recovery scheduler_single_worker scheduling_create_guard hxrun_maintenance_executor "
               "run_log_monitor method_import method_library method_path_change sqlite_safety process_monitor notifications",
@@ -215,6 +213,11 @@ def plan(paths):
     print("\nPowerShell 7 (repository root)")
     if checks or units or full or package_checks:
         print("$env:PYTHONPATH = (Get-Location).Path")
+    shoulab_rc_packages_checks = {"database_tools", "database_workspace", "draft_replace", "experiment_registration",
+                      "package_upgrade", "stored_data", "tool_authoring", "shoulab_rc_packages_tools"}
+    if (full or specs or package_checks or "backend/tests/test_system_about.py" in units
+            or any(Path(p).stem.removesuffix("_check") in shoulab_rc_packages_checks for p in checks)):
+        print(f"{UV} build_scripts/shoulab_rc_packages.py")
     if full or "backend/tests/test_h264_encoder.py" in units or "backend/e2e/clip_transcode_check.py" in checks:
         print(f"{UV} build_scripts/fetch_ffmpeg.py")
     if full or units:

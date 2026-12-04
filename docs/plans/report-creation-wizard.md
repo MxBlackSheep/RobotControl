@@ -66,7 +66,7 @@ Local administrators create reports through Manage packages:
    activation, compatibility checks and update/removal restrictions.
 
 A script already implementing `run(context, inputs)` can proceed directly. Otherwise
-offer a downloadable starter adapter and a short adaptation brief containing the
+offer a downloadable example adapter and a short adaptation brief containing the
 chosen input names, source aliases and output contract. The author edits Python
 outside the application and uploads the adapted file. Do not offer automatic
 conversion, an embedded Python IDE or automatic dependency installation.
