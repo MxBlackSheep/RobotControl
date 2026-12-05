@@ -352,6 +352,7 @@ class AuthService:
             user = self._row_to_user(row)
             users.append(
                 {
+                    "user_id": str(user.id),
                     "username": user.username,
                     "email": user.email,
                     "role": user.role,

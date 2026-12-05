@@ -2,7 +2,6 @@
 import asyncio
 from contextlib import suppress
 from datetime import datetime, timezone
-from html import escape
 import json
 import logging
 from pathlib import Path
@@ -20,7 +19,7 @@ from starlette.responses import HTMLResponse, JSONResponse
 from starlette.websockets import WebSocket
 
 from backend.services.auth_database import ACCESS_SETTINGS_FILENAME, AuthDatabaseMissing
-from backend.templates.access_error import ACCESS_ERROR
+from backend.templates.access_error import render_access_error
 from backend.utils.data_paths import get_path_manager
 from backend.utils.filesystem import replace_file
 from backend.utils.secret_cipher import encrypt_secret, decrypt_secret
@@ -477,6 +476,14 @@ def _prefers_html(accept: str) -> bool:
     return html[0] > 0 and html > json_rank
 
 
+def _refusal(request, status, detail, **extra):
+    """A browser gets the refusal page; an API caller gets the JSON body."""
+    headers = {'Vary': 'Accept', 'Cache-Control': 'no-store'}
+    if _prefers_html(','.join(request.headers.getlist('accept'))):
+        return HTMLResponse(render_access_error(status, detail), status, headers)
+    return JSONResponse({'detail': detail, **extra}, status, headers)
+
+
 class AccessEntrance:
     """Dedicated tunnel ASGI entrance: HTTP and WebSocket fail before routing."""
     def __init__(self, app, accounts=None, verifier=None):
@@ -487,13 +494,7 @@ class AccessEntrance:
         scope = request.scope
         if scope['type'] == 'websocket':
             return await send({'type': 'websocket.close', 'code': close_code})
-        headers = {'Vary': 'Accept', 'Cache-Control': 'no-store'}
-        accept = ','.join(request.headers.getlist('accept'))
-        if _prefers_html(accept):
-            response = HTMLResponse(ACCESS_ERROR.substitute(detail=escape(str(detail))), status, headers)
-        else:
-            response = JSONResponse({'detail': detail}, status, headers)
-        return await response(scope, receive, send)
+        return await _refusal(request, status, detail)(scope, receive, send)
 
     async def __call__(self, scope, receive, send):
         if scope['type'] not in ('http', 'websocket'):
@@ -542,7 +543,9 @@ class LocalEntrance:
             if not context.is_local:
                 if scope['type'] == 'websocket':
                     return await send({'type': 'websocket.close', 'code': 4403})
-                return await JSONResponse({'detail': 'Use the Cloudflare entrance', 'error_code': 'CLOUDFLARE_ENTRANCE_REQUIRED'}, status_code=403)(scope, receive, send)
+                refusal = _refusal(HTTPRequest(scope), 403, 'Use the Cloudflare entrance. Open RobotControl from its Cloudflare address.',
+                                   error_code='CLOUDFLARE_ENTRANCE_REQUIRED')
+                return await refusal(scope, receive, send)
         return await self.app(scope, receive, send)
 
 

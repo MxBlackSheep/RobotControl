@@ -81,6 +81,11 @@ Each row's role select (User, Admin; `adminAPI.setUserRole`) saves at once and r
 signed-in admin's own row is disabled. A refusal shows the server's message under that row and the
 select keeps the stored role. On narrow cards the name takes the full width and the role, the review
 chip and the actions sit on the line below. Browser checks: `frontend/e2e/system-pages.spec.ts`.
+Below the accounts, `PendingIdentities` lists Cloudflare sign-ins with no local account. Link (choose an
+account by `user_id`, which `/api/admin/users` returns), Create (username and role) and Dismiss each remove
+the entry only after the server accepts; a refusal stays in the open dialog. Link and Create reload the
+accounts. The Worker changes row in Settings, Access from home, runs Resync from Worker and keeps the synced
+count, cursor and epoch or the error on the row. Checks: `components/PendingIdentities.test.tsx`.
 
 ## Troubleshooting
 

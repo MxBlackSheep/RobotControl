@@ -1,3 +1,8 @@
+## 2026-12-05 Cloudflare sign-in review on the Admin page
+
+- Before, a Cloudflare sign-in with no matching account could be linked, created or dismissed only through the workstation API. Now **Admin → User accounts** lists these sign-ins under the accounts with Link, Create and Dismiss, and **Admin → Settings → Access from home** has **Resync from Worker**, which shows the synced count, cursor and Worker database identifier or the failure.
+- A browser refused at the tunnel or at the workstation-only entrance now gets a short page with a title, the reason and a next step; API callers keep the JSON body. The app version is 1.0.0b2.
+
 ## 2026-11-29 Scheduled VENUS methods wait for PyHSL
 
 A scheduled VENUS method or late-start cleanup reads PyHSL's saved review list under the shared VENUS start mutex. An open entry or an unreadable list releases the mutex and leaves the occurrence queued before preparation. An empty list or no configured install permits dispatch once the other gates pass. The worker holds the mutex through preparation and launch until the new HxRun process is visible or exits.
