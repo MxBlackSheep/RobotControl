@@ -270,7 +270,7 @@ TRIGGERS: Dict[str, _Trigger] = {
     'pyhsl_unavailable': _Trigger('warning', 'Run waiting: PyHSL', lambda f: (
         'waiting for PyHSL', f'The run for {f.experiment} has not started. Open PyHSL Run Control; '
         'the schedule will start when it is ready.', set()), 'Reason'),
-    'pyhsl_review_required': _Trigger('warning', 'PyHSL deck needs checking', lambda f: (
+    'pyhsl_deck_not_clear': _Trigger('warning', 'PyHSL deck needs checking', lambda f: (
         'deck needs checking', f'Check the deck after the run for {f.experiment}. Confirm the deck is clear in '
         'PyHSL Run Control before acknowledging recovery in RobotControl.', set()), 'Reason'),
     "simulation_mode_mismatch": _Trigger("warning", "Run waiting: Simulation Mode check", _simulation_mode_mismatch, "Reason"),
@@ -378,7 +378,7 @@ def schedule_alert_email(
 # ----------------------------------------------------------------------
 
 def pyhsl_alert_email(*, run: Dict[str, Any], trigger: str) -> AlertEmail:
-    deck_alert = trigger == 'pyhsl_review_required'
+    deck_alert = trigger == 'pyhsl_deck_not_clear'
     fact = 'deck needs checking' if deck_alert else 'run failed'
     summary = ('Check the deck, then confirm the deck is clear in Run Control.' if deck_alert else
                'The PyHSL run ended with the status shown below. Check the run in Run Control.')

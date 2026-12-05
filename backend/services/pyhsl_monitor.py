@@ -59,11 +59,6 @@ class PyHslMonitor:
         if checked is not None and time.monotonic() - checked > 60:
             result.update(state='unknown', reason='PyHSL reading is stale', run=None, last_run=None)
             result['deck_clear'] = dict(clear=None, run_id=None)
-        # These consumers show the review badge before the running badge.
-        mark = result['deck_clear']
-        blocked = mark['clear'] is False and result['run'] is None
-        result['reviews'] = dict(known=mark['clear'] is not None, blocked=blocked,
-                                 run_ids=[mark['run_id']] if blocked and mark['run_id'] else [])
         return result
 
     def run_for_session(self, session_id):
@@ -110,7 +105,7 @@ class PyHslMonitor:
                 self._alert(row, 'pyhsl_run_failed')
             mark = reading['deck_clear']
             if mark['clear'] is False and row['run_id'] == mark['run_id'] and row['status'] in TERMINAL_STATUSES:
-                self._alert(row, 'pyhsl_review_required')
+                self._alert(row, 'pyhsl_deck_not_clear')
 
     def _record_earlier_start(self, run_id):
         from backend.services.scheduling.scheduler_engine import get_scheduler_engine

@@ -154,7 +154,7 @@ async def set_camera(request: Request):
 @app.get('/api/pyhsl/status')
 def pyhsl_status():
     return dict(state='not_running', reason='PyHSL discovery is unavailable', checked_at=None, run=None,
-                reviews=dict(known=False, blocked=False, run_ids=[]))
+                last_run=None, deck_clear=dict(clear=None, run_id=None))
 
 
 # Camera controls follow backend/services/camera_runtime.py: Stop recording stops capture, a

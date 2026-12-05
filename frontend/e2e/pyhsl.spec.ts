@@ -231,7 +231,7 @@ async function runControl(page: Page) {
     report: '<h1>Fixture report</h1><script>parent.document.title = "escaped"</script>' as string | null,
     // Run Control as RobotControl's monitor last read it; the page follows its active run without ?run=.
     status: { state: 'running', reason: null, run: { run_id: runId, status: 'waiting_for_next' } as object | null,
-      reviews: { known: true, blocked: false, run_ids: [] } } as Record<string, unknown>,
+      deck_clear: { clear: true, run_id: null } } as Record<string, unknown>,
   };
   await page.route('**/api/pyhsl/status', route => route.fulfill({ json: { ...fake.status, checked_at: new Date().toISOString() } }));
   await page.route('**/api/pyhsl/monitor.js', route => {

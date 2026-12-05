@@ -7,9 +7,9 @@ contact under review instead of the schedule's checked contacts.
 
 Alert layout, read back from the bytes the mail sink received:
 - every schedule-alert trigger (simulation_mode_mismatch, log_inactive, monitoring_unavailable,
-  long_running, aborted, execution_failed, pyhsl_unavailable, pyhsl_review_required,
+  long_running, aborted, execution_failed, pyhsl_unavailable, pyhsl_deck_not_clear,
   an unknown one), pyhsl_run_failed,
-  pyhsl_review_required and both recovery emails arrive as a
+  pyhsl_deck_not_clear and both recovery emails arrive as a
   text part plus an HTML part carrying the same facts in the same order, and the
   delivery record stores exactly the text part;
 - a hostile experiment name, note, path, error or unknown context value appears as
@@ -98,8 +98,8 @@ def alert_samples(now):
     return [
         ('pyhsl_unavailable', 'pyhsl_unavailable', schedule(), execution(started=None),
             {'note': 'PyHSL is not running'}),
-        ('scheduled_pyhsl_review', 'pyhsl_review_required', schedule(), execution(),
-            {'note': 'Save the Run review in Run Control'}),
+        ('scheduled_pyhsl_deck_not_clear', 'pyhsl_deck_not_clear', schedule(), execution(),
+            {'note': 'Confirm the deck is clear in Run Control'}),
         ('simulation_mode_mismatch', 'simulation_mode_mismatch', schedule(), execution(started=None),
             {'note': 'VENUS is in Simulation Mode; this schedule is real. Turn it off in VENUS: Settings > Simulation Mode.'}),
         ('log_inactive', 'log_inactive', schedule(), execution(), {**run, 'inactivity_minutes': 12.4, 'threshold_minutes': 10,
@@ -210,7 +210,7 @@ def run_layout_checks(smtp, email_service, db, render):
             flagged, note='Deck cleared and used tips removed.', actor='andy'), stored('manual_recovery_cleared'))
         from backend.services.alert_email import pyhsl_alert_email
         from backend.services.notification_delivery import send_recorded
-        for trigger in ('pyhsl_run_failed', 'pyhsl_review_required'):
+        for trigger in ('pyhsl_run_failed', 'pyhsl_deck_not_clear'):
             alert = pyhsl_alert_email(run={'run_id': 'pyhsl-fixture', 'protocol': HOSTILE,
                                            'status': 'failed', 'error': HOSTILE}, trigger=trigger)
             deliver(trigger, lambda: send_recorded(email_service(), alert.subject, alert.text(),

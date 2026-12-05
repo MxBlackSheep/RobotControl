@@ -166,18 +166,15 @@ def run():
                 monitor.poll()
                 assert monitor.status()['run']['run_id'] == blocked_id and len(email.messages) == 3
                 assert monitor.status()['deck_clear']['clear'] is False
-                assert not monitor.status()['reviews']['blocked']
                 server.runs = [row('failed', blocked_id)]
                 monitor.poll(); monitor.poll()
                 assert len(email.messages) == 5
                 assert monitor.status()['deck_clear'] == dict(clear=False, run_id=blocked_id)
-                assert monitor.status()['reviews'] == dict(known=True, blocked=True, run_ids=[blocked_id])
                 assert 'confirm the deck is clear in Run Control' in email.messages[-1][1]
                 server.deck_clear_code = 503
                 server.runs = [row('running', 'b' * 32), row('failed', 'failure-without-mark')]
                 monitor.poll()
                 assert monitor.status()['deck_clear']['clear'] is None
-                assert not monitor.status()['reviews']['known']
                 assert monitor.status()['run']['run_id'] == 'b' * 32
                 assert monitor.status()['last_run']['run_id'] == 'failure-without-mark'
                 assert len(email.messages) == 6
@@ -240,7 +237,6 @@ def run():
                     with patch('backend.services.pyhsl_monitor.time.monotonic', return_value=time.monotonic() + 61):
                         stale = http.get('/api/pyhsl/status').json()
                     assert stale['state'] != 'running' and stale['deck_clear']['clear'] is None
-                    assert not stale['reviews']['known']
                     assert stale['last_run'] is None
                 polling.join(2)
                 assert not polling.is_alive() and monitor.status()['state'] == 'unknown'
