@@ -1,6 +1,7 @@
 """Cloudflare tunnel identity, request delivery and durable approval notifications."""
 import asyncio
 from contextlib import suppress
+from html import escape
 import json
 import logging
 from pathlib import Path
@@ -13,9 +14,11 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 import jwt
 from fastapi import HTTPException, Request as HTTPRequest
-from starlette.responses import JSONResponse
+from starlette.responses import HTMLResponse, JSONResponse
 from starlette.websockets import WebSocket
 
+from backend.services.auth_database import ACCESS_SETTINGS_FILENAME, AuthDatabaseMissing
+from backend.templates.access_error import ACCESS_ERROR
 from backend.utils.data_paths import get_path_manager
 from backend.utils.filesystem import replace_file
 from backend.utils.secret_cipher import encrypt_secret, decrypt_secret
@@ -45,7 +48,7 @@ class AccessSettings:
     fields = ('team_domain', 'application_audience', 'worker_address')
 
     def __init__(self, path=None):
-        self.path = Path(path) if path else get_path_manager().config_path / 'access-settings.json'
+        self.path = Path(path) if path else get_path_manager().config_path / ACCESS_SETTINGS_FILENAME
 
     def read(self):
         with self._lock:
@@ -317,10 +320,51 @@ class AccessAccounts:
                     logger.exception('Approval mail delivery stopped before completion')
 
 
+def _prefers_html(accept: str) -> bool:
+    # Stick to JSON unless the client explicitly accepts HTML. A specific media
+    # range sets a representation's quality ahead of a matching wildcard.
+    preferences = {}
+    for index, item in enumerate(accept.lower().split(',')):
+        media_type, *parameters = item.split(';')
+        quality = 1.0
+        for parameter in parameters:
+            name, _, value = parameter.partition('=')
+            if name.strip() == 'q':
+                try:
+                    quality = float(value)
+                except ValueError:
+                    quality = 0.0
+                break
+        if 0 <= quality <= 1:
+            media_type = media_type.strip()
+            rank = (quality, -index)
+            preferences[media_type] = max(rank, preferences.get(media_type, rank))
+
+    html = preferences.get('text/html', (0, 0))
+    json_rank = preferences.get('application/json')
+    if json_rank is None:
+        wildcard = preferences.get('application/*', preferences.get('*/*', (0, 0)))
+        return html[0] > 0 and html[0] >= wildcard[0]
+    return html[0] > 0 and html > json_rank
+
+
 class AccessEntrance:
     """Dedicated tunnel ASGI entrance: HTTP and WebSocket fail before routing."""
     def __init__(self, app, accounts=None, verifier=None):
         self.app, self.accounts, self.verifier = app, accounts, verifier
+
+    @staticmethod
+    async def _reject(request, receive, send, status, detail, *, close_code):
+        scope = request.scope
+        if scope['type'] == 'websocket':
+            return await send({'type': 'websocket.close', 'code': close_code})
+        headers = {'Vary': 'Accept', 'Cache-Control': 'no-store'}
+        accept = ','.join(request.headers.getlist('accept'))
+        if _prefers_html(accept):
+            response = HTMLResponse(ACCESS_ERROR.substitute(detail=escape(str(detail))), status, headers)
+        else:
+            response = JSONResponse({'detail': detail}, status, headers)
+        return await response(scope, receive, send)
 
     async def __call__(self, scope, receive, send):
         if scope['type'] not in ('http', 'websocket'):
@@ -334,13 +378,11 @@ class AccessEntrance:
             claims = await asyncio.to_thread(verifier.verify, request.headers.get('cf-access-jwt-assertion'))
             user = await asyncio.to_thread(accounts.identify, claims)
         except HTTPException as exc:
-            if scope['type'] == 'websocket':
-                return await send({'type': 'websocket.close', 'code': 4403})
-            return await JSONResponse({'detail': exc.detail}, status_code=exc.status_code)(scope, receive, send)
+            return await self._reject(request, receive, send, exc.status_code, exc.detail, close_code=4403)
+        except AuthDatabaseMissing as exc:
+            return await self._reject(request, receive, send, 503, str(exc), close_code=4503)
         except Exception:
-            if scope['type'] == 'websocket':
-                return await send({'type': 'websocket.close', 'code': 4503})
-            return await JSONResponse({'detail': 'Sign-in storage unavailable'}, status_code=503)(scope, receive, send)
+            return await self._reject(request, receive, send, 503, 'Sign-in storage unavailable', close_code=4503)
         scope.setdefault('state', {}).update(access_user=user, access_claims=claims)
         if scope['type'] == 'http':
             return await self.app(scope, receive, send)

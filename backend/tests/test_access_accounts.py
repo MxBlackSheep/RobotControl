@@ -85,6 +85,36 @@ def test_bad_assertions_refuse_http_and_websocket(setup, kind):
     assert len(s.service.db.list_users()) == 1
 
 
+def test_tunnel_reports_database_removed_while_running(setup):
+    setup.service.db.db_path.unlink()
+    headers = {'Cf-Access-Jwt-Assertion': setup.token()}
+    result = setup.client.get('/me', headers=headers)
+    assert result.status_code == 503
+    assert result.json() == {
+        'detail': 'Sign-in database is missing. Restore robotcontrol_auth.db on the lab workstation.'
+    }
+    assert not setup.service.db.db_path.exists()
+
+
+@pytest.mark.parametrize(('accept', 'representation'), [
+    ('text/html,application/xhtml+xml,*/*;q=0.8', 'html'),
+    ('application/json;q=0.2,text/html;q=0.9', 'html'),
+    ('application/json;q=0.9,text/html;q=0.2', 'json'),
+    ('text/html;q=0,*/*;q=0.8', 'json'),
+    ('application/json', 'json'),
+    (None, 'json'),
+])
+def test_tunnel_refusal_negotiates_browser_and_api_formats(setup, accept, representation):
+    headers = {} if accept is None else {'Accept': accept}
+    response = setup.client.get('/me', headers=headers)
+    assert response.status_code == 403
+    assert response.headers['content-type'].startswith(f'{"text" if representation == "html" else "application"}/{representation}')
+    if representation == 'html':
+        assert 'Cloudflare sign-in required' in response.text
+    else:
+        assert response.json() == {'detail': 'Cloudflare sign-in required'}
+
+
 def test_identity_first_link_account_isolation_and_local_refusal(setup):
     s = setup
     local_user = auth.get_auth_service().register_user('alice', 'Alice@Example.com', 'Password123!')

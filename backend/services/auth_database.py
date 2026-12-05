@@ -8,20 +8,41 @@ both in development and when the application is packaged with PyInstaller.
 
 import logging
 import sqlite3
-from backend.services.sqlite_safety import configure_connection
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
-from backend.utils.data_paths import get_data_path
+from backend.services.sqlite_safety import StorageUnavailable, configure_connection
+from backend.utils.data_paths import get_data_path, get_path_manager
 
 logger = logging.getLogger(__name__)
+ACCESS_SETTINGS_FILENAME = 'access-settings.json'
 
 
 def auth_database_path() -> Path:
     return get_data_path() / "robotcontrol_auth.db"
+
+
+class AuthDatabaseMissing(StorageUnavailable):
+    def __init__(self, path: Path):
+        super().__init__(f'Sign-in database is missing. Restore {path.name} on the lab workstation.')
+
+
+def _init_marker(path: Path) -> Path:
+    return path.with_name(path.name + '.initialized')
+
+
+def auth_database_exists(path: Path) -> bool:
+    if path.exists():
+        return True
+    if _init_marker(path).exists() or (
+        path.resolve() == auth_database_path().resolve()
+        and (get_path_manager().config_path / ACCESS_SETTINGS_FILENAME).exists()
+    ):
+        raise AuthDatabaseMissing(path)
+    return False
 
 
 class AuthDatabase:
@@ -42,12 +63,25 @@ class AuthDatabase:
             if self._initialised:
                 return
 
+            exists = auth_database_exists(self.db_path)
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            # Reserve the empty file only on first use. All SQLite opens require an existing file.
+            if not exists:
+                try:
+                    self.db_path.touch(exist_ok=False)
+                except FileExistsError:
+                    pass
+            _init_marker(self.db_path).touch()
 
             from backend.services.stored_data import upgrade_sqlite
             from backend.services.sqlite_health import SQLiteHealthService
             health = SQLiteHealthService(self.db_path, 'auth', self.db_path.parent / 'backups/sqlite-safety')
-            upgrade_sqlite(self._get_connection, [self._create_schema, self._access_schema], health._backup)
+            try:
+                upgrade_sqlite(self._get_connection, [self._create_schema, self._access_schema], health._backup)
+            except StorageUnavailable:
+                if not self.db_path.exists():
+                    raise AuthDatabaseMissing(self.db_path) from None
+                raise
             with self._get_connection() as conn:
                 self._integrity_error = None if [row[0] for row in conn.execute('PRAGMA quick_check')] == ['ok'] else 'SQLite integrity check failed; restore a verified backup'
 
@@ -135,7 +169,13 @@ class AuthDatabase:
 
     @contextmanager
     def _get_connection(self) -> Iterable[sqlite3.Connection]:
-        conn = sqlite3.connect(self.db_path, timeout=2.0, check_same_thread=False)
+        try:
+            conn = sqlite3.connect(self.db_path.resolve().as_uri() + '?mode=rw', uri=True,
+                                   timeout=2.0, check_same_thread=False)
+        except sqlite3.OperationalError:
+            if not self.db_path.exists():
+                raise AuthDatabaseMissing(self.db_path) from None
+            raise
         try:
             configure_connection(conn)
             yield conn

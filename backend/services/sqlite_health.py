@@ -1,15 +1,57 @@
 """Reviewed SQLite repairs. Previews contain IDs/counts, never account secrets."""
 import hashlib
 import json
+import shutil
 import sqlite3
+import tempfile
 import time
 import uuid
 from contextlib import contextmanager, closing
+from datetime import date
 from pathlib import Path
 
 from backend.services.sqlite_safety import SafetyConflict, StorageUnavailable, configure_connection
 
 TERMINAL = {'completed', 'failed', 'cancelled', 'aborted', 'missed'}
+
+
+def _verified_backup(path, destination):
+    started = time.monotonic()
+
+    def progress(status, remaining, total):
+        if time.monotonic() - started > 30:
+            raise StorageUnavailable('Backup timed out. No repairs were applied.')
+
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as source:
+            with closing(sqlite3.connect(destination)) as target:
+                source.backup(target, pages=128, progress=progress, sleep=0.05)
+                if target.execute('PRAGMA quick_check').fetchall() != [('ok',)]:
+                    raise StorageUnavailable('Backup verification failed. No repairs were applied.')
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+
+
+def backup_auth_snapshot(db_path: Path, config_path: Path, backup_directory: Path) -> Path:
+    """Publish one verified database and config snapshot per workstation day."""
+    destination = backup_directory / f'auth-snapshot-{date.today().isoformat()}'
+    if destination.is_dir():
+        return destination
+
+    backup_directory.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.auth-snapshot-', dir=backup_directory) as temporary:
+        staging = Path(temporary) / destination.name
+        staging.mkdir()
+        _verified_backup(db_path, staging / db_path.name)
+        shutil.copytree(config_path, staging / 'config')
+        try:
+            staging.rename(destination)
+        except FileExistsError:
+            # Another process already published today's complete snapshot.
+            if not destination.is_dir():
+                raise
+    return destination
 
 
 class SQLiteHealthService:
@@ -100,19 +142,7 @@ class SQLiteHealthService:
     def _backup(self):
         self.backup_directory.mkdir(parents=True, exist_ok=True)
         destination = self.backup_directory / f'{self.kind}-{time.strftime("%Y%m%d-%H%M%S")}-{uuid.uuid4().hex[:8]}.db'
-        started = time.monotonic()
-        def progress(status, remaining, total):
-            if time.monotonic() - started > 30:
-                raise StorageUnavailable('Backup timed out. No repairs were applied.')
-        try:
-            with closing(sqlite3.connect(self.path.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as source:
-                with closing(sqlite3.connect(destination)) as target:
-                    source.backup(target, pages=128, progress=progress, sleep=0.05)
-                    if target.execute('PRAGMA quick_check').fetchall() != [('ok',)]:
-                        raise StorageUnavailable('Backup verification failed. No repairs were applied.')
-        except Exception:
-            destination.unlink(missing_ok=True)
-            raise
+        _verified_backup(self.path, destination)
         return destination
 
     def _archive_orphan(self, conn, execution_id):

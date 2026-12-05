@@ -10,7 +10,7 @@ from backend.legacy_settings import legacy_values
 from backend.services.auth import (
     AuthService, DEFAULT_ADMIN_PASSWORD, DEFAULT_ADMIN_USERNAME, _key_file,
 )
-from backend.services.auth_database import AuthDatabase, auth_database_path
+from backend.services.auth_database import AuthDatabase, auth_database_exists, auth_database_path
 from backend.utils.filesystem import keep_pre_upgrade_file, publish_new_file
 from backend.utils.data_paths import get_path_manager
 
@@ -70,6 +70,7 @@ def upgrade_auth_settings():
         "ROBOTCONTROL_REFRESH_TOKEN_SECRET",
     )
     target = auth_database_path()
+    auth_database_exists(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     _copy_auth_database(filename, target)
     _key_file((access, refresh) if access and refresh else None)
