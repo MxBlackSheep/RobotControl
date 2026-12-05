@@ -403,6 +403,14 @@ def sqlite_preview(database: Literal['scheduling', 'authentication'], request: R
     return dict(healthy=True, structural_error=False, issues=[], token=f'fixture-{database}', message='Checks passed')
 
 
+# Same envelope as backend/api/access_accounts.py for administrators: no Cloudflare sign-ins awaiting review.
+@app.get('/api/admin/access-pending-identities')
+def pending_identities(request: Request):
+    if user(request)['role'] != 'admin':
+        raise HTTPException(403, 'Administrator access required')
+    return ResponseFormatter.success(data=[])
+
+
 @app.get('/api/{path:path}')
 def extra_api(path: str):
     return dict(success=True,data=dict(active=False,maintenance_mode=False,experiment_folders=[]))
