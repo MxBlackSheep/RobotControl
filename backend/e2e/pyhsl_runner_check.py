@@ -14,7 +14,7 @@ Failure cases (Run Control reply shapes recorded in Simulation, 9 November 2026)
    history or an unreachable service, then succeeds once the deck is clear and idle.
 6. Unavailable waits in place and alerts once at 180 seconds; VENUS behind it waits
    until PyHSL finishes. Active/uncleared/unknown gates and a locked store keep the worker alive.
-7. Changed revision holds before preparation or POST.
+7. Changed or missing revision holds before preparation or Start.
 8. Restart with run_id follows once, no legacy observation or duplicate email.
 9. Restart without run_id adopts a match, resends within five minutes, otherwise
    holds; no second preparation, including a crash before the request was saved.
@@ -161,6 +161,8 @@ class RunControl(BaseHTTPRequestHandler):
         if self.path == '/api/v1/validate':
             if s.validate_code != 200:
                 return self.reply(s.validate_code, {'error': s.error})
+            if s.validate_reply is not None:
+                return self.reply(200, s.validate_reply)
             return self.reply(200, {'protocol': {'id': data['protocol_id'], 'revision': s.revision,
                 'parameters': {'round': {'label': 'Round', 'type': 'choice', 'default': 'first',
                     'choices': ['first', 'second']}}}, 'mode': data['mode'], 'parameters': data['parameters']})
@@ -208,6 +210,7 @@ def fixture(*, allow_venus=False):
         server.instance_id, server.revision = 'instance-one', 'revision-one'
         server.gets, server.capabilities = [], {}
         server.validate_code = server.start_code = 200
+        server.validate_reply = None
         server.error, server.outcome = 'abort; stopped by user ' + TOKEN, 'completed'
         server.error_summary = None
         server.runs, server.posts = {}, []
@@ -377,6 +380,13 @@ def finished_after_slow(f, eid):
 
 
 def runner_failures():
+    with fixture() as f:
+        s = schedule(f)
+        f.server.validate_reply = {'protocol': {'id': s.protocol_id}}
+        e = finished(f, dispatch(f, s))
+        assert e.status == 'failed' and e.error_message == 'PyHSL returned an invalid protocol revision'
+        assert f.storage.get_schedule_by_id(s.schedule_id).recovery_required
+        assert not f.prepared and not f.server.posts
     with fixture() as f:
         s = schedule(f)
         f.server.timeout_reply = True

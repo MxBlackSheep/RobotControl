@@ -33,6 +33,10 @@ def validate_protocol(protocol_id, parameters, mode):
     if not isinstance(parameters, dict):
         raise PyHslError('PyHSL parameters must be a JSON object')
     result = PyHslClient().post('/validate', dict(protocol_id=protocol_id, parameters=parameters, mode=mode))
+    return _validate_protocol_reply(result)
+
+
+def _validate_protocol_reply(result):
     if not isinstance(result, dict) or not isinstance(result.get('protocol'), dict) or not result['protocol'].get('revision'):
         raise PyHslError('PyHSL returned an invalid protocol revision')
     return result
@@ -141,8 +145,9 @@ class PyHslRunner:
                 unavailable = None
                 while engine._running:
                     try:
-                        validated = self.client.post('/validate', dict(protocol_id=schedule.protocol_id,
+                        result = self.client.post('/validate', dict(protocol_id=schedule.protocol_id,
                             parameters=schedule.parameters, mode=schedule.mode))
+                        validated = _validate_protocol_reply(result)
                         break
                     except (PyHslUnavailable, PyHslTimeout):
                         unavailable = self._unavailable(schedule, execution, unavailable)
