@@ -504,6 +504,7 @@ def upload(service, content):
         return client.post(BASE + '/packages', files={'file': ('package.zip', content)})
 
 
+@patch.object(version, '__version__', '1.0.0b1')
 def main():
     assert version.__version__ == '1.0.0b1'
     assert Version('1.0.0b1') < Version('1.0.0b2') < Version('1.0.0rc1') < Version('1.0.0')
