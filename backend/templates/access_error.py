@@ -3,7 +3,7 @@ from html import escape
 from string import Template
 
 TITLES = {403: 'Access not available', 503: 'Sign-in unavailable'}
-# A one-sentence reason carries no instruction of its own, so the page adds the general next step.
+# The general next step, for a reason that carries no instruction of its own.
 NEXT_STEP = 'Ask a lab administrator for help.'
 
 ACCESS_ERROR = Template('''<!doctype html>
@@ -32,8 +32,7 @@ ACCESS_ERROR = Template('''<!doctype html>
 </html>''')
 
 
-def render_access_error(status: int, detail: str) -> str:
-    detail = str(detail).strip()
-    sentences = [part for part in detail.rstrip('.').split('. ') if part]
-    next_step = '' if len(sentences) > 1 else f'\n    <p class="next">{NEXT_STEP}</p>'
-    return ACCESS_ERROR.substitute(title=TITLES.get(status, 'RobotControl cannot open'), detail=escape(detail), next=next_step)
+def render_access_error(status: int, detail: str, next_step: str | None = NEXT_STEP) -> str:
+    next_html = f'\n    <p class="next">{next_step}</p>' if next_step else ''
+    return ACCESS_ERROR.substitute(title=TITLES.get(status, 'RobotControl cannot open'),
+                                   detail=escape(str(detail).strip()), next=next_html)

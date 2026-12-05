@@ -9,6 +9,7 @@ import re
 import sqlite3
 import threading
 import time
+from typing import NamedTuple
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from uuid import UUID
@@ -18,15 +19,19 @@ from fastapi import HTTPException, Request as HTTPRequest
 from starlette.responses import HTMLResponse, JSONResponse
 from starlette.websockets import WebSocket
 
-from backend.services.auth_database import ACCESS_SETTINGS_FILENAME, AuthDatabaseMissing
-from backend.templates.access_error import render_access_error
+from backend.services.auth_database import ACCESS_EMAIL, ACCESS_SETTINGS_FILENAME, AuthDatabaseMissing, access_email
+from backend.templates.access_error import NEXT_STEP, render_access_error
 from backend.utils.data_paths import get_path_manager
 from backend.utils.filesystem import replace_file
 from backend.utils.secret_cipher import encrypt_secret, decrypt_secret
 
 logger = logging.getLogger(__name__)
 PENDING_IDENTITY = 'Account pending admin review. Ask a lab administrator to link or create your account.'
-ACCESS_EMAIL = 'COALESCE(cloudflare_email, email)'
+
+
+class FeedRead(NamedTuple):
+    mail_ready: bool            # the final live page is applied; approval mail may go
+    resync: dict | None = None  # db_epoch, cursor and synced_events after a silent replay
 
 
 def _blocks_identity(block, sub):
@@ -152,7 +157,7 @@ class AccessAccounts:
         row = self.db.get_user_by_id(int(user_id))
         if not row or not row['is_active']:
             raise HTTPException(403, 'Account unavailable')
-        payload = {'username': row['username'], 'name': row['username'], 'email': row['cloudflare_email'] or row['email'],
+        payload = {'username': row['username'], 'name': row['username'], 'email': access_email(row),
                    'source': 'lab_pc', 'requested_at': time.time(), 'sub': sub,
                    'requires_approval': bool(row['access_pending'])}
         try:
@@ -209,7 +214,7 @@ class AccessAccounts:
             raise HTTPException(403, 'Identity link approval required')
         current = self.db.get_user_by_id(row['id'])
         if (not current or current['cloudflare_sub'] != sub or current['access_pending']
-                or (current['cloudflare_email'] or current['email']).lower() != email):
+                or access_email(current).lower() != email):
             raise HTTPException(403, 'Account unavailable')
         user = get_auth_service()._row_to_user(current)
         if user.review_reason or not user.is_active:
@@ -314,7 +319,7 @@ class AccessAccounts:
             conn.commit()
 
     def poll(self):
-        if self._read_changes() is True:
+        if self._read_changes().mail_ready:
             self._send_pending()
 
     def _change_page(self, since):
@@ -347,12 +352,12 @@ class AccessAccounts:
                 page = self._change_page(since)
                 epoch, cursor, events, has_more = page
                 if resync or epoch != start[1]:
-                    return self._hydrate(start, self._change_page(0) if since else page)
+                    return FeedRead(False, self._hydrate(start, self._change_page(0) if since else page))
                 self._apply_feed(start, epoch, cursor, events, silent=False)
                 start = (cursor, epoch)
                 if not has_more:
-                    return True
-            return False  # Continue next minute and wait for the final page before sending mail.
+                    return FeedRead(True)
+            return FeedRead(False)  # Continue next minute and wait for the final page before sending mail.
 
     def _hydrate(self, start, first_page):
         # A failed replay leaves the last known blocks and cursor in place,
@@ -430,7 +435,7 @@ class AccessAccounts:
         try:
             while True:
                 try:
-                    if self.settings.read().get('worker_address') and await self.poll_and_close() is True:
+                    if self.settings.read().get('worker_address') and (await self.poll_and_close()).mail_ready:
                         if mail_task is None or mail_task.done():
                             if mail_task:
                                 completed, mail_task = mail_task, None
@@ -448,39 +453,18 @@ class AccessAccounts:
                     logger.exception('Approval mail delivery stopped before completion')
 
 
-def _prefers_html(accept: str) -> bool:
-    # Stick to JSON unless the client explicitly accepts HTML. A specific media
-    # range sets a representation's quality ahead of a matching wildcard.
-    preferences = {}
-    for index, item in enumerate(accept.lower().split(',')):
-        media_type, *parameters = item.split(';')
-        quality = 1.0
-        for parameter in parameters:
-            name, _, value = parameter.partition('=')
-            if name.strip() == 'q':
-                try:
-                    quality = float(value)
-                except ValueError:
-                    quality = 0.0
-                break
-        if 0 <= quality <= 1:
-            media_type = media_type.strip()
-            rank = (quality, -index)
-            preferences[media_type] = max(rank, preferences.get(media_type, rank))
-
-    html = preferences.get('text/html', (0, 0))
-    json_rank = preferences.get('application/json')
-    if json_rank is None:
-        wildcard = preferences.get('application/*', preferences.get('*/*', (0, 0)))
-        return html[0] > 0 and html[0] >= wildcard[0]
-    return html[0] > 0 and html > json_rank
+def _wants_page(request) -> bool:
+    """A browser opening a page gets the HTML refusal; fetches and API clients get JSON."""
+    destination = request.headers.get('sec-fetch-dest')
+    if destination:
+        return destination == 'document'
+    return 'text/html' in ','.join(request.headers.getlist('accept')).lower()
 
 
-def _refusal(request, status, detail, **extra):
-    """A browser gets the refusal page; an API caller gets the JSON body."""
-    headers = {'Vary': 'Accept', 'Cache-Control': 'no-store'}
-    if _prefers_html(','.join(request.headers.getlist('accept'))):
-        return HTMLResponse(render_access_error(status, detail), status, headers)
+def _refusal(request, status, detail, *, next_step=NEXT_STEP, **extra):
+    headers = {'Vary': 'Accept, Sec-Fetch-Dest', 'Cache-Control': 'no-store'}
+    if _wants_page(request):
+        return HTMLResponse(render_access_error(status, detail, next_step), status, headers)
     return JSONResponse({'detail': detail, **extra}, status, headers)
 
 
@@ -490,11 +474,11 @@ class AccessEntrance:
         self.app, self.accounts, self.verifier = app, accounts, verifier
 
     @staticmethod
-    async def _reject(request, receive, send, status, detail, *, close_code):
+    async def _reject(request, receive, send, status, detail, *, close_code, next_step=NEXT_STEP):
         scope = request.scope
         if scope['type'] == 'websocket':
             return await send({'type': 'websocket.close', 'code': close_code})
-        return await _refusal(request, status, detail)(scope, receive, send)
+        return await _refusal(request, status, detail, next_step=next_step)(scope, receive, send)
 
     async def __call__(self, scope, receive, send):
         if scope['type'] not in ('http', 'websocket'):
@@ -508,9 +492,10 @@ class AccessEntrance:
             claims = await asyncio.to_thread(verifier.verify, request.headers.get('cf-access-jwt-assertion'))
             user = await asyncio.to_thread(accounts.identify, claims)
         except HTTPException as exc:
-            return await self._reject(request, receive, send, exc.status_code, exc.detail, close_code=4403)
+            return await self._reject(request, receive, send, exc.status_code, exc.detail, close_code=4403,
+                                      next_step=None if exc.detail == PENDING_IDENTITY else NEXT_STEP)
         except AuthDatabaseMissing as exc:
-            return await self._reject(request, receive, send, 503, str(exc), close_code=4503)
+            return await self._reject(request, receive, send, 503, str(exc), close_code=4503, next_step=None)
         except Exception:
             return await self._reject(request, receive, send, 503, 'Sign-in storage unavailable', close_code=4503)
         scope.setdefault('state', {}).update(access_user=user, access_claims=claims)
@@ -544,7 +529,7 @@ class LocalEntrance:
                 if scope['type'] == 'websocket':
                     return await send({'type': 'websocket.close', 'code': 4403})
                 refusal = _refusal(HTTPRequest(scope), 403, 'Use the Cloudflare entrance. Open RobotControl from its Cloudflare address.',
-                                   error_code='CLOUDFLARE_ENTRANCE_REQUIRED')
+                                   next_step=None, error_code='CLOUDFLARE_ENTRANCE_REQUIRED')
                 return await refusal(scope, receive, send)
         return await self.app(scope, receive, send)
 

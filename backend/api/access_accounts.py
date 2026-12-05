@@ -89,7 +89,7 @@ async def resync_settings(user=Depends(get_current_admin_user)):
     except (OSError, ValueError, KeyError, TypeError) as exc:
         logger.warning('Access resync failed', exc_info=True)
         raise HTTPException(502, 'Access Worker changes could not be synced') from exc
-    return {'ok': True, **result}
+    return {'ok': True, **result.resync}
 
 
 @router.post('/auth/access-request')

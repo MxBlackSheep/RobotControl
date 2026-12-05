@@ -105,16 +105,20 @@ def test_tunnel_reports_database_removed_while_running(setup):
     assert not setup.service.db.db_path.exists()
 
 
-@pytest.mark.parametrize(('accept', 'representation'), [
-    ('text/html,application/xhtml+xml,*/*;q=0.8', 'html'),
-    ('application/json;q=0.2,text/html;q=0.9', 'html'),
-    ('application/json;q=0.9,text/html;q=0.2', 'json'),
-    ('text/html;q=0,*/*;q=0.8', 'json'),
-    ('application/json', 'json'),
-    (None, 'json'),
+@pytest.mark.parametrize(('accept', 'destination', 'representation'), [
+    ('text/html,application/xhtml+xml,*/*;q=0.8', None, 'html'),
+    ('application/json;q=0.2,text/html;q=0.9', None, 'html'),
+    ('application/json;q=0.9,text/html;q=0.2', None, 'html'),
+    ('text/html;q=0,*/*;q=0.8', None, 'html'),
+    ('application/json', None, 'json'),
+    (None, None, 'json'),
+    ('*/*', 'document', 'html'),
+    ('text/html,application/xhtml+xml,*/*;q=0.8', 'empty', 'json'),
 ])
-def test_tunnel_refusal_negotiates_browser_and_api_formats(setup, accept, representation):
+def test_tunnel_refusal_negotiates_browser_and_api_formats(setup, accept, destination, representation):
     headers = {} if accept is None else {'Accept': accept}
+    if destination:
+        headers['Sec-Fetch-Dest'] = destination
     response = setup.client.get('/me', headers=headers)
     assert response.status_code == 403
     assert response.headers['content-type'].startswith(f'{"text" if representation == "html" else "application"}/{representation}')
