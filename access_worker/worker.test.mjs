@@ -95,6 +95,20 @@ test('limited key only submits and reads changes, never lists or administers', a
   assert.equal(s.state.calls.length, 0);
 });
 
+test('changes reports one stable epoch for a database and a new epoch after rebuild', async t => {
+  const s = fixture(t);
+  const read = async since => (await s.call(`/changes?since=${since}`, 'GET', undefined, 'machine')).json();
+  const [first, second] = await Promise.all([read(0), read(10)]);
+  assert.match(first.db_epoch, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  assert.equal(second.db_epoch, first.db_epoch);
+  assert.equal(second.cursor, 10);
+  s.sqlite.exec('DROP TABLE access_state');
+  s.sqlite.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
+  const rebuilt = await read(10);
+  assert.notEqual(rebuilt.db_epoch, first.db_epoch);
+  assert.equal((await read(0)).db_epoch, rebuilt.db_epoch);
+});
+
 test('public request validates Turnstile and limits each address without granting access', async t => {
   const s = fixture(t);
   s.state.challenge = false;

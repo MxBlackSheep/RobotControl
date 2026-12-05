@@ -77,7 +77,11 @@ class AuthDatabase:
             from backend.services.sqlite_health import SQLiteHealthService
             health = SQLiteHealthService(self.db_path, 'auth', self.db_path.parent / 'backups/sqlite-safety')
             try:
-                upgrade_sqlite(self._get_connection, [self._create_schema, self._access_schema], health._backup)
+                upgrade_sqlite(
+                    self._get_connection,
+                    [self._create_schema, self._access_schema, self._access_review_schema],
+                    health._backup,
+                )
             except StorageUnavailable:
                 if not self.db_path.exists():
                     raise AuthDatabaseMissing(self.db_path) from None
@@ -199,6 +203,21 @@ class AuthDatabase:
         conn.execute('CREATE TABLE access_blocks (email TEXT PRIMARY KEY COLLATE NOCASE, sub TEXT, removed INTEGER NOT NULL)')
         conn.execute('CREATE TABLE access_mail (event_id INTEGER PRIMARY KEY, email TEXT NOT NULL COLLATE NOCASE, status TEXT NOT NULL)')
 
+    @staticmethod
+    def _access_review_schema(conn):
+        conn.execute('ALTER TABLE access_state ADD COLUMN db_epoch TEXT')
+        conn.execute('ALTER TABLE users ADD COLUMN cloudflare_email TEXT')
+        conn.execute("""
+            CREATE TABLE access_pending_identities (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL COLLATE NOCASE,
+                sub TEXT NOT NULL,
+                first_seen_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                UNIQUE(email, sub)
+            )
+        """)
+
     # ------------------------------------------------------------------
     # User management
     # ------------------------------------------------------------------
@@ -246,7 +265,8 @@ class AuthDatabase:
         with self._lock, self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute('BEGIN IMMEDIATE')
-            if cursor.execute('SELECT 1 FROM users WHERE email=? COLLATE NOCASE', (email,)).fetchone():
+            if cursor.execute('SELECT 1 FROM users WHERE email=? COLLATE NOCASE OR cloudflare_email=? COLLATE NOCASE',
+                              (email, email)).fetchone():
                 raise ValueError('Email already registered')
             cursor.execute(
                 """
@@ -266,7 +286,7 @@ class AuthDatabase:
     _SELECT_USER = """
         SELECT users.*, EXISTS (
             SELECT 1 FROM access_blocks
-            WHERE access_blocks.email = users.email AND removed = 0
+            WHERE access_blocks.email = COALESCE(users.cloudflare_email, users.email) AND removed = 0
               AND users.access_pending = 0 AND (sub IS NULL OR sub = users.cloudflare_sub)
         ) AS access_approved
         FROM users
@@ -343,14 +363,18 @@ class AuthDatabase:
                     return False
                 if old['email'].lower() == email.lower():
                     return True
-                if cursor.execute('SELECT 1 FROM users WHERE email=? COLLATE NOCASE AND username<>?', (email, username)).fetchone():
+                if cursor.execute('SELECT 1 FROM users WHERE (email=? COLLATE NOCASE OR cloudflare_email=? COLLATE NOCASE) AND username<>?',
+                                  (email, email, username)).fetchone():
                     return False
-                cursor.execute('INSERT OR REPLACE INTO access_blocks VALUES(?,?,1)', (old['email'], old['cloudflare_sub']))
-                cursor.execute('UPDATE access_mail SET status=\'cancelled\' WHERE email=? COLLATE NOCASE AND status=\'pending\'', (old['email'],))
+                old_access_email = old['cloudflare_email'] or old['email']
+                cursor.execute('INSERT OR REPLACE INTO access_blocks VALUES(?,?,1)', (old_access_email, old['cloudflare_sub']))
+                cursor.execute('UPDATE access_mail SET status=\'cancelled\' WHERE email=? COLLATE NOCASE AND status=\'pending\'',
+                               (old_access_email,))
                 cursor.execute(
                     """
                     UPDATE users
-                    SET email = ?, updated_at = ?, cloudflare_sub = NULL, access_pending=1, access_from_home='none'
+                    SET email = ?, updated_at = ?, cloudflare_sub = NULL, cloudflare_email = NULL,
+                        access_pending=1, access_from_home='none'
                     WHERE username = ?
                     """,
                     (email, datetime.utcnow().isoformat(), username),

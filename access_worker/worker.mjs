@@ -108,9 +108,20 @@ export function createWorker(fetcher = (...args) => fetch(...args)) {
         if (!machine) fail(401, 'Credential required');
         const since = url.searchParams.get('since') ?? '0';
         if (!/^\d{1,15}$/.test(since)) fail(400, 'Invalid cursor');
-        const rows = (await env.DB.prepare('SELECT * FROM changes WHERE id>? ORDER BY id LIMIT 201').bind(Number(since)).all()).results;
-        const events = rows.slice(0, 200);
-        return json({ events, cursor: events.at(-1)?.id ?? Number(since), has_more: rows.length > 200 });
+        // Read the epoch and page from the same database snapshot, including an empty page.
+        const page = () => env.DB.prepare(`
+          SELECT access_state.db_epoch, changes.* FROM access_state
+          LEFT JOIN changes ON changes.id>?
+          WHERE access_state.id=1 ORDER BY changes.id LIMIT 201
+        `).bind(Number(since)).all();
+        let { results: rows } = await page();
+        if (!rows.length) {
+          await env.DB.prepare('INSERT OR IGNORE INTO access_state(id, db_epoch) VALUES(1, ?)').bind(crypto.randomUUID()).run();
+          ({ results: rows } = await page());
+        }
+        const db_epoch = rows[0].db_epoch;
+        const events = rows[0].id === null ? [] : rows.slice(0, 200).map(({ db_epoch, ...event }) => event);
+        return json({ db_epoch, events, cursor: events.at(-1)?.id ?? Number(since), has_more: rows.length > 200 });
       }
       if (path === '/form-config' && request.method === 'GET') return json({ turnstile_site_key: env.TURNSTILE_SITE_KEY, turnstile_action: 'access-request' });
       if (path === '/sign-in' && request.method === 'GET') {
