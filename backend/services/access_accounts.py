@@ -347,7 +347,7 @@ class AccessAccounts:
                 since = 0 if resync else start[0]
                 page = self._change_page(since)
                 epoch, cursor, events, has_more = page
-                if since == 0 or epoch != start[1]:
+                if resync or epoch != start[1]:
                     return self._hydrate(start, self._change_page(0) if since else page)
                 self._apply_feed(start, epoch, cursor, events, silent=False)
                 start = (cursor, epoch)

@@ -115,7 +115,62 @@ the tunnel hostname and `access.example.com` is the Worker's custom domain.
 8. From a remote browser, open the Worker root and submit a request with a test email.
    Confirm that the test email cannot open the tunnel yet, and that it cannot open
    `/approve`. Sign in as the owner at `/approve`, approve the test request, then
-   use the test email to sign in through the tunnel.
+   use the test email to sign in through the tunnel. If RobotControl reports
+   "Account pending admin review", resolve the identity on the workstation and
+   retry the remote sign-in.
+
+## Upgrade an existing Worker for RobotControl V1.0.0b2
+
+1. Apply the V1.0.0b2 copy of `access_worker/schema.sql` to the existing remote D1
+   database using the schema command in step 6. Use the database name in
+   `wrangler.toml` if it differs from `robotcontrol-access`.
+2. From `access_worker`, redeploy the V1.0.0b2 Worker with `npx wrangler deploy`.
+3. Start RobotControl V1.0.0b2 after the schema update and Worker deployment finish.
+
+V1.0.0b2 requires the database identifier (`db_epoch`) in every `/changes` response.
+Approval and removal sync stops until the Worker and schema are upgraded.
+
+## Review pending identities in Admin → User accounts
+
+A Cloudflare-approved user whose identity RobotControl does not recognize sees
+"Account pending admin review" on sign-in. Sign in as an administrator on the
+RobotControl workstation and review the email in **Admin → User accounts** when
+the pending identities controls are available.
+
+- **Link** to the person's existing account to keep its username and schedule ownership.
+- **Create** a named account with the appropriate role for a new user.
+- **Dismiss** to clear the pending entry without granting access. Another sign-in
+  can add the entry again while Cloudflare still allows that identity.
+
+In builds without these controls, use the following API calls from an authenticated
+administrator session on the RobotControl workstation.
+
+| Action | Request |
+| --- | --- |
+| List pending identities | `GET /api/admin/access-pending-identities` |
+| Link to an existing account | `POST /api/admin/access-pending-identities/{id}/link` with `{"user_id": 42}`. |
+| Create a named account | `POST /api/admin/access-pending-identities/{id}/create` with `{"username": "jane", "role": "user"}`. The allowed roles are `user` and `admin`. |
+| Dismiss a pending identity | `DELETE /api/admin/access-pending-identities/{id}` |
+
+Use the pending entry ID for `{id}`. For a link, look up the existing account ID by
+username in a read-only SQLite connection to `data/robotcontrol_auth.db`. For example,
+run `SELECT id FROM users WHERE username = 'jane';` for the account named `jane`.
+Send `X-Requested-With: RobotControl` with `POST` and `DELETE`, and
+`Content-Type: application/json` for requests with a JSON
+body. After linking or creating an account, have the user retry sign-in.
+
+## Resync from Worker in Admin → Settings
+
+After restoring the Worker database or when local approvals or removals are out of
+date, sign in as an administrator on the RobotControl workstation and choose
+**Resync from Worker** under **Admin → Settings → Access from home** when the
+control is available. In builds without the control, send
+`POST /api/admin/access-settings/resync` from the workstation admin session with
+the `X-Requested-With: RobotControl` header.
+
+Resync replays the Worker's approval and removal history to restore local access
+records. It sends no approval emails, even for approvals that RobotControl had
+yet to sync. A failed resync keeps the last saved access state and cursor.
 
 ## Limits to know
 

@@ -624,6 +624,20 @@ def start_live_polling(s):
     s.service.poll()
 
 
+def test_first_approval_after_an_empty_feed_sends_mail(setup):
+    s = setup
+    sent = []
+    s.mail.send = lambda *args, **kwargs: sent.append(kwargs['to']) or True
+    s.service.poll()
+    with s.service.db._get_connection() as conn:
+        assert tuple(conn.execute('SELECT db_epoch, cursor FROM access_state').fetchone()) == (EPOCH, 0)
+    assert sent == []
+
+    s.feed.update(events=[{'id': 1, 'kind': 'approved', 'email': 'alice@example.com'}], cursor=1)
+    s.service.poll()
+    assert sent == [['alice@example.com']]
+
+
 def test_initial_hydration_stays_silent_across_pages_and_keeps_live_mail(setup):
     s = setup
     replies = iter([
@@ -654,30 +668,35 @@ def test_initial_hydration_stays_silent_across_pages_and_keeps_live_mail(setup):
 def test_epoch_change_resets_cursor_clears_old_mail_and_keeps_revocations(setup):
     s = setup
     start_live_polling(s)
-    s.feed.update(events=[{'id': 2, 'kind': 'approved', 'email': 'old-mail@example.com'}], cursor=2)
+    s.feed.update(events=[{'id': 3, 'kind': 'approved', 'email': 'old-mail@example.com'}], cursor=3)
     s.service._read_changes()
     s.requests.clear()
-    s.feed.update(db_epoch=REBUILT_EPOCH, events=[{'id': 1, 'kind': 'removed', 'email': 'alice@example.com'}], cursor=1)
+    s.feed.update(db_epoch=REBUILT_EPOCH, events=[
+        {'id': 1, 'kind': 'removed', 'email': 'alice@example.com'},
+        {'id': 2, 'kind': 'approved', 'email': 'restored@example.com'},
+    ], cursor=2)
 
     def rebuilt_feed(method, path):
         s.requests.append(path)
-        if path == '/changes?since=2':
-            return s.feed | {'events': [], 'cursor': 2}
+        if path == '/changes?since=3':
+            return s.feed | {'events': [], 'cursor': 3}
         return s.feed
 
     sent = []
     s.mail.send = lambda *args, **kwargs: sent.append(kwargs['to']) or True
     s.service.transport = rebuilt_feed
     s.service.poll()
-    assert s.requests == ['/changes?since=2', '/changes?since=0']
+    assert s.requests == ['/changes?since=3', '/changes?since=0']
     assert sent == []
     with s.service.db._get_connection() as conn:
-        assert tuple(conn.execute('SELECT db_epoch, cursor FROM access_state').fetchone()) == (REBUILT_EPOCH, 1)
+        assert tuple(conn.execute('SELECT db_epoch, cursor FROM access_state').fetchone()) == (REBUILT_EPOCH, 2)
         assert conn.execute('SELECT count(*) FROM access_mail').fetchone()[0] == 0
         assert [row[0] for row in conn.execute('SELECT email FROM access_blocks WHERE removed=1 ORDER BY email')] == [
             'alice@example.com', 'old@example.com',
         ]
-    s.feed.update(events=[{'id': 2, 'kind': 'approved', 'email': 'new-live@example.com'}], cursor=2)
+        assert conn.execute("SELECT removed FROM access_blocks WHERE email='restored@example.com'").fetchone()[0] == 0
+    s.service.transport = s.transport
+    s.feed['events'].append({'id': 3, 'kind': 'approved', 'email': 'new-live@example.com'})
     s.service.poll()
     assert sent == [['new-live@example.com']]
 
