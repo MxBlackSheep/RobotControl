@@ -98,11 +98,11 @@ its unattended filter is unchanged. The local admin/user Validate route and its 
 [the client guide](pyhsl-client-guide.md).
 
 For a scheduled VENUS method or late-start cleanup, the worker checks the existing dispatch
-gates, takes the shared VENUS start mutex and reads PyHSL's saved review list. This read
-is the same whether Run Control is open or closed. An open entry or an unreadable list
-releases the mutex and leaves the occurrence pending before preparation. The queue shows
+gates, takes the shared VENUS start mutex and reads PyHSL's saved deck-clear mark
+(`sessions/app/deck_clear.json` in PyHSL's data folder). This read is the same whether
+Run Control is open or closed. A deck that is not clear or an unreadable mark releases the mutex and leaves the occurrence pending before preparation. The queue shows
 the reason and retries after one dispatch interval (five seconds by default, bounded to
-one to five seconds). An empty list or no configured install permits the other gates to proceed.
+one to five seconds). A clear deck or no configured install permits the other gates to proceed.
 
 The worker rechecks eligibility after the read. Stop, removal, deactivation or a change
 to the scheduled start time prevents stale dispatch. See [VENUS Simulation Mode and launch
@@ -110,7 +110,7 @@ coverage](#venus-simulation-mode-and-launch-coverage) for the mutex lifetime.
 
 The single worker keeps the existing storage, recovery, maintenance and HxRun
 gates. PyHSL uses the monitor's cached reading outside scheduler locks to wait
-for the PyHSL service, an active run, a Run review or an unknown reading. Absence sends
+for the PyHSL service, an active run, a deck that is not clear or an unknown reading. Absence sends
 one `pyhsl_unavailable` execution alert after 180 seconds of unavailability. Both runners
 wait in place; jobs behind a blocked job wait too. A storage read failure is logged and retried without ending the worker.
 The VENUS Simulation Mode gate is bypassed because PyHSL manages that setting itself. An unfinished
@@ -140,25 +140,22 @@ occurrence with a recovery hold and the existing failure alert.
 
 The runner reads the run every five seconds. Unfamiliar statuses keep running;
 silence never ends a run. Unreachable monitoring sends `monitoring_unavailable`
-once after 180 seconds. After a terminal status, the review list must report
-`active: false` and a readable case list within five minutes. The run snapshot
-does not contain `requires_review`.
+once after 180 seconds. The runner does not read the deck-clear mark after a terminal
+status; a deck left not clear stops the next dispatch through the gates above.
 
 | Result | Execution and schedule |
 | --- | --- |
-| Completed, no review | Completed; once turns off, interval advances. |
-| Completed, review | Completed; held with `pyhsl_review_required`. |
-| Failed or stopped, no review | Failed; occurrence consumed; `execution_failed`. |
-| Failed or stopped, review | Failed; held with `pyhsl_review_required`. |
-| Unknown outcome, reconciliation required or unreadable review | Failed; held with `aborted`. |
+| Completed | Completed; once turns off, interval advances. |
+| Failed or stopped | Failed; occurrence consumed; `execution_failed`. |
+| Unknown outcome or reconciliation required | Failed; held with `aborted`. |
 | Revision mismatch or start refusal/error | Failed; held with the refusal reason. |
 
 These outcomes never use VENUS's abort-word matching. A result receipt is saved
 before recovery, notification and finalization; an interrupted finish cannot
 resend a known refusal. NotificationLog deduplicates the execution and trigger.
-Acknowledgement reads the review list live before taking scheduler locks and
-refuses active runs, unreadable state or that run's required review. After the
-review is saved in Run Control, normal acknowledgement and explicit Resume apply.
+Acknowledgement reads the run list and deck-clear mark live before taking scheduler
+locks and refuses an active run, unreadable state or a deck that is not clear. After
+the deck is confirmed clear in Run Control, normal acknowledgement and explicit Resume apply.
 
 On restart, PyHSL executions are excluded from legacy run-log observations. The
 worker finishes them at the top of its loop before taking another queue item. A
@@ -251,7 +248,7 @@ standard and an elevated program can both open it once both carry this change. A
 created by an older RobotControl or PyHSL keeps its default security until every handle
 to it closes. A timeout or access error
 keeps the same pending occurrence on the busy retry path. After acquisition, including an
-abandoned mutex, the worker reads the saved review list and rechecks local readiness before
+abandoned mutex, the worker reads the saved deck-clear mark and rechecks local readiness before
 preparation. A blocked occurrence releases the mutex and stays queued. The worker holds
 the mutex through both launch guards, preparation and process creation. It releases when a
 fresh PID list includes its child and the child's name is HxRun.exe, the child exits, or

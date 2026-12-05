@@ -20,11 +20,9 @@ Each request rereads discovery, verifies the health response's instance ID, then
 reads the machine token. Use only that token; never access or use the bootstrap
 value. HTTP is restricted to `127.0.0.1` or `localhost`, with connections pinned
 to IPv4 loopback and no proxy or redirect handling. Monitor reads time out after two
-seconds, except for the review list, which has a 30-second timeout. The monitor
-reads that list on the first poll, when run IDs or statuses change, or when more than
-two minutes have passed since the last read. It also reads the list on every poll
-while the previous review response says `active` is true. This client requires
-PyHSL commit `d168577b` or later for run and review lists. See the
+seconds. Each poll reads the run list (`/runs`) and the deck-clear mark
+(`/deck-clear`). This client requires PyHSL commit `d168577b` or later for the run
+list, and a PyHSL that serves `/deck-clear` for the mark. See the
 [PyHSL API reference](https://github.com/MxBlackSheep/pyhsl/blob/main/docs/API_REFERENCE.md)
 and [machine-token permissions](https://github.com/MxBlackSheep/pyhsl/blob/main/docs/OPERATOR_GUIDE.md#what-the-schedulers-machine-token-can-do).
 
@@ -43,17 +41,20 @@ The monitor reports `not_running` if the connection
 or discovery file is unavailable, the client cannot open or read the machine-token
 file, or the health response fails to match the instance ID in the discovery file.
 Timeouts, rejected credentials and other invalid responses produce `unknown`.
-Unreachable or older-than-60-second readings never report running or known reviews.
-While the review list is active, its cached run IDs and blocked flag remain visible,
-but `reviews.known` is false and the reason says the summary is cached.
+`deck_clear` is PyHSL's mark: `clear` is true, false (a person must check the deck
+after run `run_id`) or null when it cannot be read. Unreachable or
+older-than-60-second readings never report running and always give `clear: null`.
+The Overview shows "Deck not clear" only while `clear` is false and no run is active,
+scheduled runs included (`deckNotClear` in `frontend/src/hooks/usePyHslStatus.ts`).
 
 `pyhsl_run_failed` covers failed, unknown-outcome and reconciliation-required
-terminal statuses. `pyhsl_review_required` asks a person to record the Run review
-in Run Control. Both use recovery recipients and the shared alert email format.
+terminal statuses. `pyhsl_deck_not_clear` asks a person to check the deck and
+confirm it is clear in Run Control. Both use recovery recipients and the shared alert
+email format. Log rows written before the rename keep the old key `pyhsl_review_required`.
 Only non-machine runs created within the last 24 hours qualify. Machine runs are
 owned by the scheduler runner, which sends execution alerts to schedule contacts.
 Where scheduled execution history and email show PyHSL's error, they use
-`error_summary` when supplied and fall back to `error`. Required Run reviews
+`error_summary` when supplied and fall back to `error`. Deck alerts
 and unknown outcomes keep their own notes. When the summary is shown, the
 execution receipt keeps any distinct full error in `pyhsl.error`.
 Independent run alerts use the same fallback in the Error row and include a

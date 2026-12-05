@@ -15,7 +15,8 @@ export type PyHslStatus = {
   run: PyHslRun | null;
   /** The newest run Run Control lists, ended or not; null whenever `run` cannot be trusted either. */
   last_run: PyHslRun | null;
-  reviews: { known: boolean; blocked: boolean; run_ids: string[] };
+  /** PyHSL's deck-clear mark: false after a run a person must check; null when unknown. */
+  deck_clear: { clear: boolean | null; run_id: string | null };
 };
 
 /** The backend's stored reading; a failed read clears it, so old data never reads as current. */
@@ -54,11 +55,16 @@ function receiptText(record: { pyhsl?: unknown }, key: 'run_id' | 'error'): stri
   return typeof value === 'string' ? value : null;
 }
 
+/** The deck needs checking. Any active run, scheduled ones included, takes precedence. */
+export function deckNotClear(status: PyHslStatus): boolean {
+  return status.deck_clear.clear === false && !status.run;
+}
+
 /** Run Control's state for the instrument strip. Unknown is never healthy. */
 export function pyhslState(status: PyHslStatus | null): [string, StatusTone] {
-  if (status?.reviews.blocked) return ['Review needed', 'attention'];
+  if (status && deckNotClear(status)) return ['Deck not clear', 'attention'];
   if (!status || status.state === 'unknown') return ['Unknown', 'neutral'];
   if (status.state === 'not_running') return ['Not running', 'neutral'];
   if (status.run) return ['Running', 'running'];
-  return status.reviews.known ? ['Idle', 'completed'] : ['Unknown', 'neutral'];
+  return status.deck_clear.clear !== null ? ['Idle', 'completed'] : ['Unknown', 'neutral'];
 }

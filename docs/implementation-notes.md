@@ -1,3 +1,7 @@
+## 2026-12-05 Overview words PyHSL's deck-clear mark
+
+Before, a person-started run that ended with the deck not clear showed "Review needed" and "Record the Run review in Run Control on the workstation" on the Overview, a step Run Control no longer has. Now the chip says "Deck not clear" and the panel says "Check the deck, then confirm it is clear in Run Control on the workstation." `/api/pyhsl/status` no longer returns `reviews`; the frontend reads `deck_clear`. The alert key is now `pyhsl_deck_not_clear`, so the admin notification log labels it "pyhsl deck not clear"; older rows keep their old label.
+
 ## 2026-12-05 Cloudflare sign-in review on the Admin page
 
 - Before, a Cloudflare sign-in with no matching account could be linked, created or dismissed only through the workstation API. Now **Admin → User accounts** lists these sign-ins under the accounts with Link, Create and Dismiss, and **Admin → Settings → Access from home** has **Resync from Worker**, which shows the synced count, cursor and Worker database identifier or the failure.

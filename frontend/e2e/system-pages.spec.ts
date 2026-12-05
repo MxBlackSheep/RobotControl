@@ -277,10 +277,10 @@ test('Overview says when the camera is not giving a picture, and not when it is'
   await expect(health).not.toContainText('Not giving a picture');
 });
 
-test('Overview reports a PyHSL run and review, and never reads a failed status as healthy', async ({ page }) => {
+test('Overview reports a PyHSL run and a deck that is not clear, and never reads a failed status as healthy', async ({ page }) => {
   const reading = { state: 'running', reason: '', checked_at: '2026-11-09T15:37:00+00:00',
     run: { run_id: 'r1', protocol: 'pyhsl_test_automation', status: 'running', mode: 'simulation', completed_count: 4, error: null, origin: 'person', created_at: '2026-11-09T15:36:00+00:00' },
-    reviews: { known: false, blocked: false, run_ids: [] as string[] } };
+    deck_clear: { clear: null as boolean | null, run_id: null as string | null } };
   let reply: Record<string, unknown> = reading;
   await page.route('**/api/pyhsl/status', route => reply.fails
     ? route.fulfill({ status: 503, json: { detail: 'Unavailable' } })
@@ -296,10 +296,16 @@ test('Overview reports a PyHSL run and review, and never reads a failed status a
   await page.reload();
   await expect(health).toContainText('PyHSLRunning');
   await expect(panel).toHaveCount(0);
-  reply = { ...reading, run: null, reviews: { known: true, blocked: true, run_ids: ['r1'] } };
+  // An active run a person started shows; the deck is checked after it ends.
+  reply = { ...reading, deck_clear: { clear: false, run_id: 'r0' } };
   await page.reload();
-  await expect(health).toContainText('PyHSLReview needed');
-  await expect(panel).toContainText('Record the Run review in Run Control');
+  await expect(health).toContainText('PyHSLRunning');
+  await expect(panel).toContainText('pyhsl_test_automation');
+  await expect(panel).not.toContainText('Deck not clear');
+  reply = { ...reading, run: null, deck_clear: { clear: false, run_id: 'r1' } };
+  await page.reload();
+  await expect(health).toContainText('PyHSLDeck not clear');
+  await expect(panel).toContainText('Check the deck, then confirm it is clear in Run Control');
   reply = { fails: true };
   await page.reload();
   await expect(health).toContainText('PyHSLUnknown');
@@ -358,10 +364,10 @@ test('Runs on the robot never shows a PyHSL run as running unless PyHSL confirms
   await expect(runs).toContainText('pyhsl_test_automation');
   await expect(runs.getByText('Unknown', { exact: true })).toBeVisible();
   await expect(runs).not.toContainText('Running');
-  status = { state: 'running', reason: '', checked_at: '2026-11-09T15:37:00+00:00', run, reviews: { known: false, blocked: false, run_ids: [] } };
+  status = { state: 'running', reason: '', checked_at: '2026-11-09T15:37:00+00:00', run, deck_clear: { clear: null, run_id: null } };
   await page.reload();
   await expect(runs.getByText('Running', { exact: true })).toBeVisible();
-  status = { ...status, run: null, reviews: { known: true, blocked: false, run_ids: [] } };
+  status = { ...status, run: null, deck_clear: { clear: true, run_id: null } };
   await page.reload();
   // Wait for the idle reply itself: before it arrives the status is null and any guard shows Unknown.
   await expect(health).toContainText('PyHSLIdle');
