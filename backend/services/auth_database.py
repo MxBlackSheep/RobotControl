@@ -19,6 +19,12 @@ from backend.utils.data_paths import get_data_path, get_path_manager
 
 logger = logging.getLogger(__name__)
 ACCESS_SETTINGS_FILENAME = 'access-settings.json'
+# The email Cloudflare signs a user in with.
+ACCESS_EMAIL = 'COALESCE(cloudflare_email, email)'
+
+
+def access_email(row) -> str:
+    return row['cloudflare_email'] or row['email']
 
 
 def auth_database_path() -> Path:
@@ -286,6 +292,7 @@ class AuthDatabase:
     _SELECT_USER = """
         SELECT users.*, EXISTS (
             SELECT 1 FROM access_blocks
+            -- ACCESS_EMAIL with the users. prefix: access_blocks also has an email column.
             WHERE access_blocks.email = COALESCE(users.cloudflare_email, users.email) AND removed = 0
               AND users.access_pending = 0 AND (sub IS NULL OR sub = users.cloudflare_sub)
         ) AS access_approved
@@ -366,7 +373,7 @@ class AuthDatabase:
                 if cursor.execute('SELECT 1 FROM users WHERE (email=? COLLATE NOCASE OR cloudflare_email=? COLLATE NOCASE) AND username<>?',
                                   (email, email, username)).fetchone():
                     return False
-                old_access_email = old['cloudflare_email'] or old['email']
+                old_access_email = access_email(old)
                 cursor.execute('INSERT OR REPLACE INTO access_blocks VALUES(?,?,1)', (old_access_email, old['cloudflare_sub']))
                 cursor.execute('UPDATE access_mail SET status=\'cancelled\' WHERE email=? COLLATE NOCASE AND status=\'pending\'',
                                (old_access_email,))
