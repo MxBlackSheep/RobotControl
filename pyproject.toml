@@ -1,6 +1,6 @@
 [project]
 name = "robotcontrol"
-version = "1.0.0b1"
+version = "1.0.0b2"
 description = "Unified Hamilton robot control, camera automation, and scheduling"
 readme = "README.md"
 license = "MIT"

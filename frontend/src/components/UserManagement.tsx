@@ -27,6 +27,7 @@ import ReviewReason from './ReviewReason';
 import { columnHeading, fontMono, layout } from '../theme';
 import { EmptyRow, ListRow, PageGrid, Panel } from './PageLayout';
 import { dayTime } from '../utils/displayTime';
+import PendingIdentities from './PendingIdentities';
 
 // Wide enough for the table columns; narrower cards stack each account.
 const userTable = '@container users (min-width: 720px)';
@@ -36,6 +37,7 @@ const userColumns = 'minmax(140px, 1fr) minmax(0, 1.4fr) 200px 180px 96px';
 const resetColumns = 'minmax(140px, 1fr) minmax(0, 1.4fr) 200px minmax(0, 1.4fr) auto';
 
 interface UserSummary {
+  user_id?: string;
   username: string;
   email?: string;
   role: 'user' | 'admin';
@@ -341,6 +343,8 @@ const UserManagement: React.FC<UserManagementProps> = ({ onError }) => {
             </Box>
           )}
       </Panel>
+
+      <PendingIdentities accounts={users} onAccountsChanged={() => void loadUsers()} />
 
       {/* Under the accounts, content height up to the screen bottom; one line when there are none. */}
       <Panel span={12} bounded title={`${resetRequests.length} password reset ${resetRequests.length === 1 ? 'request' : 'requests'}`} label="Password reset requests" inset={false}

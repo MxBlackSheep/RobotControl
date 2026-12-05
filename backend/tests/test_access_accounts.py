@@ -21,6 +21,11 @@ from backend.services.access_accounts import AccessAccounts, AccessEntrance, Acc
 from backend.services.auth import get_current_user
 from backend.api.dependencies import require_local_access
 
+EPOCH = 'c2cd8143-617d-410b-ac45-e181c6f2971d'
+REBUILT_EPOCH = '50d2a3ba-e393-458a-882f-5c29651d6ee2'
+PENDING = '/api/admin/access-pending-identities'
+RESYNC = '/api/admin/access-settings/resync'
+
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
@@ -32,10 +37,14 @@ def setup(tmp_path, monkeypatch):
     settings.save({'team_domain': 'lab.cloudflareaccess.com', 'application_audience': 'rc-aud',
                    'worker_address': 'https://access.example.com', 'worker_key': 'test-key'})
     requests = []
-    feed = {'events': [], 'cursor': 0, 'has_more': False}
+    feed = {'events': [], 'cursor': 0, 'has_more': False, 'db_epoch': EPOCH}
     def transport(method, path, payload=None):
         requests.append((method, path, payload))
-        return feed if method == 'GET' else {'status': 'waiting'}
+        if method != 'GET':
+            return {'status': 'waiting'}
+        since = int(path.split('=')[1])
+        events = [event for event in feed['events'] if event['id'] > since]
+        return feed | {'events': events, 'cursor': events[-1]['id'] if events else since}
     mail = SimpleNamespace(send=lambda *args, **kwargs: True)
     service = AccessAccounts(auth.get_auth_service().db, settings, transport=transport, mail=mail)
     from backend.api import access_accounts as access_api
@@ -85,6 +94,36 @@ def test_bad_assertions_refuse_http_and_websocket(setup, kind):
     assert len(s.service.db.list_users()) == 1
 
 
+def test_tunnel_reports_database_removed_while_running(setup):
+    setup.service.db.db_path.unlink()
+    headers = {'Cf-Access-Jwt-Assertion': setup.token()}
+    result = setup.client.get('/me', headers=headers)
+    assert result.status_code == 503
+    assert result.json() == {
+        'detail': 'Sign-in database is missing. Restore robotcontrol_auth.db on the lab workstation.'
+    }
+    assert not setup.service.db.db_path.exists()
+
+
+@pytest.mark.parametrize(('accept', 'representation'), [
+    ('text/html,application/xhtml+xml,*/*;q=0.8', 'html'),
+    ('application/json;q=0.2,text/html;q=0.9', 'html'),
+    ('application/json;q=0.9,text/html;q=0.2', 'json'),
+    ('text/html;q=0,*/*;q=0.8', 'json'),
+    ('application/json', 'json'),
+    (None, 'json'),
+])
+def test_tunnel_refusal_negotiates_browser_and_api_formats(setup, accept, representation):
+    headers = {} if accept is None else {'Accept': accept}
+    response = setup.client.get('/me', headers=headers)
+    assert response.status_code == 403
+    assert response.headers['content-type'].startswith(f'{"text" if representation == "html" else "application"}/{representation}')
+    if representation == 'html':
+        assert 'Cloudflare sign-in required' in response.text
+    else:
+        assert response.json() == {'detail': 'Cloudflare sign-in required'}
+
+
 def test_identity_first_link_account_isolation_and_local_refusal(setup):
     s = setup
     local_user = auth.get_auth_service().register_user('alice', 'Alice@Example.com', 'Password123!')
@@ -99,11 +138,90 @@ def test_identity_first_link_account_isolation_and_local_refusal(setup):
         ws.send_text('done')
 
 
-def test_new_account_passwordless_and_inactive_refused(setup):
+def workstation_admin():
+    from backend.main import app
+    client = TestClient(app, client=('127.0.0.1', 5000), headers={'X-Requested-With': 'RobotControl'})
+    client.post('/api/auth/login', json={
+        'username': 'admin', 'password': auth.DEFAULT_ADMIN_PASSWORD,
+    }).raise_for_status()
+    return client
+
+
+def test_unknown_identity_queues_once_and_refuses_browser_and_api(setup):
     s = setup
     headers = {'Cf-Access-Jwt-Assertion': s.token()}
+    detail = 'Account pending admin review. Ask a lab administrator to link or create your account.'
+    response = s.client.get('/me', headers=headers)
+    assert response.status_code == 403
+    assert response.json() == {'detail': detail}
+    admin = workstation_admin()
+    first, = admin.get(PENDING).json()['data']
+    response = s.client.get('/me', headers=headers | {'Accept': 'text/html'})
+    assert response.status_code == 403
+    assert response.headers['content-type'].startswith('text/html')
+    assert detail in response.text
+    repeated, = admin.get(PENDING).json()['data']
+    assert repeated['id'] == first['id']
+    assert repeated['first_seen_at'] == first['first_seen_at']
+    assert repeated['last_seen_at'] > first['last_seen_at']
+    assert (repeated['email'], repeated['sub']) == ('alice@example.com', 'subject-one')
+    assert [row['username'] for row in s.service.db.list_users()] == ['admin']
+    assert admin.delete(f"{PENDING}/{first['id']}").status_code == 200
+    assert admin.get(PENDING).json()['data'] == []
+    assert s.client.get('/me', headers=headers).status_code == 403
+    requeued, = admin.get(PENDING).json()['data']
+    assert requeued['id'] != first['id']
+
+
+def test_admin_links_by_user_id_and_preserves_local_account(setup):
+    from backend.main import app
+    s = setup
+    local = auth.get_auth_service().register_user('alice', 'lab-alice@example.com', 'Password123!')
+    headers = {'Cf-Access-Jwt-Assertion': s.token()}
+    assert s.client.get('/me', headers=headers).status_code == 403
+    admin = workstation_admin()
+    pending, = admin.get(PENDING).json()['data']
+    link = f"{PENDING}/{pending['id']}/link"
+    regular = TestClient(app, client=('127.0.0.1', 5000), headers={'X-Requested-With': 'RobotControl'})
+    regular.post('/api/auth/login', json={'username': 'alice', 'password': 'Password123!'}).raise_for_status()
+    assert regular.get(PENDING).status_code == 403
+    assert regular.post(link, json={'user_id': local.id}).status_code == 403
+    assert admin.post(link, json={'user_id': local.id + 100}).status_code == 404
+    response = admin.post(link, json={'user_id': local.id})
+    assert response.status_code == 200
+    assert response.json()['data']['user_id'] == str(local.id)
+    assert admin.get(PENDING).json()['data'] == []
     user = s.client.get('/me', headers=headers).json()
-    assert user['role'] == 'user' and user['has_lab_password'] is False
+    assert (user['user_id'], user['username'], user['email']) == (str(local.id), 'alice', local.email)
+    assert s.service.allowed('subject-one', 'alice@example.com')
+    assert auth.get_auth_service().login('alice', 'Password123!') is not None
+    assert s.client.get('/me', headers={'Cf-Access-Jwt-Assertion': s.token(email=local.email)}).status_code == 403
+    assert admin.post(link, json={'user_id': local.id}).status_code == 404
+    s.feed.update(events=[{'id': 1, 'kind': 'removed', 'email': 'alice@example.com'}], cursor=1)
+    s.service.poll()
+    assert not s.service.allowed('subject-one', 'alice@example.com')
+    assert s.client.get('/me', headers=headers).status_code == 403
+
+
+def create_pending_account(s, username='alice', role='user'):
+    headers = {'Cf-Access-Jwt-Assertion': s.token()}
+    assert s.client.get('/me', headers=headers).status_code == 403
+    admin = workstation_admin()
+    pending, = admin.get(PENDING).json()['data']
+    route = f"{PENDING}/{pending['id']}/create"
+    response = admin.post(route, json={'username': username, 'role': role})
+    assert response.status_code == 201, response.text
+    assert admin.get(PENDING).json()['data'] == []
+    return response.json()['data']
+
+
+def test_admin_creates_named_passwordless_account_with_explicit_role(setup):
+    s = setup
+    user = create_pending_account(s, username='alice-lab', role='admin')
+    assert user['username'] == 'alice-lab' and user['role'] == 'admin' and user['has_lab_password'] is False
+    assert s.service.db.get_user_by_id(int(user['user_id']))['cloudflare_sub'] == 'subject-one'
+    headers = {'Cf-Access-Jwt-Assertion': s.token()}
+    assert s.client.get('/me', headers=headers).json()['user_id'] == user['user_id']
     with s.service.db._get_connection() as conn:
         conn.execute('UPDATE users SET is_active=0 WHERE id=?', (int(user['user_id']),))
         conn.commit()
@@ -112,6 +230,7 @@ def test_new_account_passwordless_and_inactive_refused(setup):
 
 def test_unknown_kid_refreshes_once_and_cached_keys_expire(setup):
     s = setup
+    auth.get_auth_service().register_user('alice', 'alice@example.com', 'Password123!')
     s.verifier.verify(s.token())
     new_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     s.keys['keys'].append(dict(json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(new_key.public_key())), kid='rotated'))
@@ -142,6 +261,7 @@ def test_duplicate_emails_refused_including_old_store(setup):
 
 def test_email_edit_revokes_old_identity_and_holds_new_until_approval(setup):
     s = setup
+    create_pending_account(s)
     assert s.client.get('/me', headers={'Cf-Access-Jwt-Assertion': s.token()}).status_code == 200
     row = s.service.db.get_user_by_email('alice@example.com')
     auth.get_auth_service().update_user_email(row['username'], 'new@example.com')
@@ -156,6 +276,7 @@ def test_email_edit_revokes_old_identity_and_holds_new_until_approval(setup):
 
 def test_removed_identity_requires_explicit_relink(setup):
     s = setup
+    create_pending_account(s)
     assert s.client.get('/me', headers={'Cf-Access-Jwt-Assertion': s.token()}).status_code == 200
     s.feed.update(events=[{'id': 1, 'kind': 'removed', 'email': 'alice@example.com'}], cursor=1)
     s.service.poll()
@@ -178,6 +299,7 @@ def test_registration_failure_retry_and_mail_once_across_restart(setup):
     assert s.service.request_access(row.id)['access_from_home'] == 'asked'
     sent = []
     s.mail.send = lambda *args, **kwargs: sent.append(kwargs['to']) or True
+    start_live_polling(s)
     s.feed.update(events=[{'id': 3, 'kind': 'approved', 'email': 'bob@example.com'}], cursor=3)
     s.service.poll()
     reopened = AccessAccounts(s.service.db, s.settings, transport=s.transport, mail=s.mail)
@@ -190,10 +312,11 @@ def test_failed_mail_retries_and_removal_before_send_suppresses(setup):
     s = setup
     sent = []
     s.mail.send = lambda *args, **kwargs: sent.append(kwargs['to']) or False
-    s.feed.update(events=[{'id': 1, 'kind': 'approved', 'email': 'alice@example.com'}], cursor=1)
+    start_live_polling(s)
+    s.feed.update(events=[{'id': 2, 'kind': 'approved', 'email': 'alice@example.com'}], cursor=2)
     s.service.poll()
     assert sent == [['alice@example.com']]
-    s.feed.update(events=[{'id': 2, 'kind': 'removed', 'email': 'alice@example.com'}], cursor=2)
+    s.feed.update(events=[{'id': 3, 'kind': 'removed', 'email': 'alice@example.com'}], cursor=3)
     s.mail.send = lambda *args, **kwargs: sent.append(kwargs['to']) or True
     s.service.poll()
     assert sent == [['alice@example.com']]
@@ -203,7 +326,8 @@ def test_failed_mail_retries_after_reopen(setup):
     s = setup
     sent = []
     s.mail.send = lambda *args, **kwargs: False
-    s.feed.update(events=[{'id': 1, 'kind': 'approved', 'email': 'alice@example.com'}], cursor=1)
+    start_live_polling(s)
+    s.feed.update(events=[{'id': 2, 'kind': 'approved', 'email': 'alice@example.com'}], cursor=2)
     s.service.poll()
     s.mail.send = lambda *args, **kwargs: sent.append(kwargs['to']) or True
     reopened = AccessAccounts(s.service.db, s.settings, transport=s.transport, mail=s.mail)
@@ -240,6 +364,7 @@ def test_settings_hide_encrypted_key_and_validate_urls(setup):
 def test_real_routes_tunnel_account_password_settings_and_logout(setup, monkeypatch):
     from backend.main import app
     s = setup
+    create_pending_account(s)
     tunnel = TestClient(AccessEntrance(app, s.service, s.verifier), client=('127.0.0.1', 5000),
                         headers={'Cf-Access-Jwt-Assertion': s.token(), 'X-Requested-With': 'RobotControl'})
     me = tunnel.get('/api/auth/me')
@@ -260,6 +385,8 @@ def test_real_routes_tunnel_account_password_settings_and_logout(setup, monkeypa
         conn.execute("UPDATE users SET role='admin' WHERE id=?", (int(user['user_id']),))
         conn.commit()
     assert tunnel.get('/api/admin/access-settings').status_code == 200
+    assert tunnel.get(PENDING).status_code == 403
+    assert tunnel.post(RESYNC).status_code == 403
     settings_update = {'application_audience': 'updated-audience'}
     refused = tunnel.put('/api/admin/access-settings', json=settings_update)
     assert refused.status_code == 403
@@ -346,7 +473,8 @@ def test_notification_sender_with_faked_smtp_is_deduplicated_after_restart(setup
             return {}
         def close(self): pass
     monkeypatch.setattr(notifications.smtplib, 'SMTP', SMTP)
-    s.feed.update(events=[{'id': 1, 'kind': 'approved', 'email': 'alice@example.com'}], cursor=1)
+    start_live_polling(s)
+    s.feed.update(events=[{'id': 2, 'kind': 'approved', 'email': 'alice@example.com'}], cursor=2)
     s.service.mail = None
     s.service.poll()
     AccessAccounts(s.service.db, s.settings, transport=s.transport).poll()
@@ -358,9 +486,10 @@ def test_notification_sender_with_faked_smtp_is_deduplicated_after_restart(setup
 
 def test_later_feed_page_removal_prevents_queued_mail(setup):
     s = setup
+    start_live_polling(s)
     replies = iter([
-        {'events': [{'id': 1, 'kind': 'approved', 'email': 'alice@example.com'}], 'cursor': 1, 'has_more': True},
-        {'events': [{'id': 2, 'kind': 'removed', 'email': 'alice@example.com'}], 'cursor': 2, 'has_more': False},
+        {'db_epoch': EPOCH, 'events': [{'id': 2, 'kind': 'approved', 'email': 'alice@example.com'}], 'cursor': 2, 'has_more': True},
+        {'db_epoch': EPOCH, 'events': [{'id': 3, 'kind': 'removed', 'email': 'alice@example.com'}], 'cursor': 3, 'has_more': False},
     ])
     s.service.transport = lambda *args: next(replies)
     sent = []
@@ -373,6 +502,7 @@ def test_camera_socket_is_owned_by_verified_identity(setup, monkeypatch):
     from backend.main import app
     from starlette.websockets import WebSocketDisconnect
     s = setup
+    auth.get_auth_service().register_user('alice', 'alice@example.com', 'Password123!')
     streaming = SimpleNamespace(sessions={'someone-elses-session': SimpleNamespace(session=SimpleNamespace(user_id='999'))})
     monkeypatch.setattr('backend.api.camera.get_live_streaming_service', lambda: streaming)
     tunnel = TestClient(AccessEntrance(app, s.service, s.verifier), client=('127.0.0.1', 5000))
@@ -386,8 +516,10 @@ def test_camera_socket_is_owned_by_verified_identity(setup, monkeypatch):
 def test_slow_mail_does_not_delay_removal_poll_or_socket_close(setup):
     import threading
     s = setup
-    s.client.get('/me', headers={'Cf-Access-Jwt-Assertion': s.token()})
-    s.service._apply_feed({'events': [{'id': 1, 'kind': 'approved', 'email': 'alice@example.com'}], 'cursor': 1})
+    create_pending_account(s)
+    start_live_polling(s)
+    s.feed.update(events=[{'id': 2, 'kind': 'approved', 'email': 'alice@example.com'}], cursor=2)
+    s.service._read_changes()
     entered, release = threading.Event(), threading.Event()
     def send(*args, **kwargs):
         entered.set()
@@ -402,7 +534,7 @@ def test_slow_mail_does_not_delay_removal_poll_or_socket_close(setup):
             async def close(code): closed.append(code)
             socket = SimpleNamespace(close=close)
             s.service.connections[id(socket)] = (socket, 'subject-one', 'alice@example.com')
-            s.feed.update(events=[{'id': 2, 'kind': 'removed', 'email': 'alice@example.com'}], cursor=2)
+            s.feed.update(events=[{'id': 3, 'kind': 'removed', 'email': 'alice@example.com'}], cursor=3)
             await s.service.poll_and_close()
             assert closed == [4403]
             assert not task.done()
@@ -415,6 +547,7 @@ def test_slow_mail_does_not_delay_removal_poll_or_socket_close(setup):
 def test_open_socket_closes_when_signed_assertion_expires(setup):
     from starlette.websockets import WebSocketDisconnect
     s = setup
+    create_pending_account(s)
     with s.client.websocket_connect('/socket', headers={'Cf-Access-Jwt-Assertion': s.token(exp=time.time() + 2)}) as ws:
         assert ws.receive_json()['email'] == 'alice@example.com'
         with pytest.raises(WebSocketDisconnect) as closed:
@@ -424,13 +557,15 @@ def test_open_socket_closes_when_signed_assertion_expires(setup):
 
 def test_interrupted_mail_claim_is_not_resent_after_restart(setup):
     s = setup
-    s.service._apply_feed({'events': [{'id': 1, 'kind': 'approved', 'email': 'alice@example.com'}], 'cursor': 1})
+    start_live_polling(s)
+    s.feed.update(events=[{'id': 2, 'kind': 'approved', 'email': 'alice@example.com'}], cursor=2)
+    s.service._read_changes()
     with s.service.db._get_connection() as conn:
         conn.execute("UPDATE access_mail SET status='sending'")
         conn.commit()
     sent = []
     s.mail.send = lambda *args, **kwargs: sent.append(kwargs) or True
-    s.feed.update(events=[], cursor=1)
+    s.feed.update(events=[], cursor=2)
     AccessAccounts(s.service.db, s.settings, transport=s.transport, mail=s.mail).poll()
     assert sent == []
 
@@ -474,10 +609,122 @@ def test_lost_smtp_acknowledgement_is_not_automatically_retried(setup, monkeypat
             raise TimeoutError('Accepted by server, acknowledgement lost')
         def close(self): pass
     monkeypatch.setattr(notifications.smtplib, 'SMTP', SMTP)
-    s.feed.update(events=[{'id': 1, 'kind': 'approved', 'email': 'alice@example.com'}], cursor=1)
+    start_live_polling(s)
+    s.feed.update(events=[{'id': 2, 'kind': 'approved', 'email': 'alice@example.com'}], cursor=2)
     s.service.mail = None
     s.service.poll()
     AccessAccounts(s.service.db, s.settings, transport=s.transport).poll()
     assert len(messages) == 1
     with s.service.db._get_connection() as conn:
         assert conn.execute('SELECT status FROM access_mail').fetchone()[0] == 'uncertain'
+
+
+def start_live_polling(s):
+    s.feed.update(events=[{'id': 1, 'kind': 'removed', 'email': 'old@example.com'}], cursor=1)
+    s.service.poll()
+
+
+def test_first_approval_after_an_empty_feed_sends_mail(setup):
+    s = setup
+    sent = []
+    s.mail.send = lambda *args, **kwargs: sent.append(kwargs['to']) or True
+    s.service.poll()
+    with s.service.db._get_connection() as conn:
+        assert tuple(conn.execute('SELECT db_epoch, cursor FROM access_state').fetchone()) == (EPOCH, 0)
+    assert sent == []
+
+    s.feed.update(events=[{'id': 1, 'kind': 'approved', 'email': 'alice@example.com'}], cursor=1)
+    s.service.poll()
+    assert sent == [['alice@example.com']]
+
+
+def test_initial_hydration_stays_silent_across_pages_and_keeps_live_mail(setup):
+    s = setup
+    replies = iter([
+        {'db_epoch': EPOCH, 'events': [
+            {'id': 1, 'kind': 'approved', 'email': 'alice@example.com', 'sub': 'subject-one'},
+        ], 'cursor': 1, 'has_more': True},
+        {'db_epoch': EPOCH, 'events': [
+            {'id': 2, 'kind': 'approved', 'email': 'bob@example.com'},
+        ], 'cursor': 2, 'has_more': False},
+        {'db_epoch': EPOCH, 'events': [
+            {'id': 3, 'kind': 'approved', 'email': 'live@example.com'},
+        ], 'cursor': 3, 'has_more': False},
+    ])
+    s.service.transport = lambda *args: next(replies)
+    sent = []
+    s.mail.send = lambda *args, **kwargs: sent.append(kwargs['to']) or True
+    s.service.poll()
+    with s.service.db._get_connection() as conn:
+        assert [tuple(row) for row in conn.execute('SELECT * FROM access_blocks ORDER BY email')] == [
+            ('alice@example.com', 'subject-one', 0), ('bob@example.com', None, 0),
+        ]
+        assert conn.execute('SELECT count(*) FROM access_mail').fetchone()[0] == 0
+    assert sent == []
+    s.service.poll()
+    assert sent == [['live@example.com']]
+
+
+def test_epoch_change_resets_cursor_clears_old_mail_and_keeps_revocations(setup):
+    s = setup
+    start_live_polling(s)
+    s.feed.update(events=[{'id': 3, 'kind': 'approved', 'email': 'old-mail@example.com'}], cursor=3)
+    s.service._read_changes()
+    s.requests.clear()
+    s.feed.update(db_epoch=REBUILT_EPOCH, events=[
+        {'id': 1, 'kind': 'removed', 'email': 'alice@example.com'},
+        {'id': 2, 'kind': 'approved', 'email': 'restored@example.com'},
+    ], cursor=2)
+
+    def rebuilt_feed(method, path):
+        s.requests.append(path)
+        if path == '/changes?since=3':
+            return s.feed | {'events': [], 'cursor': 3}
+        return s.feed
+
+    sent = []
+    s.mail.send = lambda *args, **kwargs: sent.append(kwargs['to']) or True
+    s.service.transport = rebuilt_feed
+    s.service.poll()
+    assert s.requests == ['/changes?since=3', '/changes?since=0']
+    assert sent == []
+    with s.service.db._get_connection() as conn:
+        assert tuple(conn.execute('SELECT db_epoch, cursor FROM access_state').fetchone()) == (REBUILT_EPOCH, 2)
+        assert conn.execute('SELECT count(*) FROM access_mail').fetchone()[0] == 0
+        assert [row[0] for row in conn.execute('SELECT email FROM access_blocks WHERE removed=1 ORDER BY email')] == [
+            'alice@example.com', 'old@example.com',
+        ]
+        assert conn.execute("SELECT removed FROM access_blocks WHERE email='restored@example.com'").fetchone()[0] == 0
+    s.service.transport = s.transport
+    s.feed['events'].append({'id': 3, 'kind': 'approved', 'email': 'new-live@example.com'})
+    s.service.poll()
+    assert sent == [['new-live@example.com']]
+
+
+def test_manual_resync_returns_feed_state_and_failure_keeps_cursor(setup):
+    s = setup
+    admin = workstation_admin()
+    start_live_polling(s)
+    sent = []
+    s.mail.send = lambda *args, **kwargs: sent.append(kwargs['to']) or True
+    s.feed.update(events=[{'id': 1, 'kind': 'approved', 'email': 'alice@example.com'}], has_more=True)
+
+    def unavailable_second_page(method, path):
+        if path == '/changes?since=0':
+            return s.feed
+        raise OSError('Worker offline')
+
+    s.service.transport = unavailable_second_page
+    assert admin.post(RESYNC).status_code == 502
+    with s.service.db._get_connection() as conn:
+        assert tuple(conn.execute('SELECT db_epoch, cursor FROM access_state').fetchone()) == (EPOCH, 1)
+        assert conn.execute("SELECT 1 FROM access_blocks WHERE email='alice@example.com'").fetchone() is None
+    s.service.transport = s.transport
+    s.feed['has_more'] = False
+    response = admin.post(RESYNC)
+    assert response.status_code == 200
+    assert response.json() == {'ok': True, 'db_epoch': EPOCH, 'cursor': 1, 'synced_events': 1}
+    assert s.requests[-1][1] == '/changes?since=0'
+    with s.service.db._get_connection() as conn:
+        assert conn.execute("SELECT removed FROM access_blocks WHERE email='alice@example.com'").fetchone()[0] == 0
+    assert sent == []

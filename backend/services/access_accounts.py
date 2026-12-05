@@ -1,26 +1,36 @@
 """Cloudflare tunnel identity, request delivery and durable approval notifications."""
 import asyncio
 from contextlib import suppress
+from datetime import datetime, timezone
 import json
 import logging
 from pathlib import Path
 import re
-import secrets
+import sqlite3
 import threading
 import time
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
+from uuid import UUID
 
 import jwt
 from fastapi import HTTPException, Request as HTTPRequest
-from starlette.responses import JSONResponse
+from starlette.responses import HTMLResponse, JSONResponse
 from starlette.websockets import WebSocket
 
+from backend.services.auth_database import ACCESS_SETTINGS_FILENAME, AuthDatabaseMissing
+from backend.templates.access_error import render_access_error
 from backend.utils.data_paths import get_path_manager
 from backend.utils.filesystem import replace_file
 from backend.utils.secret_cipher import encrypt_secret, decrypt_secret
 
 logger = logging.getLogger(__name__)
+PENDING_IDENTITY = 'Account pending admin review. Ask a lab administrator to link or create your account.'
+ACCESS_EMAIL = 'COALESCE(cloudflare_email, email)'
+
+
+def _blocks_identity(block, sub):
+    return block and (block['removed'] or (block['sub'] and block['sub'] != sub))
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -45,7 +55,7 @@ class AccessSettings:
     fields = ('team_domain', 'application_audience', 'worker_address')
 
     def __init__(self, path=None):
-        self.path = Path(path) if path else get_path_manager().config_path / 'access-settings.json'
+        self.path = Path(path) if path else get_path_manager().config_path / ACCESS_SETTINGS_FILENAME
 
     def read(self):
         with self._lock:
@@ -142,7 +152,7 @@ class AccessAccounts:
         row = self.db.get_user_by_id(int(user_id))
         if not row or not row['is_active']:
             raise HTTPException(403, 'Account unavailable')
-        payload = {'username': row['username'], 'name': row['username'], 'email': row['email'],
+        payload = {'username': row['username'], 'name': row['username'], 'email': row['cloudflare_email'] or row['email'],
                    'source': 'lab_pc', 'requested_at': time.time(), 'sub': sub,
                    'requires_approval': bool(row['access_pending'])}
         try:
@@ -152,7 +162,8 @@ class AccessAccounts:
             logger.warning('Access request could not be sent for account %s', user_id)
             state = 'could_not_send'
         with self.db._get_connection() as conn:
-            conn.execute('UPDATE users SET access_from_home=? WHERE id=? AND email=?', (state, user_id, row['email']))
+            conn.execute(f'UPDATE users SET access_from_home=? WHERE id=? AND {ACCESS_EMAIL}=?',
+                         (state, user_id, payload['email']))
             conn.commit()
         return {'access_from_home': state}
 
@@ -164,14 +175,14 @@ class AccessAccounts:
         with self.db._lock, self.db._get_connection() as conn:
             conn.execute('BEGIN IMMEDIATE')
             block = conn.execute('SELECT * FROM access_blocks WHERE email=?', (email,)).fetchone()
-            rows = conn.execute('SELECT * FROM users WHERE email=? COLLATE NOCASE', (email,)).fetchall()
+            rows = conn.execute(f'SELECT * FROM users WHERE {ACCESS_EMAIL}=? COLLATE NOCASE', (email,)).fetchall()
             tied = conn.execute('SELECT * FROM users WHERE cloudflare_sub=?', (sub,)).fetchone()
-            if len(rows) > 1 or (tied and tied['email'].lower() != email):
+            if len(rows) > 1 or (tied and (not rows or tied['id'] != rows[0]['id'])):
                 raise HTTPException(403, 'Account link needs review')
             row = rows[0] if rows else None
             if row and not row['is_active']:
                 raise HTTPException(403, 'Account unavailable')
-            if block and (block['removed'] or (block['sub'] and block['sub'] != sub)):
+            if _blocks_identity(block, sub):
                 if row and row['cloudflare_sub'] != sub:
                     relink_id = row['id']
                 else:
@@ -180,82 +191,198 @@ class AccessAccounts:
                 raise HTTPException(403, 'Access approval required')
             elif row and row['cloudflare_sub'] not in (None, sub):
                 relink_id = row['id']
-            elif not row:
-                # Random username avoids collisions with an existing person's chosen name.
-                name = 'member-' + secrets.token_hex(6)
-                now = time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime())
-                result = conn.execute('INSERT INTO users(username,email,password_hash,role,created_at,updated_at,cloudflare_sub,has_lab_password) VALUES(?,?,?,\'user\',?,?,?,0)',
-                                      (name, email, '', now, now, sub))
-                row = conn.execute('SELECT * FROM users WHERE id=?', (result.lastrowid,)).fetchone()
+            elif not row or conn.execute('SELECT 1 FROM access_pending_identities WHERE email=? AND sub=?',
+                                         (email, sub)).fetchone():
+                now = datetime.now(timezone.utc).isoformat()
+                conn.execute("""
+                    INSERT INTO access_pending_identities(email, sub, first_seen_at, last_seen_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(email, sub) DO UPDATE SET last_seen_at=excluded.last_seen_at
+                """, (email, sub, now, now))
+                conn.commit()
+                raise HTTPException(403, PENDING_IDENTITY)
             else:
                 conn.execute('UPDATE users SET cloudflare_sub=? WHERE id=?', (sub, row['id']))
             conn.commit()
         if relink_id:
             self.request_access(relink_id, sub=sub)
             raise HTTPException(403, 'Identity link approval required')
-        user = get_auth_service()._row_to_user(self.db.get_user_by_id(row['id']))
+        current = self.db.get_user_by_id(row['id'])
+        if (not current or current['cloudflare_sub'] != sub or current['access_pending']
+                or (current['cloudflare_email'] or current['email']).lower() != email):
+            raise HTTPException(403, 'Account unavailable')
+        user = get_auth_service()._row_to_user(current)
         if user.review_reason or not user.is_active:
             raise HTTPException(403, 'Account needs review')
         return user.to_dict()
 
-    def _apply_feed(self, reply):
-        events, cursor = reply['events'], reply['cursor']
-        if type(cursor) is not int or cursor < 0 or not isinstance(events, list):
-            raise ValueError('Invalid change feed')
+    def pending_identities(self):
+        with self.db._get_connection() as conn:
+            return [dict(row) for row in conn.execute('SELECT * FROM access_pending_identities ORDER BY first_seen_at, id')]
+
+    def resolve_pending(self, pending_id, actor_id, *, user_id=None, username=None, role=None):
+        from backend.services.auth import NO_LONGER_ADMIN, get_auth_service
+
         with self.db._lock, self.db._get_connection() as conn:
             conn.execute('BEGIN IMMEDIATE')
-            current = conn.execute('SELECT cursor FROM access_state WHERE id=1').fetchone()[0]
-            last = current
+            if not conn.execute('SELECT ' + self.db._MAKER_IS_ADMIN, (actor_id,)).fetchone()[0]:
+                raise HTTPException(403, NO_LONGER_ADMIN)
+            pending = conn.execute('SELECT * FROM access_pending_identities WHERE id=?', (pending_id,)).fetchone()
+            if not pending:
+                raise HTTPException(404, 'Pending identity not found')
+
+            user = None
+            if user_id is not None or username is not None:
+                user = self._bind_pending(conn, pending, user_id, username, role)
+                user = get_auth_service()._row_to_user(dict(user))
+                if user.review_reason:
+                    raise HTTPException(409, 'Account needs review')
+            conn.execute('DELETE FROM access_pending_identities WHERE id=?', (pending_id,))
+            conn.commit()
+        return user.to_dict() if user else {'id': pending_id}
+
+    def _bind_pending(self, conn, pending, user_id, username, role):
+        email, sub = pending['email'], pending['sub']
+        block = conn.execute('SELECT * FROM access_blocks WHERE email=?', (email,)).fetchone()
+        if _blocks_identity(block, sub):
+            raise HTTPException(409, 'Cloudflare access must be approved before linking this identity')
+        matches = conn.execute("""
+            SELECT id FROM users
+            WHERE cloudflare_sub=? OR email=? COLLATE NOCASE OR cloudflare_email=? COLLATE NOCASE
+        """, (sub, email, email)).fetchall()
+        if any(row['id'] != user_id for row in matches):
+            raise HTTPException(409, 'Cloudflare identity or email is already in use')
+
+        now = datetime.now(timezone.utc).isoformat()
+        if user_id is not None:
+            user = conn.execute('SELECT * FROM users WHERE id=?', (user_id,)).fetchone()
+            if not user:
+                raise HTTPException(404, 'User not found')
+            if not user['is_active'] or user['access_pending'] or user['cloudflare_sub'] not in (None, sub):
+                raise HTTPException(409, 'Account is unavailable or already linked to a different identity')
+            alias = email if email != user['email'].lower() else None
+            conn.execute('UPDATE users SET cloudflare_sub=?, cloudflare_email=?, updated_at=? WHERE id=?',
+                         (sub, alias, now, user_id))
+        else:
+            try:
+                user_id = conn.execute("""
+                    INSERT INTO users(username, email, password_hash, role, created_at, updated_at,
+                                      cloudflare_sub, has_lab_password)
+                    VALUES (?, ?, '', ?, ?, ?, ?, 0)
+                """, (username, email, role, now, now, sub)).lastrowid
+            except sqlite3.IntegrityError as exc:
+                raise HTTPException(409, 'Username is already in use') from exc
+        return conn.execute(self.db._SELECT_USER + ' WHERE id=?', (user_id,)).fetchone()
+
+    def _apply_feed(self, start, epoch, cursor, events, *, silent):
+        with self.db._lock, self.db._get_connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            state = tuple(conn.execute('SELECT cursor, db_epoch FROM access_state WHERE id=1').fetchone())
+            if state != start:
+                raise ValueError('Access cursor changed during sync')
+            saved_cursor, saved_epoch = start
+            if epoch != saved_epoch:
+                # Event IDs can be reused on the new Worker database.
+                conn.execute('DELETE FROM access_mail')
+            covered_cursor = saved_cursor if epoch == saved_epoch else 0
+            if silent and covered_cursor:
+                # Restore final blocks for applied history without changing account links again.
+                history = {event['email']: event for event in events if event['id'] <= covered_cursor}
+                events = [*history.values(), *(event for event in events if event['id'] > covered_cursor)]
             for event in events:
-                number, kind, email = event['id'], event['kind'], event['email'].lower()
-                if type(number) is not int or number < 1 or number > cursor or kind not in ('approved', 'removed') or '@' not in email:
-                    raise ValueError('Invalid change event')
-                if number <= current:
-                    continue
-                if number <= last:
-                    raise ValueError('Change feed is out of order')
-                last = number
-                if kind == 'removed':
+                number, email = event['id'], event['email']
+                sub = event.get('sub')
+                if event['kind'] == 'removed':
                     conn.execute('INSERT OR REPLACE INTO access_blocks VALUES(?,?,1)', (email, None))
                     conn.execute('UPDATE access_mail SET status=\'cancelled\' WHERE email=? AND status=\'pending\'', (email,))
+                elif number <= covered_cursor:
+                    # A local email edit can revoke access after an earlier approval.
+                    conn.execute("""
+                        INSERT INTO access_blocks VALUES(?,?,0)
+                        ON CONFLICT(email) DO UPDATE SET sub=excluded.sub WHERE removed=0
+                    """, (email, sub))
                 else:
-                    sub = event.get('sub')
-                    # A general approval never replaces a previously tied identity.
                     conn.execute('INSERT OR REPLACE INTO access_blocks VALUES(?,?,0)', (email, sub))
-                    conn.execute('UPDATE users SET access_pending=0 WHERE email=? COLLATE NOCASE', (email,))
                     if sub:
-                        conn.execute('UPDATE users SET cloudflare_sub=? WHERE email=? COLLATE NOCASE', (sub, email))
-                    conn.execute('INSERT OR IGNORE INTO access_mail VALUES(?,?,\'pending\')', (number, email))
-            conn.execute('UPDATE access_state SET cursor=? WHERE id=1', (max(current, cursor),))
+                        conn.execute(f'UPDATE users SET access_pending=0, cloudflare_sub=? WHERE {ACCESS_EMAIL}=? COLLATE NOCASE',
+                                     (sub, email))
+                    else:
+                        conn.execute(f'UPDATE users SET access_pending=0 WHERE {ACCESS_EMAIL}=? COLLATE NOCASE', (email,))
+                    if not silent:
+                        conn.execute('INSERT OR IGNORE INTO access_mail VALUES(?,?,\'pending\')', (number, email))
+            conn.execute('UPDATE access_state SET cursor=?, db_epoch=? WHERE id=1', (cursor, epoch))
             conn.commit()
 
     def poll(self):
-        with self._poll_lock:
-            if self._read_changes():
-                self._send_pending()
+        if self._read_changes() is True:
+            self._send_pending()
 
-    def _read_changes(self):
-        # Drain the feed before sending: a removal in a later page cancels pending mail.
-        for _ in range(100):
+    def _change_page(self, since):
+        reply = self.transport('GET', f'/changes?since={since}')
+        epoch, cursor, events, has_more = (reply[key] for key in ('db_epoch', 'cursor', 'events', 'has_more'))
+        if (not isinstance(epoch, str) or str(UUID(epoch)) != epoch
+                or type(cursor) is not int or not isinstance(events, list) or type(has_more) is not bool):
+            raise ValueError('Invalid change feed')
+        last = since
+        normalized = []
+        for event in events:
+            number, kind, email = event['id'], event['kind'], event['email']
+            sub = event.get('sub')
+            if (type(number) is not int or number <= last or kind not in ('approved', 'removed')
+                    or not isinstance(email, str) or '@' not in email
+                    or (sub is not None and (not isinstance(sub, str) or not sub))):
+                raise ValueError('Invalid change event')
+            normalized.append(event | {'email': email.lower()})
+            last = number
+        if cursor != last or (has_more and not events):
+            raise ValueError('Invalid change feed cursor')
+        return epoch, cursor, normalized, has_more
+
+    def _read_changes(self, *, resync=False):
+        with self._poll_lock:
             with self.db._get_connection() as conn:
-                cursor = conn.execute('SELECT cursor FROM access_state WHERE id=1').fetchone()[0]
-            reply = self.transport('GET', f'/changes?since={cursor}')
-            self._apply_feed(reply)
-            if not reply.get('has_more'):
-                return True
-            if reply['cursor'] <= cursor:
-                raise ValueError('Change feed cursor did not advance')
-        return False  # Catch up next minute; never send from a partial snapshot.
+                start = tuple(conn.execute('SELECT cursor, db_epoch FROM access_state WHERE id=1').fetchone())
+            for _ in range(100):
+                since = 0 if resync else start[0]
+                page = self._change_page(since)
+                epoch, cursor, events, has_more = page
+                if resync or epoch != start[1]:
+                    return self._hydrate(start, self._change_page(0) if since else page)
+                self._apply_feed(start, epoch, cursor, events, silent=False)
+                start = (cursor, epoch)
+                if not has_more:
+                    return True
+            return False  # Continue next minute and wait for the final page before sending mail.
+
+    def _hydrate(self, start, first_page):
+        # A failed replay leaves the last known blocks and cursor in place,
+        # including after a restart.
+        epoch, cursor, events, has_more = first_page
+        while has_more:
+            next_epoch, cursor, page, has_more = self._change_page(cursor)
+            if epoch != next_epoch:
+                raise ValueError('Access Worker database changed during sync')
+            events.extend(page)
+        if epoch == start[1] and cursor < start[0]:
+            raise ValueError('Access Worker cursor moved backwards')
+        self._apply_feed(start, epoch, cursor, events, silent=True)
+        return {'db_epoch': epoch, 'cursor': cursor, 'synced_events': len(events)}
 
     def _send_pending(self):
         with self._mail_lock:
             with self.db._get_connection() as conn:
-                pending = conn.execute("SELECT * FROM access_mail WHERE status='pending' ORDER BY event_id").fetchall()
+                pending = conn.execute("""
+                    SELECT access_mail.*, db_epoch FROM access_mail CROSS JOIN access_state
+                    WHERE status='pending' ORDER BY event_id
+                """).fetchall()
             for event in pending:
                 if self._stopping.is_set():
                     return
                 with self.db._get_connection() as conn:
-                    claimed = conn.execute("UPDATE access_mail SET status='sending' WHERE event_id=? AND status='pending'", (event['event_id'],)).rowcount
+                    claimed = conn.execute("""
+                        UPDATE access_mail SET status='sending' WHERE event_id=? AND status='pending'
+                        AND (SELECT db_epoch FROM access_state WHERE id=1) IS ?
+                    """, (event['event_id'], event['db_epoch'])).rowcount
                     conn.commit()
                 if not claimed:
                     continue
@@ -266,26 +393,30 @@ class AccessAccounts:
                 try:
                     sent = mail.send('RobotControl access approved',
                         'Your RobotControl access is approved. Sign in at ' + self.settings.read()['worker_address'] + '/sign-in.',
-                        to=[event['email']], message_id=f"<access-approved-{event['event_id']}@robotcontrol>", attempts=1, timeout_seconds=10)
+                        to=[event['email']], message_id=f"<access-approved-{event['db_epoch']}-{event['event_id']}@robotcontrol>", attempts=1, timeout_seconds=10)
                 except Exception:
                     # The sender normally returns False. An unexpected exception may
                     # follow submission too, so never assume it is safe to repeat.
                     sent = None
                 status = 'sent' if sent else 'uncertain' if sent is None or getattr(mail, 'last_delivery_status', None) == 'unknown' else 'pending'
                 with self.db._get_connection() as conn:
-                    conn.execute('UPDATE access_mail SET status=? WHERE event_id=?', (status, event['event_id']))
+                    conn.execute("""
+                        UPDATE access_mail SET status=? WHERE event_id=?
+                        AND (SELECT db_epoch FROM access_state WHERE id=1) IS ?
+                    """, (status, event['event_id'], event['db_epoch']))
                     conn.commit()
 
     def allowed(self, sub, email):
         with self.db._get_connection() as conn:
-            row = conn.execute('SELECT * FROM users WHERE cloudflare_sub=? AND email=? COLLATE NOCASE', (sub, email)).fetchone()
+            row = conn.execute(f'SELECT * FROM users WHERE cloudflare_sub=? AND {ACCESS_EMAIL}=? COLLATE NOCASE',
+                               (sub, email)).fetchone()
             block = conn.execute('SELECT * FROM access_blocks WHERE email=?', (email,)).fetchone()
         return bool(row and row['is_active'] and not row['access_pending'] and
-                    not (block and (block['removed'] or (block['sub'] and block['sub'] != sub))))
+                    not _blocks_identity(block, sub))
 
-    async def poll_and_close(self):
+    async def poll_and_close(self, *, resync=False):
         try:
-            return await asyncio.to_thread(self._read_changes)
+            return await asyncio.to_thread(self._read_changes, resync=resync)
         finally:
             for number, (socket, sub, email) in list(self.connections.items()):
                 if not await asyncio.to_thread(self.allowed, sub, email):
@@ -299,7 +430,7 @@ class AccessAccounts:
         try:
             while True:
                 try:
-                    if self.settings.read().get('worker_address') and await self.poll_and_close():
+                    if self.settings.read().get('worker_address') and await self.poll_and_close() is True:
                         if mail_task is None or mail_task.done():
                             if mail_task:
                                 completed, mail_task = mail_task, None
@@ -317,10 +448,53 @@ class AccessAccounts:
                     logger.exception('Approval mail delivery stopped before completion')
 
 
+def _prefers_html(accept: str) -> bool:
+    # Stick to JSON unless the client explicitly accepts HTML. A specific media
+    # range sets a representation's quality ahead of a matching wildcard.
+    preferences = {}
+    for index, item in enumerate(accept.lower().split(',')):
+        media_type, *parameters = item.split(';')
+        quality = 1.0
+        for parameter in parameters:
+            name, _, value = parameter.partition('=')
+            if name.strip() == 'q':
+                try:
+                    quality = float(value)
+                except ValueError:
+                    quality = 0.0
+                break
+        if 0 <= quality <= 1:
+            media_type = media_type.strip()
+            rank = (quality, -index)
+            preferences[media_type] = max(rank, preferences.get(media_type, rank))
+
+    html = preferences.get('text/html', (0, 0))
+    json_rank = preferences.get('application/json')
+    if json_rank is None:
+        wildcard = preferences.get('application/*', preferences.get('*/*', (0, 0)))
+        return html[0] > 0 and html[0] >= wildcard[0]
+    return html[0] > 0 and html > json_rank
+
+
+def _refusal(request, status, detail, **extra):
+    """A browser gets the refusal page; an API caller gets the JSON body."""
+    headers = {'Vary': 'Accept', 'Cache-Control': 'no-store'}
+    if _prefers_html(','.join(request.headers.getlist('accept'))):
+        return HTMLResponse(render_access_error(status, detail), status, headers)
+    return JSONResponse({'detail': detail, **extra}, status, headers)
+
+
 class AccessEntrance:
     """Dedicated tunnel ASGI entrance: HTTP and WebSocket fail before routing."""
     def __init__(self, app, accounts=None, verifier=None):
         self.app, self.accounts, self.verifier = app, accounts, verifier
+
+    @staticmethod
+    async def _reject(request, receive, send, status, detail, *, close_code):
+        scope = request.scope
+        if scope['type'] == 'websocket':
+            return await send({'type': 'websocket.close', 'code': close_code})
+        return await _refusal(request, status, detail)(scope, receive, send)
 
     async def __call__(self, scope, receive, send):
         if scope['type'] not in ('http', 'websocket'):
@@ -334,13 +508,11 @@ class AccessEntrance:
             claims = await asyncio.to_thread(verifier.verify, request.headers.get('cf-access-jwt-assertion'))
             user = await asyncio.to_thread(accounts.identify, claims)
         except HTTPException as exc:
-            if scope['type'] == 'websocket':
-                return await send({'type': 'websocket.close', 'code': 4403})
-            return await JSONResponse({'detail': exc.detail}, status_code=exc.status_code)(scope, receive, send)
+            return await self._reject(request, receive, send, exc.status_code, exc.detail, close_code=4403)
+        except AuthDatabaseMissing as exc:
+            return await self._reject(request, receive, send, 503, str(exc), close_code=4503)
         except Exception:
-            if scope['type'] == 'websocket':
-                return await send({'type': 'websocket.close', 'code': 4503})
-            return await JSONResponse({'detail': 'Sign-in storage unavailable'}, status_code=503)(scope, receive, send)
+            return await self._reject(request, receive, send, 503, 'Sign-in storage unavailable', close_code=4503)
         scope.setdefault('state', {}).update(access_user=user, access_claims=claims)
         if scope['type'] == 'http':
             return await self.app(scope, receive, send)
@@ -371,7 +543,9 @@ class LocalEntrance:
             if not context.is_local:
                 if scope['type'] == 'websocket':
                     return await send({'type': 'websocket.close', 'code': 4403})
-                return await JSONResponse({'detail': 'Use the Cloudflare entrance', 'error_code': 'CLOUDFLARE_ENTRANCE_REQUIRED'}, status_code=403)(scope, receive, send)
+                refusal = _refusal(HTTPRequest(scope), 403, 'Use the Cloudflare entrance. Open RobotControl from its Cloudflare address.',
+                                   error_code='CLOUDFLARE_ENTRANCE_REQUIRED')
+                return await refusal(scope, receive, send)
         return await self.app(scope, receive, send)
 
 

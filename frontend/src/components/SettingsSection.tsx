@@ -88,7 +88,27 @@ function WorkerKeyRow({ saved, onSave }: { saved?: boolean; onSave: (key: string
   </ListRow>;
 }
 
-function AccessPanel() {
+/** Replays the Worker's change feed after a Worker or D1 rebuild; the result stays on the row. */
+function ResyncRow() {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ text: string; failed?: boolean }>();
+  const resync = async () => {
+    setBusy(true); setResult(undefined);
+    try {
+      const { synced_events, cursor, db_epoch } = (await adminAPI.resyncAccess()).data;
+      setResult({ text: `Synced ${synced_events} ${synced_events === 1 ? 'change' : 'changes'} · cursor ${cursor} · epoch ${db_epoch}` });
+    } catch (cause) {
+      setResult({ text: requestErrorMessage(cause, 'Resync failed'), failed: true });
+    } finally { setBusy(false); }
+  };
+  return <SettingLine label="Worker changes" mono={false}
+    value={<Box component="span" role={result?.failed ? 'alert' : 'status'} title={result?.text} sx={{ color: result?.failed ? 'error.main' : result ? 'text.primary' : 'text.secondary' }}>
+      {busy ? 'Syncing…' : result?.text ?? '—'}
+    </Box>}
+    action={<Button size="small" variant="outlined" disabled={busy} onClick={() => void resync()}>Resync from Worker</Button>} />;
+}
+
+export function AccessPanel() {
   const [settings, setSettings] = useState<AccessSettings>();
   const [error, setError] = useState('');
   useEffect(() => {
@@ -108,6 +128,7 @@ function AccessPanel() {
       display={settings && !settings[field.key] ? 'Not set' : undefined}
       inputLabel={field.inputLabel} changeLabel={`Change ${field.label}`} onSave={value => save({ [field.key]: value })} />)}
     <WorkerKeyRow saved={settings?.has_worker_key} onSave={key => save({ worker_key: key })} />
+    <ResyncRow />
   </Panel>;
 }
 

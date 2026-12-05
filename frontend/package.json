@@ -1,6 +1,6 @@
 {
   "name": "robotcontrol-simplified-frontend",
-  "version": "1.0.0-beta.1",
+  "version": "1.0.0-beta.2",
   "description": "Simplified React frontend for RobotControl",
   "private": true,
   "type": "module",

@@ -186,6 +186,14 @@ export const adminAPI = {
   // A field left out keeps its saved value; an empty worker_key removes the saved key.
   saveAccessSettings: (changes: Partial<Record<'team_domain' | 'application_audience' | 'worker_address' | 'worker_key', string>>) =>
     api.put('/api/admin/access-settings', changes),
+  // Replays the Worker's change feed from the start; approval emails are not resent.
+  resyncAccess: () => api.post<{ ok: boolean; db_epoch: string; cursor: number; synced_events: number }>('/api/admin/access-settings/resync'),
+  getPendingIdentities: () => api.get('/api/admin/access-pending-identities'),
+  linkPendingIdentity: (pendingId: number, userId: number) =>
+    api.post(`/api/admin/access-pending-identities/${pendingId}/link`, { user_id: userId }),
+  createPendingAccount: (pendingId: number, username: string, role: 'user' | 'admin') =>
+    api.post(`/api/admin/access-pending-identities/${pendingId}/create`, { username, role }),
+  dismissPendingIdentity: (pendingId: number) => api.delete(`/api/admin/access-pending-identities/${pendingId}`),
 };
 
 /** Where RobotControl finds PyHSL: the install folder an admin sets and the data folder PyHSL's current file names. */

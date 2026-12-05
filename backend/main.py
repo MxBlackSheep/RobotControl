@@ -56,6 +56,7 @@ from backend.api.logfiles import router as logfiles_router
 from backend.services.hxrun_maintenance import get_hxrun_maintenance_service
 
 from backend.services.embedded_resources import get_resource_manager
+from backend.services.auth_database import AuthDatabaseMissing
 from backend.utils.data_paths import get_path_manager, is_compiled_mode
 from backend.api.response_formatter import ResponseFormatter
 
@@ -158,6 +159,18 @@ async def _auto_start_scheduler_after_delay(delay_seconds: int) -> None:
 # Get logger for this module
 logger = logging.getLogger(__name__)
 
+async def _backup_sign_in_data(db_path):
+    from backend.services.sqlite_health import backup_auth_snapshot
+
+    while True:
+        try:
+            await asyncio.to_thread(backup_auth_snapshot, db_path, data_paths.config_path,
+                                    data_paths.backups_path / 'sqlite-safety')
+        except Exception:
+            logger.warning('Sign-in data backup failed', exc_info=True)
+        await asyncio.sleep(3600)
+
+
 # Lifespan context manager for startup/shutdown
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -170,16 +183,25 @@ async def lifespan(app: FastAPI):
     from backend.services.scheduling import get_scheduler_engine
     from backend.services.camera import get_camera_service
     from backend.services.auth import token_secrets
+    from backend.services.access_accounts import get_access_accounts
     from backend.services.auth_upgrade import upgrade_auth_settings
 
     scheduler_task = None
     access_task = None
+    auth_backup_task = None
     diagnostics = None
     app.state.shutdown_complete.clear()
     try:
         logger.info("Starting RobotControl %s; data folder=%s", __version__, data_paths.base_path)
-        upgrade_auth_settings()
-        token_secrets()  # an unreadable key file stops start-up here, not at the first sign-in
+        try:
+            upgrade_auth_settings()
+            token_secrets()  # Validate the key file before serving sign-in requests.
+            accounts = get_access_accounts()
+        except AuthDatabaseMissing as exc:
+            logger.error('%s', exc)
+        else:
+            access_task = asyncio.create_task(accounts.run())
+            auth_backup_task = asyncio.create_task(_backup_sign_in_data(accounts.db.db_path))
         try:
             app.state.log_readers = await asyncio.to_thread(LogReaderManager, app.state.log_reader_cache)
         except OSError as exc:
@@ -211,16 +233,15 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             logger.warning("Failed to start HxRun maintenance enforcer: %s", exc)
         get_pyhsl_monitor().start()
-        from backend.services.access_accounts import get_access_accounts
-        access_task = asyncio.create_task(get_access_accounts().run())
         yield
     finally:
-        if access_task:
-            access_task.cancel()
-            try:
-                await access_task
-            except asyncio.CancelledError:
-                pass
+        for task in (auth_backup_task, access_task):
+            if task:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
         if scheduler_task:
             scheduler_task.cancel()
             try:
@@ -376,6 +397,11 @@ async def serve_static(request: Request, path: str):
     if EMBEDDED_MODE:
         headers.update(get_resource_manager().get_cache_headers(mime))
     return Response(content=content, media_type=mime, headers=headers)
+
+
+@app.exception_handler(AuthDatabaseMissing)
+async def missing_auth_database(request, exc):
+    return JSONResponse({'detail': str(exc)}, status_code=503)
 
 
 @app.exception_handler(Exception)

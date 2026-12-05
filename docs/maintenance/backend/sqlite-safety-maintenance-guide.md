@@ -45,11 +45,24 @@ An acknowledgement response may contain `schedule: null`. A client must refresh 
 
 ## Offline restore
 
+RobotControl checks for a sign-in snapshot at startup and hourly while running. It
+saves one per workstation calendar day under `data/backups/sqlite-safety/auth-snapshot-YYYY-MM-DD/`.
+Each snapshot holds `robotcontrol_auth.db` and `config/`. Restrict access to these copies
+as you would the live sign-in database and settings. Windows-encrypted settings can be
+decrypted on the original workstation. Re-enter those secrets if restoring onto a
+different machine.
+
 1. Close RobotControl and HxRun. Confirm no RobotControl process remains.
 2. Preserve the damaged database and any adjacent `-wal`, `-shm` or `-journal` files together in a separate recovery folder. Do not overwrite the only copy.
 3. Use a verified backup from `data/backups/sqlite-safety`. Check it with SQLite `PRAGMA quick_check`; the result must be `ok`. Restore the appropriate database while the application is stopped. Do not mix old journal sidecars with the restored database.
 4. Start the application and preview storage health again. Review recovery and execution history before resuming jobs. Authentication restoration also restores the users and credentials from that backup's point in time.
 5. Keep the preserved originals until recovery is verified. Ambiguous histories require deliberate comparison, not deleting whichever record is inconvenient.
+
+For sign-in recovery, copy `robotcontrol_auth.db` from a verified sign-in snapshot to
+`data/`. If settings also need recovery, move the current `data/config/` to the
+recovery folder and copy in `config/` from the same snapshot. Keep the
+`data/robotcontrol_auth.db.initialized` marker if present. Restart RobotControl after
+restoring the files, then check the account list and sign in through the tunnel.
 
 ## Verification
 

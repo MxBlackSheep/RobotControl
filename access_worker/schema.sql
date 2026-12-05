@@ -19,6 +19,10 @@ CREATE TABLE IF NOT EXISTS changes (
   sub TEXT,
   time TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS access_state (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  db_epoch TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS rate_limits (
   address TEXT PRIMARY KEY,
   window INTEGER NOT NULL,

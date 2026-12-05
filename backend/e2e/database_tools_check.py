@@ -167,7 +167,8 @@ def minimum_version_checks(folder, service):
                                        record['id'], record['revision'], mode='python')
         draft = authoring.draft(record['id'], 'admin')
         assert draft.min_robotcontrol_version == minimum
-        assert inspect_archive(authoring.archive(draft))[0].min_robotcontrol_version == (minimum or version.__version__)
+        with patch.object(version, '__version__', '1.0.0b2'):
+            assert inspect_archive(authoring.archive(draft))[0].min_robotcontrol_version == '1.0.0b2'
         with patch.object(version, '__version__', '1.0.0b1'):
             authoring.trial(record['id'], 'admin')
 
