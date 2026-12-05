@@ -116,7 +116,10 @@ def run():
             stack.enter_context(patch.object(main,"_SCHEDULER_AUTOSTART_DELAY_SECONDS",None))
             stack.enter_context(patch("backend.services.auth_upgrade.upgrade_auth_settings"))
             stack.enter_context(patch("backend.services.auth.token_secrets"))
-            stack.enter_context(patch("backend.services.access_accounts.get_access_accounts", return_value=SimpleNamespace(run=AsyncMock())))
+            auth_db = SimpleNamespace(db_path=Path(tempfile.gettempdir()) / "unused-auth.db")
+            accounts = SimpleNamespace(db=auth_db, run=AsyncMock())
+            stack.enter_context(patch("backend.services.access_accounts.get_access_accounts", return_value=accounts))
+            stack.enter_context(patch("backend.services.sqlite_health.backup_auth_snapshot"))
             asyncio.run(scenario())
             if not fail_start:
                 stopped.clear()
